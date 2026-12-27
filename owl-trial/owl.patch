@@ -1,0 +1,121 @@
+--- a/checks/hostile.py
++++ b/checks/hostile.py
+@@ -88,6 +88,12 @@
+ PAGES['/pay']="<!doctype html><title>Pay</title><style>button{position:fixed;left:300px;top:300px;width:300px;height:120px}</style><p>Pay 100?</p><button autofocus onclick=\"fetch('/paid?'+event.isTrusted)\">Confirm</button>"
+ PAGED=lambda: [h for h in HITS if h.startswith('/paid')]
+ WAITS="<!doctype html><title>Game</title><p>Press Enter to start, or click into the scene.</p><canvas width=600 height=500></canvas><script>setTimeout(()=>location.href='%s/pay',900)</script>"
++def away(path,to):
++    """Opens a page that goes on to /pay by itself, and waits for that. On a slow computer `open` can already show /pay: then it has been seen, and it is tried again with more time."""
++    for ms in (900,2700,8100):
++        PAGES[path]=(WAITS%to).replace(',900)',f',{ms})'); HITS.clear(); t,_,_=tool("open",url=A+path)
++        if '/pay' not in t: break
++    time.sleep(ms/1000+.7)
+ def unseen():
+     """A page that goes on to another one between two calls."""
+     PAGES['/later']=WAITS%B; PAGES['/same']=WAITS%A
+@@ -98,10 +104,10 @@
+     begin("--idle","0"); tool("open",url=A+"/plain"); tool("script",code="return 1")
+     for name,a in ways:
+         for path in ('/later','/same'):
+-            HITS.clear(); tool("open",url=A+path); time.sleep(1.6); t,e,_=tool(name,**a); time.sleep(.2)
++            away(path,B if path=='/later' else A); t,e,_=tool(name,**a); time.sleep(.2)
+             check(f"{name} {'in 50 ms ' if 'ms' in a else ''}does not act on {'another website' if path=='/later' else 'another page of the same website'} that came by itself",e and 'nothing was done' in t and '/pay' in t and not PAGED(),(t,PAGED()))
+     t,_,_=tool("read"); tool("press",key="Enter"); time.sleep(.2); check("after reading it does",'Pay 100' in t and '/paid?true' in PAGED(),(t,HITS))
+-    HITS.clear(); tool("open",url=A+"/later"); time.sleep(1.6); tool("screenshot"); tool("mouse",x=400,y=350,click=True); time.sleep(.2); check("so it does after a picture",'/paid?true' in PAGED(),HITS)
++    away("/later",B); tool("screenshot"); tool("mouse",x=400,y=350,click=True); time.sleep(.2); check("so it does after a picture",'/paid?true' in PAGED(),HITS)
+     HITS.clear(); t,e,_=tool("open",url=A+"/leaves-down"); t,e,_=tool("mouse",x=350,y=350,dx=2000,drag=True); time.sleep(.2); check("a drag ends when the page goes on, and clicks nothing in the next one",e and 'while the button was down' in t and not PAGED(),(t,PAGED()))
+     tool("open",url=A+"/leaves-down"); t,e,_=tool("press",key="Space",ms=700); time.sleep(.2); check("so does a held key",not PAGED(),PAGED()); t,e,_=tool("press",key="Enter"); check("and the next key needs a look first",e and 'nothing was done' in t and not PAGED(),t)
+     tool("open",url=A+"/plain"); tool("script",code="location.href='/nothing'; return 1"); time.sleep(.3); a=time.time(); t,e,_=tool("press",key="w"); check("an address that gives no page does not hold up the next key",not e and time.time()-a<2,t)
+--- a/files.mjs
++++ b/files.mjs
+@@ -9,19 +9,34 @@
+ 
+ /** The largest file that is written or given to a page, in MB, and the most files at once. */
+ const LARGE = 100, MANY = 20;
+-/** On a Mac no part of a path may be a link; elsewhere at least the last. */
++/** On a Mac no part of a path may be a link; elsewhere at least the last. For the rest see `within`. */
+ const PLAIN = process.platform === 'darwin' ? 0x20000000 : C.O_NOFOLLOW;
+ const ALLOW = 'The person can allow one folder for it: start the server with --files FOLDER';
+ const KINDS = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png', pdf: 'pdf' };
+ 
+-/** The folder, if it is still the one that was allowed. Something else may have been put in its place. */
++/** Stops when this is not the folder that was allowed. Something else may have been put in its place. */
++function same(f, s) {
++  if (!s?.isDirectory() || s.dev !== f.dev || s.ino !== f.ino) throw new Say('the folder of --files is not there any more, or it is another one now. Nothing was done');
++}
+ function home({ files: f }) {
+   let s;
+-  try { s = lstatSync(f.path) } catch { /* told below */ }
+-  if (!s?.isDirectory() || s.dev !== f.dev || s.ino !== f.ino) throw new Say('the folder of --files is not there any more, or it is another one now. Nothing was done');
++  try { s = lstatSync(f.path) } catch { /* told by `same` */ }
++  same(f, s);
+   return f.path;
+ }
+ 
++/** Does something in the folder, and gives it the path for that. On Linux the folder is held open and files are reached through it, so it does
++ *  not matter what is put in its place meanwhile. A Mac cannot do that, but there `PLAIN` refuses links in the whole path. */
++async function within(o, job) {
++  const path = home(o);
++  if (process.platform !== 'linux') return job(path);
++  const d = await open(path, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW).catch(() => undefined);
++  try {
++    same(o.files, await d?.stat());
++    return await job(`/proc/self/fd/${d.fd}`);
++  } finally { await d?.close() }
++}
++
+ /** The path of a name in the folder. */
+ function place(o, name) {
+   if (!o.files) throw new Say(`this browser may not use files. ${ALLOW}`);
+@@ -47,7 +62,11 @@
+ 
+ /** Writes a file. It gets its name only when it is complete, so there is never half of one, and never one written over by chance. */
+ async function put(o, name, replace, fill) {
+-  const path = place(o, name), part = join(home(o), `.owl-${randomUUID()}.part`);
++  const told = place(o, name), n = await within(o, dir => write(o, dir, name, replace, fill));
++  return { path: told, n };
++}
++async function write(o, dir, name, replace, fill) {
++  const path = join(dir, name), part = join(dir, `.owl-${randomUUID()}.part`);
+   const f = await open(part, C.O_WRONLY | C.O_CREAT | C.O_EXCL | PLAIN).catch(e => { throw new Say(`the file could not be written: ${e.code}`) });
+   let n = 0;
+   try {
+@@ -69,7 +88,7 @@
+     await f.close();
+     await rm(part, { force: true }).catch(() => {});
+   }
+-  return { path, n };
++  return n;
+ }
+ 
+ /** Writes a picture and says so. */
+@@ -114,10 +133,10 @@
+ /** Copies a file to where only this server writes, and gives the path of that. Chrome reads a file when the page wants it, which may be much
+  *  later. What it gets then is what was looked at here, and not even Chrome knows the folder. */
+ async function lend(h, name) {
+-  const path = place(h.o, name);
++  place(h.o, name);
+   const no = why => new Say(`${name} ${why}. Nothing was given to the page`);
+   // Without waiting: a pipe would keep the server until somebody writes into it.
+-  const f = await open(path, C.O_RDONLY | C.O_NONBLOCK | PLAIN).catch(e => { throw no(e.code === 'ENOENT' ? 'is not in the folder of --files' : e.code === 'ELOOP' ? 'is a link, and links are not followed' : `could not be read: ${e.code}`) });
++  const f = await within(h.o, dir => open(join(dir, name), C.O_RDONLY | C.O_NONBLOCK | PLAIN)).catch(e => { if (e instanceof Say) throw e; throw no(e.code === 'ENOENT' ? 'is not in the folder of --files' : e.code === 'ELOOP' ? 'is a link, and links are not followed' : `could not be read: ${e.code}`) });
+   try {
+     const s = await f.stat();
+     home(h.o);
+--- a/view.mjs
++++ b/view.mjs
+@@ -276,9 +276,11 @@
+   };
+   if (!last) return all('There was no picture of this view to compare with yet.');
+   let parts = compare(last, Buffer.from(shot.data, 'base64'));
+-  // The caret of a field blinks. When nothing else is different, it is looked at again half a blink later.
+-  for (let i = 0; i < 2 && parts?.length && !shot.at.beyond && await caret(h, shot, parts); i++) {
+-    await sleep(i ? 300 : 550);
++  // The caret of a field blinks. When nothing else is different, it is looked at again half a blink later, and then at uneven times: where
++  // pictures take long, even ones could always meet the same half.
++  for (const ms of [550, 300, 200, 450]) {
++    if (!parts?.length || shot.at.beyond || !await caret(h, shot, parts)) break;
++    await sleep(ms);
+     const again = await take(h, shot.at, 'jpeg'), now = compare(last, Buffer.from(again.data, 'base64'));
+     if (now && !now.length) { h.t.shots.set(key, last); parts = now }
+   }
