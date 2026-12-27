@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Tests the benchmark itself, without any browser: right results must pass, and wrong ones must not.   node test.mjs
+import { choose } from './wpt/run.mjs';
+import { compare } from './wpt/table.mjs';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import * as check from './lib/checks.mjs';
@@ -69,4 +71,12 @@ test('the order: everybody once, in turn the first, and after each of the others
   }
 });
 test('small things', () => { assert.equal(middle([5, 1, 3]), 3); assert.equal(middle([4, 1, 3, 2]), 2.5); assert.equal(share(wordsOf('Der Bär läuft'), wordsOf('bär LÄUFT weit')), 2 / 3) });
+test('web-platform-tests: the choice of pages, and what counts', () => {
+  const list = { items: { testharness: { dom: { 'a.html': ['x', [null, {}]], 'b.any.js': ['x', ['dom/b.any.html', {}], ['dom/b.any.worker.html', { timeout: 'long' }]], 'c.https.html': ['x', [null, {}]], 'd.html': ['x', [null, { testdriver: true }]] }, css: { 'e.html': ['x', [null, {}]] } } } };
+  const c = choose(list, ['dom']); assert.deepEqual(c.run, [{ url: 'dom/a.html', long: false }, { url: 'dom/b.any.html', long: false }, { url: 'dom/b.any.worker.html', long: true }]); assert.equal(Object.values(c.left).reduce((a, b) => a + b), 2);
+  const file = (browser, ...rows) => [{ browser, folders: ['dom'], left: {}, commit: 'c' }, ...rows].map(r => JSON.stringify(r)).join('\n'), row = (test, state, ...tests) => ({ test, state, tests });
+  // B says two that Chromium does not have, stops before the third, and has no result for the second page. The third page did not run in B.
+  const { sum, pages } = compare([file('A', row('dom/1', 'ok', ['x', 0], ['x', 0], ['y', 1], ['z', 0]), row('dom/2', 'ok', ['q', 0]), row('dom/3', 'ok', ['q', 0])), file('B', row('dom/1', 'timeout', ['x', 0], ['own', 0], ['own 2', 0]), row('dom/2', 'nothing'))], 'A');
+  assert.equal(pages, 2); assert.deepEqual([sum.all.A.ok, sum.all.A.tests, sum.all.A.whole, sum.all.B.ok, sum.all.B.tests, sum.all.B.whole], [4, 5, 1, 1, 5, 0]);
+});
 await assert.rejects(deadline(new Promise(() => {}), 20)); console.log('ok  the time limit');

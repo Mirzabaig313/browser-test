@@ -43,4 +43,6 @@ jobs:
         working-directory: owl
         run: |
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-          python3 ../owl-trial/register.py "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" 2>&1 | cut -c1-1500
+          code=0
+          for p in programs guards unguarded; do python3 checks/hostile.py --part $p > o.txt 2>&1 || code=1; grep -E '^BAD|passed|Error|another program' o.txt | sed "s/^/$p: /" | cut -c1-400; done
+          exit $code

@@ -1,0 +1,79 @@
+# Runs web-platform-tests on runners of GitHub, which are free for public repositories: every browser in four parts at the same time.
+# It changes nothing in the repository and needs no secrets. The table is in the summary of the run, all results in its artifacts.
+name: web-platform-tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      folders:
+        description: Folders of WPT, with commas between. Empty means those of wpt/run.mjs
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency: wpt
+
+jobs:
+  run:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [blood, lightpanda, moli, obscura, playwright-shell]
+        part: [1, 2, 3, 4]
+    env:
+      FOLDERS: ${{ inputs.folders }}
+    steps:
+      - name: Stop unless the repository is public
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Fetch the browser and what drives it, in exact versions with checksums
+        run: |
+          node fetch.mjs playwright ${{ matrix.browser == 'playwright-shell' && 'chromium-shell' || matrix.browser }}
+          node .cache/playwright-*/cli.js install-deps chromium > /dev/null
+      - name: Fetch web-platform-tests at one fixed commit, and make its list of tests
+        run: |
+          case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
+          node wpt/fetch.mjs ../wpt "$FOLDERS"
+          cd ../wpt
+          python3 wpt make-hosts-file | sudo tee -a /etc/hosts > /dev/null
+      - name: Run
+        run: node wpt/run.mjs --wpt ../wpt --browser ${{ matrix.browser }} --part ${{ matrix.part }}/4 --out "results/${{ matrix.browser }}-${{ matrix.part }}.jsonl" --folders "$FOLDERS" --stop-after 3300
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: wpt-${{ matrix.browser }}-${{ matrix.part }}
+          path: results
+          retention-days: 90
+
+  table:
+    needs: run
+    if: ${{ !cancelled() && !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p 'wpt-*' -D all
+      - run: node wpt/table.mjs all/*/*.jsonl | tee wpt.md >> "$GITHUB_STEP_SUMMARY"; cat wpt.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: table
+          path: wpt.md
+          retention-days: 90
