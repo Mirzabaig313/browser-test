@@ -1,0 +1,71 @@
+# Runs the benchmark on a runner of GitHub, which is free for public repositories. It changes nothing in the repository and needs no
+# secrets. The results are in the summary of the run, all raw data and pictures in its artifact.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds
+        default: '5'
+        type: string
+      web:
+        description: Also open 20 real websites, once each with every program
+        default: false
+        type: boolean
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+# Two runs share nothing, but one at a time is enough.
+concurrency: benchmark
+
+jobs:
+  bench:
+    # Free runners are for public repositories; a private copy would cost minutes.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ROUNDS: ${{ inputs.rounds || '5' }}
+    steps:
+      - name: Stop unless the repository is public
+        # Asked without a login, so only a public repository answers.
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Test the benchmark itself
+        run: node test.mjs
+      - name: Fetch the programs, in exact versions with checksums
+        run: node fetch.mjs
+      - name: What the browsers need from the system
+        # The libraries and fonts of Chromium; Vulkan for WebGPU without a graphics card; bubblewrap for the WebGL preview of Obscura,
+        # which also needs what the last line allows. All of it is there for every program.
+        run: |
+          node .cache/playwright-*/cli.js install-deps chromium
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers bubblewrap unzip
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run
+        run: |
+          case "$ROUNDS" in ''|*[!0-9]*) echo "rounds must be a number"; exit 1;; esac
+          node run.mjs --out results/run --rounds "$ROUNDS" --stop-after 6600
+      - name: Real websites
+        if: ${{ inputs.web }}
+        run: node run.mjs --web --out results/run --stop-after 1200
+      - name: Tables
+        if: ${{ !cancelled() }}
+        run: |
+          node table.mjs results/run > /dev/null
+          for f in results/run/results.md results/run/web.md; do if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results
+          path: results/run
+          retention-days: 90

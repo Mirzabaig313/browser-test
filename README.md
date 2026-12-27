@@ -1,0 +1,120 @@
+# browser-test
+
+An open benchmark for headless browsers: programs that open web pages without a window, for scripts and AI agents.
+
+It measures whether a browser gets the right result, how long that takes, and how much memory and processor time it needs. Every result is checked. A fast wrong answer counts as wrong.
+
+**Who made it.** Made by Mirza Labs, who also make Owl Headless, one of the tested browsers. So do not trust us, check: all programs get the same pages and the same checks, the source of every task is here, and every run keeps all raw data and pictures. If a browser is treated unfairly, please open an issue.
+
+## Results
+
+*Empty until the first public run.* The numbers will come from the workflow [`bench.yml`](.github/workflows/bench.yml) on GitHub's own runners, not from our computers. Each run has the tables in its summary and all raw data in its artifact.
+
+Owl Headless is not public yet. The first public runs are therefore without it, and the tables say so.
+
+## What is tested
+
+| Program | What it is | Driven through |
+| --- | --- | --- |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) | Commands for AI agents, with Chromium | its commands |
+| [Blood Browser](https://github.com/context-dot-dev/blood-browser) | An engine of its own | Playwright |
+| [Lightpanda](https://github.com/lightpanda-io/browser) | An engine of its own | Playwright |
+| [Moli](https://github.com/lexmount/moli) | An engine of its own | Playwright |
+| [Obscura](https://github.com/h4ckf0r0day/obscura) | An engine of its own | Playwright |
+| Owl Headless, library | A library with Playwright's names, with Chromium | itself |
+| Owl Headless, MCP | A server for AI agents, with Chromium | MCP |
+| [Playwright](https://playwright.dev), headless shell | What Playwright starts by itself: a small Chromium | itself |
+| [Playwright](https://playwright.dev), full Chromium | The same Chromium as people use | itself |
+| [Puppeteer](https://pptr.dev) | With the full Chromium | itself |
+
+All that use Chromium use the same version of it. The exact versions and checksums are in [`programs.json`](programs.json).
+
+| Task | What counts as right |
+| --- | --- |
+| Start | The program starts and reads a small page |
+| 60 products | Name, price, stars and stock of all, with special letters |
+| 10,000 rows | All rows, in order |
+| 30 requests | The page loads its data in 30 parts. The list is right, and the server saw 30 requests |
+| A page built late | Module, timers, component, observer and template, one waiting for the other |
+| A frame | The list inside a frame |
+| A form | Text, a box and a button. The server received exactly what was typed |
+| Sign in | With a cookie; still signed in after going away and coming back |
+| Click and sort | 2,000 rows, sorted and filtered by two clicks |
+| Screenshot | Colours at known places of ten things: flex, grid, canvas, SVG, image, gradient, text, a turned box, layers, background |
+| Full page | A page of 4,000 points, checked from top to bottom |
+| PDF | Three sheets, and text that can be read by a program |
+| 24 changes | A mark moves 24 times; each picture shows it at the right place and nowhere else |
+| 3D | A WebGL2 triangle, a WebGPU triangle and a [three.js](https://threejs.org) scene with light and shadow: drawn or not, on the graphics card or in software, pictures per second |
+| Many pages | 1, 4 and 8 at once: right pages per second |
+| Memory | After the start, after one page, the highest, and when idle |
+| Processor time | For six pages, for each page under load, and when idle |
+
+Every visit has new contents that cannot be known before. An old or invented answer is wrong.
+
+## What it does not tell
+
+- **Not how well a browser shows the real web.** The pages are small and made for this test. A browser can pass all tasks and fail on your website. The separate part with real websites gives a hint, not more.
+- **Not which browser is the best.** There is no total score, because it would hide a decision: how much is a screenshot worth against a fast list? Someone who reads text needs no pictures. If you know what you need, give your own weights and get your own score, see below.
+- **Not how safe a browser is,** how it behaves for days, or whether websites let it in.
+- **Not small differences.** The runners of GitHub are shared computers. Look at the lowest and highest values: when two ranges overlap, call it a draw.
+- **Not graphics cards on GitHub.** The runners have none. 3D is drawn in software there, or not at all.
+- **Not a comparison between systems.** Memory is measured differently on Linux and macOS.
+
+## Run it on your computer
+
+You need Linux x64 or a Mac with Apple silicon, Node 22.12 or later, Python 3, `tar`, `unzip`, and about 1.5 GB of free disk. There are no packages to install. Close other programs first.
+
+    node test.mjs                            # tests the benchmark itself, without a browser
+    node fetch.mjs                           # downloads the programs and compares their checksums
+    node run.mjs --out results/mine          # five rounds, about an hour
+    node table.mjs results/mine              # makes the tables
+
+Shorter or in parts:
+
+    node run.mjs --out results/short --rounds 1 --only blood,playwright-shell --blocks read,pictures
+    node run.mjs --out results/mine --stop-after 600       # stops after ten minutes; the same command goes on from there
+
+Blocks are `read`, `act`, `pictures`, `webgl`, `webgpu`, `load` and `memory`. Eight pages at once can need several GB with programs that start a browser for each. `--max-mib` stops such a test at a limit; if not given, that is 60 % of the memory. On Linux, Chromium needs some libraries and WebGPU needs Vulkan: the [workflow](.github/workflows/bench.yml) shows the commands.
+
+Real websites, about 20, each opened once by each program and never part of a score:
+
+    node run.mjs --web --out results/mine
+
+Your own score:
+
+    echo '{ "long:ms": 2, "load4:rate": 2, "memory:peak": 1 }' > weights.json
+    node table.mjs results/mine --weights weights.json
+
+If you write a measure that does not exist, it prints the list of all.
+
+On GitHub: copy the repository, keep it public, and start the workflow *Benchmark* by hand. It also runs once a week.
+
+## Add a browser
+
+1. Add the download with its version and SHA-256 to [`programs.json`](programs.json).
+2. Add a file to [`browsers/`](browsers). For a server with the DevTools protocol that is all:
+
+```js
+import { served } from '../drivers/playwright.mjs';
+export default { title: 'My Browser', needs: ['mine'], start: o => served(o, o.where('mine'), port => ['serve', '--port', `${port}`]) };
+```
+
+Other programs need about 20 lines; [`agent-browser.mjs`](browsers/agent-browser.mjs) and [`puppeteer.mjs`](browsers/puppeteer.mjs) are examples. Use the usual settings, or what the program's documentation recommends for such a task, and say in the file where that is written.
+
+## The files
+
+| File | For |
+| --- | --- |
+| `run.mjs` | Order, rounds, time, memory; writes the raw data |
+| `tasks.mjs`, `lib/checks.mjs` | What is to be done, and what counts as right |
+| `site/` | The pages and their server |
+| `browsers/`, `drivers/` | How each program is started and driven |
+| `lib/meter.py` | Memory and processor time |
+| `table.mjs`, `web.mjs` | Tables; real websites |
+| `test.mjs` | Checks that wrong results are found |
+
+More details: [METHODS.md](METHODS.md).
+
+## Licence
+
+MIT or Apache-2.0, as you like. Made by Mirza Labs. The tested programs are not part of this repository; they have licences of their own and are downloaded from their makers.

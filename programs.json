@@ -1,0 +1,190 @@
+{
+  "blood": {
+    "version": "0.1.8",
+    "licence": "MIT",
+    "home": "https://github.com/context-dot-dev/blood-browser",
+    "linux-x64": [
+      {
+        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-linux-x64/-/blood-browser-linux-x64-0.1.8.tgz",
+        "sha256": "97c8888ad4cd0d7cf161375cee34d1afef70e5d427f3dceebe315d3cef48660d"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-darwin-arm64/-/blood-browser-darwin-arm64-0.1.8.tgz",
+        "sha256": "292632ccd3ea9f90b8164bb42f5627d1f36142de3ff8d78661de32737cc3bab8"
+      }
+    ],
+    "main": "bin/blood-browser"
+  },
+  "lightpanda": {
+    "version": "1.0.11",
+    "licence": "AGPL-3.0",
+    "home": "https://github.com/lightpanda-io/browser",
+    "linux-x64": [
+      {
+        "url": "https://github.com/lightpanda-io/browser/releases/download/1.0.11/lightpanda-x86_64-linux",
+        "sha256": "8734662871929c56651670a4ce382d5a08e8aa701db5cff333fff8296a1ec120"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://github.com/lightpanda-io/browser/releases/download/1.0.11/lightpanda-aarch64-macos",
+        "sha256": "0abcfce928daa82d7ff7235351abc5b3f4fe906f5ce7a87d3765cced1e01ca53"
+      }
+    ],
+    "main": "lightpanda"
+  },
+  "moli": {
+    "version": "1.1.37",
+    "licence": "MIT OR Apache-2.0",
+    "home": "https://github.com/lexmount/moli",
+    "linux-x64": [
+      {
+        "url": "https://github.com/lexmount/moli/releases/download/v1.1.37/moli-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "ed63ac9dcb83c8a0513fa6f3c5e0bf573eaf7e749555c8fe5dc42b9a48fa0203"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://github.com/lexmount/moli/releases/download/v1.1.37/moli-aarch64-apple-darwin.tar.gz",
+        "sha256": "2bdb45d8c5f9b28296d98db99fb4ca6820a2744734ad8f005f623b9265827937"
+      }
+    ],
+    "main": "moli"
+  },
+  "obscura": {
+    "version": "0.2.9",
+    "licence": "Apache-2.0",
+    "home": "https://github.com/h4ckf0r0day/obscura",
+    "linux-x64": [
+      {
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux.tar.gz",
+        "sha256": "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-aarch64-macos.tar.gz",
+        "sha256": "4b3dbc9326c935954c6e7f7f119d5e0919b7e9c8647e713f415b87bd036813ca"
+      }
+    ],
+    "main": "obscura"
+  },
+  "obscura-webgl": {
+    "version": "0.2.9",
+    "licence": "Apache-2.0",
+    "home": "https://github.com/h4ckf0r0day/obscura",
+    "linux-x64": [
+      {
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux-webgl-preview.tar.gz",
+        "sha256": "462464e3d7c0cf23b1ea16e0ce9807ec9dacc211fc53ad4266e4ed99b4e19d11"
+      }
+    ],
+    "main": "obscura"
+  },
+  "chromium": {
+    "version": "161.0.8219.4",
+    "licence": "BSD-3-Clause and others",
+    "home": "https://googlechromelabs.github.io/chrome-for-testing/",
+    "linux-x64": [
+      {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/linux64/chrome-linux64.zip",
+        "sha256": "bab3d35844e4db61a3393fef2347fb6c8f41d2e8a5eaafb2aa87e4696684d859"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/mac-arm64/chrome-mac-arm64.zip",
+        "sha256": "8a19ebf4f00a0c1a45565d5bdba8d256dcdca26c1abc467515b01e0ad95a85bf"
+      }
+    ],
+    "main": {
+      "linux-x64": "chrome",
+      "darwin-arm64": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    }
+  },
+  "chromium-shell": {
+    "version": "161.0.8219.4",
+    "licence": "BSD-3-Clause and others",
+    "home": "https://googlechromelabs.github.io/chrome-for-testing/",
+    "linux-x64": [
+      {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/linux64/chrome-headless-shell-linux64.zip",
+        "sha256": "5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+        "sha256": "e83e1a940a6cda44cdc72a07c85da0452997723018761cf560de28cb7d3535c7"
+      }
+    ],
+    "main": "chrome-headless-shell"
+  },
+  "playwright": {
+    "version": "1.66.1",
+    "licence": "Apache-2.0",
+    "home": "https://playwright.dev",
+    "any": [
+      {
+        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz",
+        "sha256": "278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743"
+      }
+    ],
+    "main": "index.mjs"
+  },
+  "puppeteer": {
+    "version": "26.3.0",
+    "licence": "Apache-2.0",
+    "home": "https://pptr.dev",
+    "any": [
+      {
+        "url": "https://registry.npmjs.org/puppeteer-core/-/puppeteer-core-26.3.0.tgz",
+        "into": "node_modules/puppeteer-core",
+        "sha256": "18f5b7f5574b916b8a88cf5913682ac928a672a119a80063570cb132aba01fb7"
+      },
+      {
+        "url": "https://registry.npmjs.org/@puppeteer/browsers/-/browsers-3.3.3.tgz",
+        "into": "node_modules/@puppeteer/browsers",
+        "sha256": "9364b56d1ea0b1d9ca276aca651c4dd697c515632ea08ff51e2d100b08149299"
+      },
+      {
+        "url": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
+        "into": "node_modules/ws",
+        "sha256": "59990f8b4b3109a7ad3ce00796bf5bfc59a87e2897e9d104b799e0517339ac76"
+      }
+    ],
+    "main": "node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js"
+  },
+  "agent-browser": {
+    "version": "0.45.1",
+    "licence": "Apache-2.0",
+    "home": "https://github.com/vercel-labs/agent-browser",
+    "linux-x64": [
+      {
+        "url": "https://registry.npmjs.org/@agent-browser/cli-linux-x64-gnu/-/cli-linux-x64-gnu-0.45.1.tgz",
+        "sha256": "1ef2edd9df1c5522ccc9b2d68ce3469e17815205025ca41929aee6291a74f7a6"
+      }
+    ],
+    "darwin-arm64": [
+      {
+        "url": "https://registry.npmjs.org/@agent-browser/cli-darwin-arm64/-/cli-darwin-arm64-0.45.1.tgz",
+        "sha256": "3b7c1c18aaef89fb0f4c0753a175357e7eec76a0b825db81ba573392095a931d"
+      }
+    ],
+    "main": "bin/agent-browser"
+  },
+  "three": {
+    "version": "0.188.0",
+    "licence": "MIT",
+    "home": "https://threejs.org",
+    "any": [
+      {
+        "url": "https://registry.npmjs.org/three/-/three-0.188.0.tgz",
+        "sha256": "6a831e501974e52888e996ef7f02dd6e4d964e469717f3171249a14049d8b8d9"
+      }
+    ],
+    "main": "build/three.module.js"
+  }
+}

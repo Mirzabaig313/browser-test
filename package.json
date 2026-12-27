@@ -1,0 +1,21 @@
+{
+  "name": "browser-test",
+  "version": "0.1.0",
+  "description": "An open benchmark for headless browsers: reading, forms, pictures, PDF, 3D, many pages at once, memory. Every result is checked.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node test.mjs",
+    "fetch": "node fetch.mjs",
+    "bench": "node run.mjs --out results/latest",
+    "table": "node table.mjs results/latest"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mirzabaig313/browser-test.git"
+  }
+}
