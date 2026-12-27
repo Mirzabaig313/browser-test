@@ -25,7 +25,7 @@ const token = () => randomBytes(6).toString('hex');
 const hide = s => [[CACHE, '<cache>'], [process.env.OWL_DIR || CACHE, '<owl>'], [HERE, '<here>'], [TMP, '<tmp>'], [os.tmpdir(), '<tmp>'], [HOME, '<home>'], [process.execPath, 'node']].reduce((t, [a, b]) => t.replaceAll(a, b), String(s));
 const words = e => hide(e?.message ?? e).split('\n').filter(l => l.trim() && !/^\s*[╔╚║]/.test(l)).slice(0, 3).join(' | ').slice(0, 300);
 
-/** Owl Headless is not public yet; until then it can only be tested from a folder. */
+/** Owl Headless has no entry in programs.json yet; until then it can only be tested from a folder. */
 export const where = name => { const at = fetched(name); return name !== 'owl' ? at : process.env.OWL_DIR ? resolve(process.env.OWL_DIR) : at && dirname(at) };
 
 /** Every file in browsers/ is one tested program. */
@@ -35,7 +35,7 @@ export async function programs(only) {
     const key = f.replace('.mjs', '');
     if (only && !only.includes(key)) continue;
     const b = (await import(pathToFileURL(join(HERE, 'browsers', f)))).default, lacks = b.needs.filter(n => !where(n));
-    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl') ? 'it is not public yet, so it can only be tested by its makers' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
+    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl') ? 'it is not in programs.json yet, so it is only tested from a folder (OWL_DIR)' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
     else all[key] = b;
   }
   return { all, out };

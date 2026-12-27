@@ -91,7 +91,7 @@ The Linux switches for WebGPU are those that agent-browser documents. The same d
 
 ## Owl Headless
 
-It is not public yet. Its makers can test it from a folder, with `OWL_DIR=/path/to/it`; the version and a checksum of its source are then in the results. As soon as it is public, it gets an entry `owl` in `programs.json` like the others, with `server.mjs` as `main`, and the workflow fetches it.
+It has no entry in `programs.json` yet, because it was not public when the benchmark was written. Its makers can test it from a folder, with `OWL_DIR=/path/to/it`; the version and a checksum of its source are then in the results. With its next version it gets an entry `owl` in `programs.json` like the others, with `server.mjs` as `main`, and the workflow fetches it.
 
 ## Failures
 
