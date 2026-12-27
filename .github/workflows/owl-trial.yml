@@ -12,7 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, part: programs }
+          - { os: macos-15-intel, part: programs, browser: Google Chrome }
+          - { os: macos-15-intel, part: programs, browser: Brave Browser }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -42,5 +43,10 @@ jobs:
       - if: matrix.part == 'programs'
         working-directory: owl
         run: |
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-          python3 ../owl-trial/look.py --part programs 2>&1 | cut -c1-420
+          [ "${{ matrix.browser }}" = "Google Chrome" ] || brew install --quiet --cask brave-browser > /dev/null 2>&1
+          B="/Applications/${{ matrix.browser }}.app/Contents/MacOS/${{ matrix.browser }}"; "$B" --version
+          code=0
+          for p in programs listed unknown unguarded; do python3 checks/hostile.py --part $p --browser "$B" > o.txt 2>&1 || code=1; grep -E '^ok|^BAD|passed|Error' o.txt | cut -c1-700 | sed "s/^/$p: /"; done
+          # Who opens mail on this computer afterwards? Nobody may have changed that.
+          /usr/bin/log show --last 15m --style compact --predicate 'eventMessage CONTAINS "setting handler for scheme"' | grep -v "log run" | grep -c "pid" | sed 's/^/handler: times it was changed: /'
+          exit $code
