@@ -13,7 +13,6 @@ jobs:
       matrix:
         include:
           - { os: macos-15, part: programs }
-          - { os: macos-15, part: pages }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -44,4 +43,4 @@ jobs:
         working-directory: owl
         run: |
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-          python3 ../owl-trial/programs.py --part programs 2>&1 | cut -c1-700
+          python3 ../owl-trial/register.py "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" 2>&1 | cut -c1-1500
