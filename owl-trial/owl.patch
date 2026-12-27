@@ -54,7 +54,7 @@
      tool("open",url=A+"/routes"); tool("script",code="return 1"); soon(lambda:not running(),12); t,e,_=tool("press",key="w"); check("a page that is the same after the pause gets its key",not e and 'Routes' in t,t); finish()
  
  def aimed():
-@@ -213,9 +224,13 @@
+@@ -213,9 +224,15 @@
          """All ways in one browser. Chrome lets one through and then waits for a click of a person, so each gets one."""
          global owl; was=owl; owl=at; t0=time.strftime('%Y-%m-%d %H:%M:%S'); time.sleep(1); marks=[]; begin("--no-light",use=['--browser',w]+rest)
          for k,path in all.items(): tool("open",url=A+"/plain",new_tab=True); tool("mouse",x=300,y=300,click=True); a=time.time(); tool("open",url=A+path); tool("mouse",x=700,y=600,click=True); tool("script",code="await new Promise(r=>setTimeout(r,450)); return 1"); marks.append((k,a))
@@ -65,13 +65,15 @@
 +        # The log can be seconds behind. So something of our own is refused last, and what came before it counts only when that can be read there.
 +        subprocess.run(['sandbox-exec','-p','(version 1)(allow default)(deny lsopen)','/usr/bin/open','-g','-a','Calculator'],capture_output=True); own=lambda x:'Sandbox: open(' in x
 +        if not soon(lambda:any(map(own,look())),60): return check(f"the log of macOS can be read, {name}",False)
-+        time.sleep(1.5)
++        # What a large program was refused is told by another service of macOS, some seconds later than what a small one was.
++        if open: soon(lambda:any(not own(x) for x in look()),30)
++        else: time.sleep(10)
 +        for x in look():
 +            if not own(x): at=datetime.datetime.strptime(json.loads(x)['timestamp'],'%Y-%m-%d %H:%M:%S.%f%z').timestamp(); found.append(next((k for k,a in reversed(marks) if a<=at),'?'))
          if open: return check(f"{name}, {next(iter(all))}: asks for another program, which shows that this check would see it",set(all)==set(found),found)
          check(f"no way of {len(all)} leads to another program, {name}",not found and 'owl-headless.invalid' not in l,(found,l[-300:]))
      PAGES['/csp']=later(f"location.href='{M}'"); HEADERS['/csp']=[('content-security-policy','sandbox allow-scripts allow-popups allow-top-navigation')]; mail=ways(M)
-@@ -223,13 +238,13 @@
+@@ -223,14 +240,14 @@
          c=os.path.join(d,name); os.mkdir(c); [shutil.copy(f,c) for f in glob.glob(os.path.join(owl,"*.mjs"))+[os.path.join(owl,"watch.py")]]
          for f,a,b in changes: s=open(os.path.join(c,f)).read(); assert a in s,a; open(os.path.join(c,f),'w').write(s.replace(a,b))
          return c
@@ -85,10 +87,12 @@
      # The cross-check: without any guard pages do ask for programs, and this check sees it. The sandbox refuses it here too, so nothing opens.
      if alone==2:
 -        bare=copy('c',PROFILE,REGISTER,('page.mjs',"FRAMES = '","FRAMES = 'mailto: "),('page.mjs','const other = url => {','const other = () => false, unused = url => {'),('browser.mjs','let bad = p.request.url.startsWith(NOWHERE);','return void this.chrome?.post("Fetch.continueRequest", { requestId: p.requestId }, t.session); let bad;'))
+-        for k in ('a page, script','a frame of another site, script'): run("without guards",bare,{k:mail[k]},True)
 +        bare=copy('c',REGISTER,*EVERY,('browser.mjs','let bad = p.request.url.startsWith(NOWHERE);','return void this.chrome?.post("Fetch.continueRequest", { requestId: p.requestId }, t.session); let bad;'))
-         for k in ('a page, script','a frame of another site, script'): run("without guards",bare,{k:mail[k]},True)
++        for k,path in (('a page, script',mail['a page, script']),('a frame of another site, script',mail['a frame of another site, script']),('a page that says it has no website','/csp')): run("without guards",bare,{k:path},True)
      if alone: return shutil.rmtree(d)
      other=ways('owltest:x'); run("nor to an unknown one",owl,{k:other[k] for k in ('a page, script','a page, redirect','a page, window','a frame of another site, script','a frame of another site, redirect','a frame of another site, top')})
+     begin("--no-light",use=['--browser',w]+rest); tool("open",url=A+"/plain"); t,e,s=tool("open",url=A+'/redirect?'+quoted(M)); l,_,_=tool("tabs"); check("the agent is told, and the page before is still open",e and 'another program' in t and 'Plain' in l,(t,s,l)); finish(); shutil.rmtree(d)
 --- a/chrome.mjs
 +++ b/chrome.mjs
 @@ -55,18 +55,12 @@
