@@ -173,7 +173,7 @@
 -        bare=copy('c',PROFILE,REGISTER,('page.mjs',"FRAMES = '","FRAMES = 'mailto: "),('page.mjs','const other = url => {','const other = () => false, unused = url => {'),('browser.mjs','let bad = p.request.url.startsWith(NOWHERE);','return void this.chrome?.post("Fetch.continueRequest", { requestId: p.requestId }, t.session); let bad;'))
 -        for k in ('a page, script','a frame of another site, script'): run("without guards",bare,{k:mail[k]},True)
 -    if alone: return shutil.rmtree(d)
-+        bare=copy('c',('chrome.mjs',"const OUTSIDE = ['mailto:*', 'news:*', 'snews:*']","const OUTSIDE = ['unused:*']"),*OPEN)
++        bare=copy('c',('chrome.mjs',"['mailto:*', 'news:*', 'snews:*']","['unused:*']"),*OPEN)
 +        for k in ('a page, script','a frame of another site, script','a page that says it has no website'): run("without guards",bare,{k:mail[k]},True)
 +    if alone!=4: return shutil.rmtree(d)
      other=ways('owltest:x'); run("nor to an unknown one",owl,{k:other[k] for k in ('a page, script','a page, redirect','a page, window','a frame of another site, script','a frame of another site, redirect','a frame of another site, top')})
@@ -197,56 +197,38 @@
      try: part()
 --- a/chrome.mjs
 +++ b/chrome.mjs
-@@ -1,6 +1,6 @@
- // Starts Chrome, talks to it through a pipe that no other program can reach, and ends it.
- import { spawn } from 'node:child_process';
--import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
- import { homedir, tmpdir } from 'node:os';
- import { join } from 'node:path';
- import { fileURLToPath } from 'node:url';
-@@ -25,8 +25,8 @@
+@@ -25,8 +25,6 @@
  const MUCH = 64 * 1048576;
  /** Where windows are put: far from every screen. Without a window Chrome still opens the small ones for dates and colours, beside where its own would be. */
  export const ASIDE = -20000;
 -/** Where addresses for the mail program are sent instead. There is no such computer, and nothing is loaded from there. */
 -export const NOWHERE = 'https://owl-headless.invalid/';
-+/** What Chrome would open in other programs without asking. */
-+const OUTSIDE = ['mailto:*', 'news:*', 'snews:*'];
  
  /** The browser to use: $CHROME, or one that is kept up to date: Chrome, Brave. Only then the newest Chrome for Testing that Playwright has loaded. */
  export function find() {
-@@ -55,18 +55,21 @@
+@@ -55,16 +53,14 @@
    return mkdtempSync(join(tmpdir(), `${NAME}${process.pid}-`));
  }
  
 -/** Settings for the profile. Not every browser reads them: Google Chrome leaves out the first, a headless shell both. So nothing may depend on them
 - *  alone: see `kept` in browser.mjs and `flags`. */
-+/** Settings for the profile, also for one of before. Chrome opens mail programs without a question. A page can send to them in many ways, and one of
-+ *  them nobody is told of: when it steers a window of another website. So Chrome itself forbids these addresses. Never have a website registered for
-+ *  mail instead: Google Chrome then makes itself the mail program of this computer. */
++/** Settings for the profile. Chrome opens mail programs without a question. A page can send to them in many ways, and one of them nobody is told of:
++ *  when it steers a window of another website. So Chrome itself forbids these addresses. Never have a website registered for mail instead: Google
++ *  Chrome then makes itself the mail program of this computer. */
  function settle(o, dir) {
-   const file = join(dir, 'Default/Preferences');
+-  const file = join(dir, 'Default/Preferences');
 -  if (existsSync(file)) return;
-+  let now = {};
-+  try { now = { ...JSON.parse(readFileSync(file, 'utf8')) } } catch {}
-+  const before = JSON.stringify(now), list = now.policy?.url_blocklist;
-+  now.policy = { ...now.policy, url_blocklist: [...new Set([...(Array.isArray(list) ? list : []), ...OUTSIDE])] };
-+  // From version 0.1.0.
-+  if (JSON.stringify(now.custom_handlers)?.includes('//owl-headless.invalid/')) delete now.custom_handlers;
-+  if (o.port) now.webrtc = { ...now.webrtc, ip_handling_policy: 'disable_non_proxied_udp' };
-+  if (JSON.stringify(now) === before) return;
    mkdirSync(join(dir, 'Default'), { recursive: true });
 -  // Chrome opens mail programs without a question, but not when a website is registered for that.
 -  const handlers = ['mailto', 'news'].map(protocol => ({ default: true, protocol, title: 'none', url: NOWHERE + '%s' }));
 -  writeFileSync(file, JSON.stringify({
 -    custom_handlers: { enabled: true, registered_protocol_handlers: handlers },
--    ...(o.port ? { webrtc: { ip_handling_policy: 'disable_non_proxied_udp' } } : {}),
--  }));
-+  writeFileSync(file, JSON.stringify(now));
++  writeFileSync(join(dir, 'Default/Preferences'), JSON.stringify({
++    // What Chrome would open in other programs without asking.
++    policy: { url_blocklist: ['mailto:*', 'news:*', 'snews:*'] },
+     ...(o.port ? { webrtc: { ip_handling_policy: 'disable_non_proxied_udp' } } : {}),
+   }));
  }
- 
- // Chrome on a Mac draws in the rhythm of the display, and nothing at all while that is off. A timer keeps the rhythm of 60 a
 --- a/files.mjs
 +++ b/files.mjs
 @@ -9,19 +9,34 @@

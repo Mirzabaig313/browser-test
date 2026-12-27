@@ -48,6 +48,8 @@ jobs:
           for p in programs listed unknown unguarded; do python3 checks/hostile.py --part $p --browser "$B" > o.txt 2>&1 || code=1; grep -E '^ok|^BAD|passed|Error' o.txt | cut -c1-700 | sed "s/^/$p: /"; done
           # Who opens mail on this computer afterwards? Nobody may have changed that.
           /usr/bin/log show --last 15m --style compact --predicate 'eventMessage CONTAINS "setting handler for scheme"' | grep -v "log run" | grep -c "pid" | sed 's/^/handler: times it was changed: /'
+          git clone -q https://github.com/Mirza-Labs/owl-headless ../online && git -C ../online checkout -q 379d558
+          for d in . ../online; do python3 ../owl-trial/register.py $d "$B" 2>&1 | cut -c1-400; done
           exit $code
   # All checks of Owl Headless with the repairs, each part on a machine of its own.
   whole:
