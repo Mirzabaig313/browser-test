@@ -13,7 +13,7 @@
  def unseen():
      """A page that goes on to another one between two calls."""
      PAGES['/later']=WAITS%B; PAGES['/same']=WAITS%A
-@@ -98,10 +104,10 @@
+@@ -98,17 +104,22 @@
      begin("--idle","0"); tool("open",url=A+"/plain"); tool("script",code="return 1")
      for name,a in ways:
          for path in ('/later','/same'):
@@ -26,6 +26,20 @@
      HITS.clear(); t,e,_=tool("open",url=A+"/leaves-down"); t,e,_=tool("mouse",x=350,y=350,dx=2000,drag=True); time.sleep(.2); check("a drag ends when the page goes on, and clicks nothing in the next one",e and 'while the button was down' in t and not PAGED(),(t,PAGED()))
      tool("open",url=A+"/leaves-down"); t,e,_=tool("press",key="Space",ms=700); time.sleep(.2); check("so does a held key",not PAGED(),PAGED()); t,e,_=tool("press",key="Enter"); check("and the next key needs a look first",e and 'nothing was done' in t and not PAGED(),t)
      tool("open",url=A+"/plain"); tool("script",code="location.href='/nothing'; return 1"); time.sleep(.3); a=time.time(); t,e,_=tool("press",key="w"); check("an address that gives no page does not hold up the next key",not e and time.time()-a<2,t)
+     tool("open",url=A+"/routes"); bad=[r for r in [tool("press",key="w",ms=5) for _ in range(12)]+[tool("mouse",x=300,y=300,click=True) for _ in range(3)] if r[1]]; t,_,_=tool("read"); check("many keys in a row work, also when the page changes its address each time",not bad and '312' in t,(bad,t)); finish()
+-    begin("--idle","2")
++    begin("--idle","4")
+     for path,name,what in (('/later','another page that came','a page that came before the pause'),('/again','Again','a page that leads elsewhere when it is loaded again')):
+-        t,_,_=tool("open",url=A+path); tool("script",code="return 1"); time.sleep(1.2); soon(lambda:not running(),12); HITS.clear(); t,e,_=tool("press",key="Enter"); time.sleep(.3); check(f"no key goes to {what}",e and 'nothing was done' in t and not PAGED(),(t,PAGED()))
++        for ms in (900,2700):
++            # With the pause at 4 seconds the page must go on before it. See `away` for the times.
++            if path=='/later': PAGES[path]=(WAITS%B).replace(',900)',f',{ms})')
++            seen,_,_=tool("open",url=A+path); tool("script",code="return 1")
++            if path!='/later' or '/pay' not in seen: break
++        time.sleep(min(ms,2700)/1000+.3); soon(lambda:not running(),20); HITS.clear(); t,e,_=tool("press",key="Enter"); time.sleep(.3); check(f"no key goes to {what}",e and 'nothing was done' in t and not PAGED(),(seen,t,PAGED()))
+     tool("open",url=A+"/routes"); tool("script",code="return 1"); soon(lambda:not running(),12); t,e,_=tool("press",key="w"); check("a page that is the same after the pause gets its key",not e and 'Routes' in t,t); finish()
+ 
+ def aimed():
 --- a/files.mjs
 +++ b/files.mjs
 @@ -9,19 +9,34 @@

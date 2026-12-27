@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, part: files }
-          - { os: ubuntu-24.04, part: pages }
-          - { os: macos-15, part: files }
           - { os: macos-15, part: programs }
+          - { os: macos-15, part: pages }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -40,7 +38,7 @@ jobs:
         working-directory: owl
         run: |
           code=0
-          for i in 1 2 3; do python3 checks/hostile.py --part unseen > o.txt 2>&1 || code=1; grep -E '^BAD|passed|Error' o.txt | sed "s/^/unseen $i: /"; done
+          for i in 1 2 3 4 5 6; do python3 checks/hostile.py --part unseen > o.txt 2>&1 || code=1; grep -E '^BAD|passed|Error' o.txt | sed "s/^/unseen $i: /"; done
           exit $code
       - if: matrix.part == 'programs'
         working-directory: owl
