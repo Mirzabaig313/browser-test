@@ -73,26 +73,47 @@
          if open: return check(f"{name}, {next(iter(all))}: asks for another program, which shows that this check would see it",set(all)==set(found),found)
          check(f"no way of {len(all)} leads to another program, {name}",not found and 'owl-headless.invalid' not in l,(found,l[-300:]))
      PAGES['/csp']=later(f"location.href='{M}'"); HEADERS['/csp']=[('content-security-policy','sandbox allow-scripts allow-popups allow-top-navigation')]; mail=ways(M)
-@@ -223,14 +240,14 @@
+@@ -223,20 +240,23 @@
          c=os.path.join(d,name); os.mkdir(c); [shutil.copy(f,c) for f in glob.glob(os.path.join(owl,"*.mjs"))+[os.path.join(owl,"watch.py")]]
          for f,a,b in changes: s=open(os.path.join(c,f)).read(); assert a in s,a; open(os.path.join(c,f),'w').write(s.replace(a,b))
          return c
 -    # Not every browser reads the profile: Google Chrome does not. So each guard has to hold without the others, but for one page that only the second covers.
 -    PROFILE=('chrome.mjs','custom_handlers: {','ignored: {'); REGISTER=('browser.mjs','await this.#register();','')
+-    if not alone: run("as it is",owl,{**mail,'a page that says it has no website':'/csp'})
+-    if alone==1: run("without the setting in the profile",copy('a',PROFILE),{**{k:v for i,(k,v) in enumerate(mail.items()) if i%4==0},'a page that says it has no website':'/csp'}); run("only by what every page gets",copy('b',PROFILE,REGISTER),mail)
 +    # Each guard has to hold without the other, but for one page that only the first covers: a website that is nowhere stands for the mail program.
 +    REGISTER=('browser.mjs','await this.#register();',''); EVERY=[('page.mjs',"FRAMES = '","FRAMES = 'mailto: "),('page.mjs','const other = url => {','const other = () => false, unused = url => {')]
-     if not alone: run("as it is",owl,{**mail,'a page that says it has no website':'/csp'})
--    if alone==1: run("without the setting in the profile",copy('a',PROFILE),{**{k:v for i,(k,v) in enumerate(mail.items()) if i%4==0},'a page that says it has no website':'/csp'}); run("only by what every page gets",copy('b',PROFILE,REGISTER),mail)
-+    if alone==1: run("only by the website that is nowhere",copy('a',*EVERY),{**{k:v for i,(k,v) in enumerate(mail.items()) if i%4==0},'a page that says it has no website':'/csp'}); run("only by what every page gets",copy('b',REGISTER),mail)
++    if alone==0: run("as it is",owl,{**mail,'a page that says it has no website':'/csp'})
++    if alone==1: run("only by the website that is nowhere",copy('a',*EVERY),{**{k:v for i,(k,v) in enumerate(mail.items()) if i%4==0},'a page that says it has no website':'/csp'})
++    if alone==3: run("only by what every page gets",copy('b',REGISTER),mail)
      # The cross-check: without any guard pages do ask for programs, and this check sees it. The sandbox refuses it here too, so nothing opens.
      if alone==2:
 -        bare=copy('c',PROFILE,REGISTER,('page.mjs',"FRAMES = '","FRAMES = 'mailto: "),('page.mjs','const other = url => {','const other = () => false, unused = url => {'),('browser.mjs','let bad = p.request.url.startsWith(NOWHERE);','return void this.chrome?.post("Fetch.continueRequest", { requestId: p.requestId }, t.session); let bad;'))
 -        for k in ('a page, script','a frame of another site, script'): run("without guards",bare,{k:mail[k]},True)
+-    if alone: return shutil.rmtree(d)
 +        bare=copy('c',REGISTER,*EVERY,('browser.mjs','let bad = p.request.url.startsWith(NOWHERE);','return void this.chrome?.post("Fetch.continueRequest", { requestId: p.requestId }, t.session); let bad;'))
 +        for k,path in (('a page, script',mail['a page, script']),('a frame of another site, script',mail['a frame of another site, script']),('a page that says it has no website','/csp')): run("without guards",bare,{k:path},True)
-     if alone: return shutil.rmtree(d)
++    if alone!=4: return shutil.rmtree(d)
      other=ways('owltest:x'); run("nor to an unknown one",owl,{k:other[k] for k in ('a page, script','a page, redirect','a page, window','a frame of another site, script','a frame of another site, redirect','a frame of another site, top')})
      begin("--no-light",use=['--browser',w]+rest); tool("open",url=A+"/plain"); t,e,s=tool("open",url=A+'/redirect?'+quoted(M)); l,_,_=tool("tabs"); check("the agent is told, and the page before is still open",e and 'another program' in t and 'Plain' in l,(t,s,l)); finish(); shutil.rmtree(d)
+ 
+-def guards(): programs(1)
++def nowhere(): programs(1)
+ def unguarded(): programs(2)
++def every(): programs(3)
++def unknown(): programs(4)
+ 
+ def disk():
+     if not knows("max-disk"): return check("the disk is watched",False)
+@@ -336,7 +356,7 @@
+     d=glob.glob(os.path.join(tempfile.gettempdir(),f"owl-headless-{p.pid}-*"))[0]; link=os.path.dirname(os.readlink(os.path.join(d,"SingletonSocket"))); had=os.path.isdir(link); finish(); check("the folder of Chrome's socket is gone too",had and not os.path.exists(link),link)
+     begin("--idle","3"); tool("open",url=A+"/noisy"); tool("open",url=A+"/essay",new_tab=True); tool("type",item=0,text="an essay"); gone=soon(lambda:not running(),15); t,_,said=tool("read"); check("many notes of a page do not hide that typed text is gone",gone and 'an essay' not in t and 'loaded anew' in said,(gone,said)); finish()
+ 
+-for part in (second,tabs,unseen,aimed,questions,flood,forgery,onscreen,programs,guards,unguarded,disk,waiting,idle,lost,watcher,small,local):
++for part in (second,tabs,unseen,aimed,questions,flood,forgery,onscreen,programs,unknown,nowhere,every,unguarded,disk,waiting,idle,lost,watcher,small,local):
+     if only and part.__name__ not in only.split(','): continue
+     print('--',part.__name__,flush=True); HITS.clear()
+     try: part()
 --- a/chrome.mjs
 +++ b/chrome.mjs
 @@ -55,18 +55,12 @@
