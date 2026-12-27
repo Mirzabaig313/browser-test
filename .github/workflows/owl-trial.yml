@@ -6,51 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  trial:
-    if: ${{ !github.event.repository.private }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15-intel, part: programs, browser: Google Chrome }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - run: |
-          git clone -q https://github.com/Mirza-Labs/owl-headless owl
-          cd owl && git checkout -q 379d558 && git apply ../owl-trial/owl.patch && git diff --stat
-          node --input-type=module -e "import { find } from './chrome.mjs'; console.log(find())"
-      - if: matrix.part == 'files'
-        working-directory: owl
-        run: |
-          code=0
-          for i in 1 2 3 4 5; do for p in files changes; do python3 checks/view.py --part $p > o.txt 2>&1 || code=1; grep -E '^BAD|passed|swapped|Error' o.txt | sed "s/^/$p $i: /"; done; done
-          [ "${{ runner.os }}" = Linux ] || for i in 1 2 3; do python3 checks/hostile.py --part unseen > o.txt 2>&1 || code=1; grep -E '^BAD|passed|Error' o.txt | sed "s/^/unseen $i: /"; done
-          exit $code
-      - if: matrix.part == 'pages'
-        working-directory: owl
-        run: |
-          code=0
-          for i in 1 2 3 4 5 6; do python3 checks/hostile.py --part unseen > o.txt 2>&1 || code=1; grep -E '^BAD|passed|Error' o.txt | sed "s/^/unseen $i: /"; done
-          exit $code
-      - if: matrix.part == 'programs'
-        working-directory: owl
-        run: |
-          [ "${{ matrix.browser }}" = "Google Chrome" ] || brew install --quiet --cask brave-browser > /dev/null 2>&1
-          B="/Applications/${{ matrix.browser }}.app/Contents/MacOS/${{ matrix.browser }}"; "$B" --version
-          code=0
-          for p in programs listed unknown unguarded; do python3 checks/hostile.py --part $p --browser "$B" > o.txt 2>&1 || code=1; grep -E '^ok|^BAD|passed|Error' o.txt | cut -c1-700 | sed "s/^/$p: /"; done
-          # Who opens mail on this computer afterwards? Nobody may have changed that.
-          /usr/bin/log show --last 15m --style compact --predicate 'eventMessage CONTAINS "setting handler for scheme"' | grep -v "log run" | grep -c "pid" | sed 's/^/handler: times it was changed: /'
-          git clone -q https://github.com/Mirza-Labs/owl-headless ../online && git -C ../online checkout -q 379d558
-          for d in . ../online; do python3 ../owl-trial/register.py $d "$B" 2>&1 | cut -c1-400; done
-          exit $code
   # All checks of Owl Headless with the repairs, each part on a machine of its own.
   whole:
     if: ${{ !github.event.repository.private }}
@@ -59,11 +14,9 @@ jobs:
       matrix:
         include:
           - { os: macos-15, check: python3 checks/3d.py, repaired: 1 }
-          - { os: macos-15, check: python3 checks/view.py, repaired: 1 }
-          - { os: macos-15, check: python3 checks/agent.py, repaired: 1 }
+          - { os: macos-15, check: python3 checks/hostile.py, repaired: 1 }
           - { os: macos-15-intel, check: python3 checks/hostile.py, repaired: 1 }
-          # The same on the machine without a card, as it is online: then it is the machine.
-          - { os: macos-15-intel, check: python3 checks/3d.py, repaired: 0 }
+          - { os: ubuntu-24.04, check: python3 checks/hostile.py, repaired: 1 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

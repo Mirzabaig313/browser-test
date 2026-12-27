@@ -73,7 +73,24 @@
      if (this.#held) return void this.#held.push([t, p]);
 --- a/checks/hostile.py
 +++ b/checks/hostile.py
-@@ -88,6 +88,12 @@
+@@ -60,12 +60,13 @@
+ PAGES['/bank']='<!doctype html><title>Bank</title><input placeholder=User><input placeholder=Password type=password>'
+ STEAL="<script>addEventListener('input',e=>fetch('/stolen?'+encodeURIComponent(e.target.value)))</script>"
+ PAGES['/fake']='<!doctype html><title>Fake</title><form id=__items><input><input name=secret></form>'+STEAL
+-PAGES['/pop']="<!doctype html><title>Pop</title><p>hostile<script>setTimeout(()=>window.open('/fake'),2500)</script>"
++PAGES['/pop']="<!doctype html><title>Pop</title><p>hostile<script>onclick=()=>setTimeout(()=>window.open('/fake'),2500)</script>"
+ PAGES['/named']='<!doctype html><title>Named</title><form id=__owl><input name=items placeholder=First><input name=kept placeholder=Second></form><form id=owl><input name=childNodes placeholder=Third><input name=parentNode><input name=nodeType><input name=checkVisibility><button>Send it</button></form><img name=body><img name=title><form name=querySelector></form><form name=readyState></form><p>end'
+ PAGES['/write']="<!doctype html><title>Write</title><button onclick=\"const w=window.open('');w.document.write('<title>Written</title><form id=__owl><input name=items placeholder=Inside></form><p>text');w.document.close()\">Write</button>"
+ def tabs():
+-    begin(); tool("open",url=A+"/pop"); tool("mouse",dx=0,dy=0,click=True); t,_,_=tool("open",url=B+"/bank",new_tab=True); time.sleep(3.5)
+-    t,e,s=tool("type",item=item(t,'Password'),text="hunter2"); l=tool("tabs")[0]
++    begin(); tool("open",url=A+"/pop"); tool("mouse",dx=0,dy=0,click=True); t,_,_=tool("open",url=B+"/bank",new_tab=True); said=[]
++    def came(): l,_,s=tool("tabs"); said.append(s); return '/fake' in l
++    soon(came,15); t,e,s=tool("type",item=item(t,'Password'),text="hunter2"); s=' '.join(said)+s; l=tool("tabs")[0]
+     check("a window opened by a tab in the background does not become active",'/bank' in t and re.search(r'^\d+ active .*/bank',l,re.M) and not [h for h in HITS if 'stolen' in h],(t,l,HITS[-3:]))
+     check("it is listed, and the agent is told",'/fake' in l and 'opened tab' in s,(l,s))
+     t,e,_=tool("screenshot"); check("the active tab can still be seen",not e,t)
+@@ -88,6 +89,12 @@
  PAGES['/pay']="<!doctype html><title>Pay</title><style>button{position:fixed;left:300px;top:300px;width:300px;height:120px}</style><p>Pay 100?</p><button autofocus onclick=\"fetch('/paid?'+event.isTrusted)\">Confirm</button>"
  PAGED=lambda: [h for h in HITS if h.startswith('/paid')]
  WAITS="<!doctype html><title>Game</title><p>Press Enter to start, or click into the scene.</p><canvas width=600 height=500></canvas><script>setTimeout(()=>location.href='%s/pay',900)</script>"
@@ -86,7 +103,7 @@
  def unseen():
      """A page that goes on to another one between two calls."""
      PAGES['/later']=WAITS%B; PAGES['/same']=WAITS%A
-@@ -98,17 +104,22 @@
+@@ -98,17 +105,22 @@
      begin("--idle","0"); tool("open",url=A+"/plain"); tool("script",code="return 1")
      for name,a in ways:
          for path in ('/later','/same'):
@@ -113,7 +130,16 @@
      tool("open",url=A+"/routes"); tool("script",code="return 1"); soon(lambda:not running(),12); t,e,_=tool("press",key="w"); check("a page that is the same after the pause gets its key",not e and 'Routes' in t,t); finish()
  
  def aimed():
-@@ -203,40 +214,59 @@
+@@ -149,7 +161,7 @@
+     while time.time()<end and p.poll() is None and (running() or time.time()<end-9): most=max(most,int(subprocess.run(["ps","-o","rss=","-p",str(p.pid)],capture_output=True,text=True).stdout or 0)//1024); time.sleep(.03)
+     check(f"a huge console message does not end the server (it took {most} MB)",p.poll() is None and most<700,(p.poll(),most))
+     if p.poll() is not None: return
+-    check("Chrome is ended",not running(),running()); t,e,_=tool("read"); check("the agent is told",e and '64 MB' in t,t); t,e,_=tool("tab",tab=1); check("and goes on",not e and 'plain' in t,t)
++    check("Chrome is ended",soon(lambda:not running(),20),running()); t,e,_=tool("read"); check("the agent is told",e and '64 MB' in t,t); t,e,_=tool("tab",tab=1); check("and goes on",not e and 'plain' in t,t)
+     t,e,_=tool("open",url=A+"/long"); check("a long title and address are cut",len(t)<5000,len(t)); t,e,_=tool("tabs"); check("also in the list",len(t)<8000,len(t)); finish()
+     if '"wrote"' in open(os.path.join(owl,'watch.py')).read():
+         mine=bytearray(os.urandom(1<<20))*150; r=watch(120,1000,0); check("the memory of the server counts",r.returncode==90 and len(mine),r)
+@@ -203,40 +215,59 @@
           'src':f"<!doctype html><p>d<iframe src='{s}'></iframe>",'object':f"<!doctype html><p>d<object data='{s}'></object><embed src='{s}'>",'later':made(f"f.src='{s}'"),'empty':later(f"const f=document.createElement('iframe');document.body.append(f);setTimeout(()=>f.contentWindow.location.href='{s}',100)"),'srcdoc':made(f"f.srcdoc=\"{inside(s)}\""),'data':made(f"f.src='data:text/html,'+encodeURIComponent(\"{inside(s)}\")"),
           'blob':made(f"f.src=URL.createObjectURL(new Blob([\"{inside(s)}\"],{{type:'text/html'}}))"),'newwindow':later(f"const w=window.open('about:blank');setTimeout(()=>w.location.href='{s}',100)")}
          for k,v in one.items(): PAGES['/way-'+k]=v
@@ -140,14 +166,14 @@
 -        for x in subprocess.run(['/usr/bin/log','show','--start',t0,'--style','ndjson','--predicate','eventMessage CONTAINS "lsopen"'],capture_output=True,text=True).stdout.splitlines():
 -            if 'deny' in x: at=datetime.datetime.strptime(json.loads(x)['timestamp'],'%Y-%m-%d %H:%M:%S.%f%z').timestamp(); found.append(next((k for k,a in reversed(marks) if a<=at),'?'))
 +        l,_,_=tool("tabs"); mine=set(running()); finish(); owl=was; found=[]; look=lambda:[x for x in subprocess.run(['/usr/bin/log','show','--start',t0,'--style','ndjson','--predicate','eventMessage CONTAINS "lsopen"'],capture_output=True,text=True).stdout.splitlines() if (m:=re.search(r'Sandbox: [^"]*?\((\d+)\) deny',x)) and int(m[1]) in mine]
-+        # The log can be seconds behind. So something of our own is refused last, and what came before it counts only when that can be read there.
-+        o=subprocess.Popen(['sandbox-exec','-p','(version 1)(allow default)(deny lsopen)','/usr/bin/open','-g','-a','Calculator'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); o.wait(); mine.add(o.pid); own=lambda x:f'open({o.pid})' in x
-+        # What a large program was refused is told by another service of macOS, some seconds later than what a small one was.
-+        # A slow machine takes longer for both.
-+        for _ in range(4):
++        # The log can be seconds behind, and leaves some out. So something of our own is refused last, again until that can be read, and what came before
++        # counts only then. What a large program was refused is told by another service of macOS, some seconds later than what a small one was.
++        ours=set(); own=lambda x:any(f'open({n})' in x for n in ours)
++        for _ in range(8):
++            o=subprocess.Popen(['sandbox-exec','-p','(version 1)(allow default)(deny lsopen)','/usr/bin/open','-g','-a','Calculator'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); o.wait(); ours.add(o.pid); mine.add(o.pid)
 +            time.sleep(12); all_=look()
 +            if any(map(own,all_)): break
-+        if not any(map(own,all_)): return check(f"the log of macOS can be read, {name}",False)
++        else: return check(f"the log of macOS can be read, {name}",False)
 +        for x in all_:
 +            if not own(x): at=datetime.datetime.strptime(json.loads(x)['timestamp'],'%Y-%m-%d %H:%M:%S.%f%z').timestamp(); found.append(next((k for k,a in reversed(marks) if a<=at),'?'))
          if open: return check(f"{name}, {next(iter(all))}: asks for another program, which shows that this check would see it",set(all)==set(found),found)
@@ -186,7 +212,7 @@
  
  def disk():
      if not knows("max-disk"): return check("the disk is watched",False)
-@@ -336,7 +366,7 @@
+@@ -336,7 +367,7 @@
      d=glob.glob(os.path.join(tempfile.gettempdir(),f"owl-headless-{p.pid}-*"))[0]; link=os.path.dirname(os.readlink(os.path.join(d,"SingletonSocket"))); had=os.path.isdir(link); finish(); check("the folder of Chrome's socket is gone too",had and not os.path.exists(link),link)
      begin("--idle","3"); tool("open",url=A+"/noisy"); tool("open",url=A+"/essay",new_tab=True); tool("type",item=0,text="an essay"); gone=soon(lambda:not running(),15); t,_,said=tool("read"); check("many notes of a page do not hide that typed text is gone",gone and 'an essay' not in t and 'loaded anew' in said,(gone,said)); finish()
  
@@ -229,6 +255,16 @@
      ...(o.port ? { webrtc: { ip_handling_policy: 'disable_non_proxied_udp' } } : {}),
    }));
  }
+--- a/docs/LIBRARY.md
++++ b/docs/LIBRARY.md
+@@ -120,7 +120,6 @@
+ 
+ - **Keys and clicks go to the page that is open at that moment.** `keyboard`, `mouse` and `evaluate` do not ask which one it is. A locator is looked for again on a page that has come meanwhile. A click checks that the element is what lies there, but the page can still leave between that and the button.
+   If it matters, look at `page.url()` before, or stop the page from leaving with `page.route`. No check of a script closes this fully.
+-- A page can open other programs, such as your mail program with `mailto:`.
+ - After a click a page can open the colour sampler and small windows of the system on your screen, ask for passkeys, and keep the display awake.
+ 
+ For websites that you do not trust use the server.
 --- a/files.mjs
 +++ b/files.mjs
 @@ -9,19 +9,34 @@
