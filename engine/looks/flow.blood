@@ -91,7 +91,7 @@ fn Page.width_said(mut p: Page, b: u32, l: looks.css.Len, whole: f32, extra: f32
     let o = p.s.looks[look.to_u64()].own.to_u64()
     let v = p.size_of(o, l, whole, extra)
     // The room for a bar is taken from the content.
-    if v > extra && p.s.owns[o].gutter > 0 && !p.s.owns[o].border_box { std.f32.max(v - BAR_WIDE * p.bars(look).to_f32(), extra) } else { v }
+    if v > extra && p.s.owns[o].gutter > 0 && !p.s.owns[o].border_box { std.f32.max(v - bar_wide(p.s.owns[o]) * p.bars(look).to_f32(), extra) } else { v }
 }
 
 fn Page.hold_h(p: Page, o: u64, v: f32, whole: f32, extra: f32) -> f32 {
@@ -972,6 +972,9 @@ fn Hold.from(h: Hold, x: f32, y: f32) -> Hold { Hold { x: h.x - x, y: h.y - y, w
 
 /// How wide a bar to scroll with is on Linux; on macOS it lies over the page.
 pub const BAR_WIDE: f32 = 15.0
+pub const BAR_THIN: f32 = 10.0
+
+pub fn bar_wide(o: looks.css.Own) -> f32 { if o.bar == 1 { BAR_THIN } else { BAR_WIDE } }
 
 /// Gives every box its place, in a window of this size.
 pub fn Page.run(mut p: Page, w: f32, h: f32) needs { looks.letters.Letters } {
@@ -980,9 +983,9 @@ pub fn Page.run(mut p: Page, w: f32, h: f32) needs { looks.letters.Letters } {
     let r = p.root
     let look = p.boxes[r.to_u64()].look
     // The window keeps room for its bar if the page says so.
-    let keeps = if p.f.on_linux() && p.own_of(look).bar != 2 { p.own_of(look).gutter.to_f32() * BAR_WIDE } else { 0.0 }
+    let keeps = if p.f.on_linux() && p.own_of(look).bar != 2 { p.own_of(look).gutter.to_f32() * bar_wide(p.own_of(look)) } else { 0.0 }
     let w = std.f32.max(w - keeps, 0.0)
-    let edge = if keeps > BAR_WIDE { BAR_WIDE } else { 0.0 }
+    let edge = if p.own_of(look).gutter > 1 { keeps / 2.0 } else { 0.0 }
     let s = p.sides(look, w)
     let room = w - s.m[1] - s.m[3]
     let cw = p.block_width(r, w, h, room, across(s))
@@ -1006,7 +1009,8 @@ fn Page.inside_of(p: Page, b: u32) -> Hold {
     let bars = p.bars(x.look)
     if bars > 0 {
         let rtl = p.text_of(x.look).rtl
-        if bars > 1 { e[1] += BAR_WIDE; e[3] += BAR_WIDE } else if rtl { e[3] += BAR_WIDE } else { e[1] += BAR_WIDE }
+        let wide = bar_wide(p.own_of(x.look))
+        if bars > 1 { e[1] += wide; e[3] += wide } else if rtl { e[3] += wide } else { e[1] += wide }
     }
     Hold { x: e[3], y: e[0], w: std.f32.max(x.w - e[1] - e[3], 0.0), h: std.f32.max(x.h - e[0] - e[2], 0.0) }
 }

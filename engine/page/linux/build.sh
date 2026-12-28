@@ -18,11 +18,12 @@ mark=$(ar t lib/libicudata.a | grep '_dat\.o$'); rm -rf "$T/mark"; mkdir "$T/mar
 (cd "$T/mark" && ar x "$W/lib/libicudata.a" && objcopy --add-section .note.GNU-stack=/dev/null "$mark" && ar rcs libicudata.a ./*.o)
 rm lib/libicudata.a; mv "$T/mark/libicudata.a" lib/; rm -r "$T/mark"
 # The allocator it is built for: mimalloc (MIT), version 3.7.3. Git checks what it gets against the number.
+# Without huge pages, which give memory back only in pieces of 2 MB: an empty page takes 7 MB less so, one with 12,000 elements 45 MB, in the same time.
 M="$T/mimalloc"; commit=b6d7aea7fb5715860553ed358d8beccab6de7902
 if [ "$(git -C "$M" rev-parse HEAD 2> /dev/null)" != $commit ]; then
   rm -rf "$M"; git init -q "$M"; git -C "$M" fetch -q --depth 1 https://github.com/microsoft/mimalloc $commit; git -C "$M" checkout -q $commit
 fi
-"${CC:-clang-19}" -std=c11 -O2 -fPIC -march=haswell -DNDEBUG -DMI_STATIC_LIB -ftls-model=local-exec -fno-builtin-malloc -I"$M/include" -c "$M/src/static.c" -o "$T/mimalloc.o"
+"${CC:-clang-19}" -std=c11 -O2 -fPIC -march=haswell -DNDEBUG -DMI_STATIC_LIB -DMI_DEFAULT_ALLOW_THP=0 -ftls-model=local-exec -fno-builtin-malloc -I"$M/include" -c "$M/src/static.c" -o "$T/mimalloc.o"
 # Its headers need clang 19 or newer.
 for part in script alone; do "${CXX:-clang++-19}" -std=c++23 -O2 -fPIC -fno-exceptions -fno-rtti -fno-strict-aliasing -ffunction-sections -march=haswell -Wno-everything \
   -DNDEBUG -DSTATICALLY_LINKED_WITH_JavaScriptCore=1 -DSTATICALLY_LINKED_WITH_WTF=1 -DSTATICALLY_LINKED_WITH_BMALLOC=1 -DU_STATIC_IMPLEMENTATION \

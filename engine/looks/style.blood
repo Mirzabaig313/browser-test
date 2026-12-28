@@ -20,7 +20,7 @@ pub const ITEMS: str = "normal stretch start end self-start self-end flex-start 
 /// A bit beside a word for the place of an item: it never leaves its room at the beginning.
 pub const SAFE: u8 = 32
 pub const SPREAD: str = "normal stretch start end flex-start flex-end center space-between space-around space-evenly left right"
-pub const VALIGN: str = "baseline sub super top bottom middle text-top text-bottom"
+pub const VALIGN: str = "baseline sub super top bottom middle text-top text-bottom -webkit-baseline-middle"
 
 pub const NONE: u8 = 0
 pub const CONTENTS: u8 = 1

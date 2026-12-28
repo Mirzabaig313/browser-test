@@ -55,6 +55,8 @@ pub struct Face {
     /// How wide a common letter is, and all letters laid over each other.
     common: f32 = 0.0
     widest: f32 = 0.0
+    /// It has small capitals of its own.
+    small: bool = false
     /// Whether letters come closer to a space beside them: 0 not known yet, 1 no, 2 yes.
     kerns: u8 = 0
     /// What the page says about its own font: how much larger it is, its height, and its switches.
@@ -491,9 +493,9 @@ pub fn Fonts.give(mut f: Fonts, source: u32, data: [u8]) needs { Letters } {
 
 fn Fonts.open_face(mut f: Fonts, id: u32, taller: bool) -> u32 needs { Letters } {
     if id == 0 { return 0 }
-    let x: [f32; 13] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    if Letters.facts(id, mut x) != 13 { return 0 }
-    f.faces.push(Face { id, weight: x[0], italic: x[1] > 0.0, narrow: x[2] > 0.0, has_weight: x[3] > 0.0, has_size: x[4] > 0.0, up: x[5], down: x[6], gap: x[7], high: x[8], cap: x[9], colors: x[10].to_u8(), common: x[11], widest: x[12], taller, old: taller })
+    let x: [f32; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if Letters.facts(id, mut x) != 14 { return 0 }
+    f.faces.push(Face { id, weight: x[0], italic: x[1] > 0.0, narrow: x[2] > 0.0, has_weight: x[3] > 0.0, has_size: x[4] > 0.0, up: x[5], down: x[6], gap: x[7], high: x[8], cap: x[9], colors: x[10].to_u8(), common: x[11], widest: x[12], small: x[13] > 0.0, taller, old: taller })
     (f.faces.len() - 1).to_u32()
 }
 
@@ -572,9 +574,11 @@ fn Fonts.chain(mut f: Fonts, a: looks.atoms.Atoms, family: u32, weight: f32, ita
         // A page often cuts one face into many files by script: all of them belong to it. Those said later come first.
         if least < 1.0e9 { for i in 0u64..f.brought.len() { let k = f.brought.len() - 1 - i; if looks.atoms.equal(a.text(f.brought[k].family), name) && f.brought[k].misfit(weight, italic) == least { any = true; f.chain_faces.push(LATER | k.to_u32()) } } }
         if any && kind == 255 { kind = SANS }
-        if !any { if family_in(name, tongue, linux) is .Some(n) { let x = f.best(n, weight, italic); if x != 0 { f.chain_faces.push(x); if kind == 255 { kind = kind_of(n) } } } }
+        if !any { if family_in(name, tongue, linux) is .Some(n) { let (n, x) = (n, f.best(n, weight, italic)); if x == 0 && linux && tongue != 0 { if family_in(name, 0, linux) is .Some(m) { n = m; x = f.best(m, weight, italic) } }; if x != 0 { f.chain_faces.push(x); if kind == 255 { kind = kind_of(n) } } } }
     }
     let x = f.best(of_tongue("-webkit-standard", tongue) ?? 0, weight, italic)
+    // The font of that language may not be installed.
+    if x == 0 { x = f.best(0, weight, italic) }
     f.chain_faces.push(x)
     let c = Chain { at: at.to_u32(), len: (f.chain_faces.len() - at).to_u32(), first: 0, plain: false, tongue, kind: if kind == 255 { SERIF } else { kind } }
     // Only text and what is measured by it asks for a font. A line without any is as tall as the first font that is there makes it.
@@ -769,6 +773,9 @@ fn Fonts.face_for(mut f: Fonts, c: Chain, text: [u8], i: u64, letter: u32, weigh
     let x = f.best(EMOJI, 400.0, false)
     if f.has(x, letter) { x } else { c.first }
 }
+
+/// Does the font of this text have small capitals of its own?
+pub fn Fonts.has_small(mut f: Fonts, a: looks.atoms.Atoms, t: looks.css.Text) -> bool needs { Letters } { let x = f.first(a, t); x != 0 && f.faces[x.to_u64()].small }
 
 /// How the text of a style is set in a font.
 pub fn Fonts.how(mut f: Fonts, a: looks.atoms.Atoms, t: looks.css.Text, face: u32, back: bool) -> How {

@@ -463,6 +463,12 @@ priv fn product(mut r: Reader, mut k: Store) -> Val fails { Wrong } {
         let over = r.is_sign('/')
         r.next()
         let v = sum_one(mut r, mut k)?
+        // A length through a length is a number.
+        if over && all is .Len(_) && v is .Len(_) {
+            let (a, b) = (number_of(all, mut k, true)?, number_of(v, mut k, true)?)
+            all = .Num(if b == 0.0 { if a < 0.0 { -FAR } else { FAR } } else { held(a / b) })
+            continue
+        }
         if over { v = joined([Val.Word(SUM_OVER), v], mut k) }
         all = joined([Val.Word(SUM_TIMES), all, v], mut k)
         n += 1

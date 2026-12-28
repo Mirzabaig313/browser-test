@@ -1,0 +1,12 @@
+i10 https://www.garmin.com/en-US/
+i11 https://www.ovhcloud.com/en/
+i12 https://www.zendesk.com/
+j10 https://www.euronews.com/
+j11 https://www.sciencenews.org/
+j12 https://www.france24.com/en/
+k10 https://docs.kernel.org/process/coding-style.html
+k11 https://cmake.org/cmake/help/latest/command/add_library.html
+k12 https://www.openbsd.org/faq/
+l10 https://www.novinky.cz/
+l11 https://www.dn.se/
+l12 http://www.catb.org/jargon/html/

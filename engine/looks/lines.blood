@@ -637,8 +637,8 @@ pub fn Page.sides(p: Page, look: u32, whole: f32) -> Sides {
     let bars = if p.s.owns[o].gutter > 0 { p.bars(look) } else { 0 }
     if bars > 0 {
         let end = if p.text_of(look).rtl { 3u64 } else { 1 }
-        x.p[end] += BAR_WIDE
-        if bars > 1 { x.p[4 - end] += BAR_WIDE }
+        x.p[end] += bar_wide(p.s.owns[o])
+        if bars > 1 { x.p[4 - end] += bar_wide(p.s.owns[o]) }
     }
     x
 }
@@ -1185,6 +1185,7 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                     2 => -(size / 3.0 + 1.0)
                     255 => -p.s.kept.steps(p.s.owns[e].lift, q.up + q.down)
                     5 => -own.high / 2.0 + (q.up - q.down) / 2.0
+                    8 => (q.up - q.down) / 2.0
                     6 => -own.m.up + q.m.up
                     7 => own.m.down - q.m.down
                     _ => 0.0
@@ -1221,6 +1222,8 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                 let size = p.text_of(c.look).size
                 let y = shift + (match v {
                     5 => -own.high / 2.0 - a.h / 2.0
+                    // The old `align=middle` of a picture: its middle on the line itself.
+                    8 => -a.h / 2.0
                     6 => -own.m.up
                     7 => own.m.down - a.h
                     1 => size / 5.0 + 1.0 - a.line

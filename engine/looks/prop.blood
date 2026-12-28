@@ -1431,7 +1431,7 @@ fn Desk.read(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) fails { Wrong } {
         }
         .LineClamp => { if d.r.word("none") { d.say(p, .Num(0.0)) } else { let v = d.number()?; d.say(p, .Num(std.f32.clamp(v, 1.0, 1.0e6))) } }
         .VerticalAlign => {
-            if d.r.pick("baseline sub super top bottom middle text-top text-bottom -webkit-baseline-middle") is .Some(w) { d.say(p, .Word(if w == 8 { 5 } else { w })); return }
+            if d.r.pick("baseline sub super top bottom middle text-top text-bottom -webkit-baseline-middle") is .Some(w) { d.say(p, .Word(w)); return }
             let l = d.length()?
             d.say(p, .Len(l))
         }

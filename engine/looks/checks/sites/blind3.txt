@@ -1,0 +1,22 @@
+# Fixed on 2026-12-28 before any recording: shops and firms, news, technical pages, other languages and old pages.
+# A page that refuses, or has under 60 elements, is replaced by the next spare of its group. No page is looked at before the first result.
+i00 https://www.dyson.com/en
+i01 https://www.logitech.com/en-us
+i02 https://www.digitalocean.com/
+i03 https://www.twilio.com/en-us
+i04 https://www.crateandbarrel.com/
+j00 https://www.politico.eu/
+j01 https://www.aljazeera.com/
+j02 https://www.heise.de/
+j03 https://www.zdnet.com/
+j04 https://www.rtve.es/
+k00 https://www.sqlalchemy.org/
+k01 https://docs.ansible.com/ansible/latest/collections/ansible/builtin/copy_module.html
+k02 https://httpd.apache.org/docs/2.4/mod/core.html
+k03 https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
+k04 https://www.haskell.org/ghcup/
+l00 https://www.iltalehti.fi/
+l01 https://www.index.hr/
+l02 https://www.yna.co.kr/
+l03 https://www.hurriyet.com.tr/
+l04 https://www.stallman.org/

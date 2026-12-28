@@ -104,8 +104,8 @@ unsafe fn room<'a, T>(at: *mut T, len: usize) -> Option<&'a mut [T]> {
     Some(unsafe { std::slice::from_raw_parts_mut(at, len) })
 }
 
-/// Weight, slanted, narrow, weight can change, size can change, up, down, gap, height of x, height of capitals: the last five in parts of the size; then 1 if its letters are pictures, 2 if they have several colours; last the width of a common letter and of all letters laid over each other.
-const FACTS: usize = 13;
+/// Weight, slanted, narrow, weight can change, size can change, up, down, gap, height of x, height of capitals: the last five in parts of the size; then 1 if its letters are pictures, 2 if they have several colours; then the width of a common letter and of all letters laid over each other; last whether it has small capitals of its own.
+const FACTS: usize = 14;
 
 fn facts(data: &[u8], index: u32) -> Option<[f32; FACTS]> {
     let font = FontRef::from_index(data, index).ok()?;
@@ -138,7 +138,15 @@ fn facts(data: &[u8], index: u32) -> Option<[f32; FACTS]> {
     let yes = |b: bool| if b { 1.0 } else { 0.0 };
     let common = os2.as_ref().map_or(0.0, |o| f32::from(o.x_avg_char_width()));
     let widest = f32::from(head.x_max()) - f32::from(head.x_min());
-    Some([f32::from(weight), yes(slanted), yes(narrow), 0.0, yes(sets), a / em, d / em, gap.max(0.0) / em, if x > 0.0 { x / em } else { 0.5 }, if cap > 0.0 { cap / em } else { 0.7 }, colors, common.max(0.0) / em, widest.max(0.0) / em])
+    Some([f32::from(weight), yes(slanted), yes(narrow), 0.0, yes(sets), a / em, d / em, gap.max(0.0) / em, if x > 0.0 { x / em } else { 0.5 }, if cap > 0.0 { cap / em } else { 0.7 }, colors, common.max(0.0) / em, widest.max(0.0) / em, yes(font.table_data(Tag::new(b"GSUB")).is_some_and(|t| switches_have(t.as_bytes(), b"smcp")))])
+}
+
+/// Does the table `GSUB` name this switch? Its list begins where the bytes 6 and 7 say: how many, then four letters and a place for each.
+fn switches_have(table: &[u8], tag: &[u8; 4]) -> bool {
+    let two = |at: usize| table.get(at..at + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])));
+    let Some(from) = two(6) else { return false };
+    let Some(count) = two(from) else { return false };
+    (0..count).any(|i| table.get(from + 2 + i * 6..from + 6 + i * 6) == Some(tag.as_slice()))
 }
 
 /// How high the letter x is drawn, in parts of the size.

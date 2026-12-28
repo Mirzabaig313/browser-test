@@ -674,8 +674,20 @@ fn Page.is_whole(p: Page, c: u32) -> bool {
     g == looks.word.IMG || g == looks.word.INPUT || g == looks.word.TEXTAREA || g == looks.word.SELECT || g == looks.word.BUTTON || g == looks.word.VIDEO || g == looks.word.IFRAME || g == looks.word.CANVAS || g == looks.word.EMBED || g == looks.word.PROGRESS || g == looks.word.METER || g == looks.word.AUDIO
 }
 
-/// Small letters as large ones of less size: `font-variant: small-caps`.
-fn Page.put_small(mut p: Page, text: Vec<u8>, up: u32, t: looks.css.Text, mut f: Flow) {
+/// `font-variant: small-caps`: by the letters that the font has for it, else small letters as large ones of less size.
+fn Page.put_small(mut p: Page, text: Vec<u8>, up: u32, t: looks.css.Text, mut f: Flow) needs { looks.letters.Letters } {
+    if p.f.has_small(p.t.atoms, t) {
+        let own = t
+        own.small_caps = false
+        let all: Vec<u8> = []
+        if t.switches[1] != 0 { all.push_bytes(p.t.atoms.text(t.switches[1])) }
+        let more: [u8] = "smcp1"
+        all.push_bytes(more)
+        own.switches[1] = p.t.atoms.add(all.view_of())
+        let look = p.s.derive(up.to_u64() | 20 << 40, 0, own, p.own_of(up))
+        f.run.put(text.view_of(), look, own)
+        return
+    }
     let (all, i) = (text.view_of(), 0u64)
     while i < all.len {
         let (from, small) = (i, is_low(all, i))
