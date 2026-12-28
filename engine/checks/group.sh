@@ -24,12 +24,19 @@ case $group in
   net)  for p in 1 2 3; do b keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; b cuts 400 python3 -I wire/checks/cuts.py "$T"; b large-many 300 python3 -I wire/checks/large.py "$T" many; b ask 400 python3 -I wire/checks/ask.py "$T"; beside
         # These measure memory or are quick, so nothing runs beside them.
         g tabs 300 python3 -I wire/checks/tabs.py "$T"; for p in counted page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;
-  3d)   g check 300 python3 stage/join/check.py "$R"; g pictures3d 100 python3 stage/join/pictures.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
+  3d)   if [ "$(uname)" = Linux ]; then
+          # The process for the card, with Vulkan in software: Mesa's llvmpipe. three.js comes from npm.
+          sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers >> "$X/apt.txt" 2>&1 || tail -3 "$X/apt.txt"
+          VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp*.json | head -1); export VK_ICD_FILENAMES; F=$(mktemp -d); mkdir "$F/scenes"
+          curl -fsSL https://registry.npmjs.org/three/-/three-0.188.0.tgz | tar xz -C "$F" --strip-components=1; cp stage/scenes/* "$F/scenes/"
+          g scene 300 python3 stage/join/scene.py "$R" "$F" "$X/scenes"; g card 400 python3 stage/join/card.py "$R"; exit $code
+        fi
+        g check 300 python3 stage/join/check.py "$R"; g pictures3d 100 python3 stage/join/pictures.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   unit) g letters 400 sh looks/build.sh; g looks 600 bash -c 'cd looks && blood test .'; g keeper 600 bash -c "sh keeper/build.sh '$X/../k' && cd '$X/../k/src' && blood test keeper/tests.blood --release"; g page 600 bash -c "python3 page/build.py '$X/../w' && cd page && blood test ."
         mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'
         if [ "$(uname)" = Linux ]; then
-          # The page process has no 3D on Linux yet, so nothing else of the engine comes with JavaScriptCore as a library: these tests take the one of the system.
+          # On Linux nothing of the engine comes with JavaScriptCore as a library: these tests take the one of the system.
           sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libjavascriptcoregtk-6.0-dev >> "$X/apt.txt" 2>&1 || tail -3 "$X/apt.txt"
           g stage 900 env RUSTFLAGS=-ljavascriptcoregtk-6.0 cargo test --release --lib --bins --manifest-path stage/Cargo.toml
           echo "stage on Linux: built, and its own tests run. Left out: tests/pages.rs, as all of it draws and there is no graphics driver here, and what is only for Macs (2D canvas, letters, Metal)"; exit $code

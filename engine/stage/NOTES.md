@@ -220,14 +220,25 @@ the first canvas in a frame 1 to 6 MB more. Frames of another website have no sc
 
 ## Linux, so far
 
-The library builds there and draws right, with Vulkan in software: Mesa's llvmpipe and SwiftShader. No real card was tried. The page process does not use it yet:
-these drivers write code and run it, which that process may never do, so the card gets a process of its own. A 2D canvas is missing (`src/without.rs` says so).
+It draws there with Vulkan in software: Mesa's llvmpipe and SwiftShader. No real card was tried. These drivers write code and run it, which the page process may never
+do, so the card has a process of its own there, `owl-card`. A 2D canvas is missing (`src/without.rs` says so).
 
+- The keeper starts `owl-card` when a page first draws, one for each page process, and stops both together. A page without 3D has none.
+- Both sides share a piece of memory that the keeper made and sealed, so neither can change its size, and a socket that only says whether the other one lives
+  (`../box/src/line.rs`). The page's half is `js/far.js` with `../page/card.blood`, the card's half `src/far.rs`. All lengths are copied out of the shared memory before they
+  are looked at.
+- The memory has 9 parts, for the page and 8 workers, each with a thread in `owl-card`. Only the page's is used: drawing in workers is written, but not proved, and off.
+- Most calls get no answer and nobody waits for them; what was wrong comes with the next turn. That buffers and bind groups of WebGPU get numbers that the card gave before,
+  many at once, is written, but not proved, and off (`AHEAD` in far.js). With it there will be a known difference: a mistake in the description of a bind group, which a Mac throws at once as
+  a `TypeError`, is a `GPUValidationError` there and goes to the page's open error scope.
+- On Linux a file of three.js opens no page a second time: the card can come at any time.
+- When `owl-card` ends for any reason, contexts and devices are lost as the standard says, and the page goes on. It is not started again for that page.
+- What `owl-card` cannot do any more when it reads the first byte of a page: `owl-card --check`. It may run memory that it has written, and the page process may not.
 - The cube of WebGPU: all points as on a Mac with llvmpipe, 99.99 % with SwiftShader. The same with WebGL: 99.96 % and 99.89 %.
 - On a Mac several samples for each point live in the card's fast memory only (`EXT_multisampled_render_to_texture`). ANGLE over Vulkan took new memory for that with
   every picture: 10 GB in a short run. So there we keep the samples in an ordinary buffer and make points of them ourselves (`TILED`, `settle` in `gl.rs`): 79 MB.
 - `angle/build.sh` makes ANGLE for Linux from one fixed commit, a7c66904, the one of Chrome 159.0.8154.112. When Chrome repairs a hole in ANGLE, this needs a new commit
-  and a new build.
+  and a new build. Two builds on two computers gave the same bytes. The archive, its checksum and the link to its run are in `angle/`.
 - The large scene `plain`, 13 passes with 14,000 things, comes out right, but not within the 5 seconds that the card may work on one thing: with 60 it does.
 
 ## A 2D canvas on Linux: what our own painter lacks

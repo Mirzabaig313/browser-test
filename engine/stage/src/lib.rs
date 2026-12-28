@@ -2,6 +2,8 @@
 //! `host.rs` tells how to use it.
 mod border;
 mod check;
+#[cfg(target_os = "linux")]
+pub mod far;
 #[cfg(target_os = "macos")]
 mod flat;
 mod gl;
@@ -87,9 +89,7 @@ impl Stage {
             let mut b = gl::BUDGET.lock().unwrap();
             b.most = limits.graphics;
         }
-        let state = natives::State {
-            host: Rc::from(host), limits, angle: angle.into(), adapter: None, gpus: Default::default(), last_gpu: 0, gl: Default::default(), flats: Default::default(), pictures: Default::default(), parcels: Default::default(), mirrors: Default::default(), last: 0, gone: Default::default(), asleep: false,
-        };
+        let state = natives::State::new(Rc::from(host), limits, angle);
         if natives::set(Some(state))?.is_some() {
             return Err("this thread has a stage already".into());
         }
@@ -135,12 +135,7 @@ impl Stage {
     /// Before the functions of `requestAnimationFrame` are called. Waits until the graphics card is no more than one picture behind.
     /// An error means that it worked longer than `Limits::seconds` on one piece of work: then the page should be ended.
     pub fn before_picture(&mut self) -> Answer<()> {
-        let now: Vec<_> = natives::with(|s| s.gpus.iter_mut().map(|(n, g)| Ok((*n, g.mark()?))).collect())?;
-        let seconds = self.seconds;
-        for (n, m) in std::mem::replace(&mut self.before, now) {
-            natives::with(|s| s.gpus.get(&n).map_or(Ok(()), |g| g.wait(m, seconds)))?;
-        }
-        natives::with(|s| s.gl.get()?.map_or(Ok(()), |g| g.pace(seconds)))?;
+        before_half(&mut self.before)?;
         self.call("beforePicture", &[]).map(|_| ())
     }
     /// After them: everything goes to the graphics card.
@@ -150,7 +145,7 @@ impl Stage {
     }
     /// Nothing waits longer than a task (see lean.rs).
     fn settle(&self) -> Answer<()> {
-        natives::with(|s| s.gpus.values_mut().try_for_each(|g| g.end_task()))
+        settle_half()
     }
     /// The error of `turn` and `before_picture` after which the program must be ended at once, with `_exit`: to tidy up would wait for the card.
     pub const TOO_LONG: &str = gpu::TOO_LONG;
@@ -160,40 +155,14 @@ impl Stage {
         if natives::ending() {
             self.call("flush", &[])?;
         }
-        natives::sweep()?;
-        let numbers: Vec<u32> = natives::with(|s| Ok(s.gpus.keys().copied().collect()))?;
-        for i in numbers {
-            let news = natives::with(|s| {
-                let Some(g) = s.gpus.get_mut(&i) else { return Ok(None) };
-                g.device.poll(wgpu::PollType::Poll).map_err(|e| e.to_string())?;
-                g.watch(s.limits.seconds)?;
-                if g.over() {
-                    s.gpus.remove(&i);
-                    return Ok(None);
-                }
-                Ok(Some(g.news.clone()))
-            })?;
-            let Some(news) = news else { continue };
-            let device = jsc::make_number(self.c, i as f64);
-            for (token, ok) in all(&news.done) {
-                natives::with(|s| {
-                    if let Some(g) = s.gpus.get_mut(&i) {
-                        g.waiting = g.waiting.saturating_sub(1);
-                    }
-                    Ok(())
-                })?;
-                self.call("done", &[jsc::make_number(self.c, token as f64), jsc::make_number(self.c, ok as u32 as f64)])?;
-            }
-            for (kind, text) in all(&news.errors) {
-                self.call("fault", &[device, jsc::make_text(self.c, kind), jsc::make_text(self.c, &text)])?;
-            }
-            let lost = news.lost.lock().unwrap().take();
-            if let Some(text) = lost {
-                self.call("lost", &[device, jsc::make_text(self.c, &text)])?;
-            }
+        for n in turn_half()? {
+            let number = |n: u32| jsc::make_number(self.c, n as f64);
+            match n {
+                News::Done(token, ok) => self.call("done", &[number(token), number(ok as u32)])?,
+                News::Fault(i, kind, text) => self.call("fault", &[number(i), jsc::make_text(self.c, &kind), jsc::make_text(self.c, &text)])?,
+                News::Lost(i, text) => self.call("lost", &[number(i), jsc::make_text(self.c, &text)])?,
+            };
         }
-        // While the context is with the other thread, `before_picture` looks.
-        natives::with(|s| s.gl.near().map_or(Ok(()), |g| g.watch(s.limits.seconds)))?;
         self.call("turn", &[]).map(|_| ())
     }
     /// The page stands still, or nobody sees it: gives back what can be made again. For the host to call when nothing happened for a
@@ -201,26 +170,12 @@ impl Stage {
     pub fn rest(&mut self) -> Answer<()> {
         unsafe extern "C" {
             fn JSGarbageCollect(c: Ctx);
-            #[cfg(target_os = "macos")]
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-            #[cfg(target_os = "linux")]
-            fn malloc_trim(keep: usize) -> i32;
         }
         // SAFETY: the context is ours to use as long as the stage lives; the second takes no pointer of ours.
         unsafe { JSGarbageCollect(self.c) };
         self.call("flush", &[])?;
         self.turn()?;
-        natives::with(|s| {
-            for g in s.gpus.values_mut() {
-                g.lane.must()?.rest();
-            }
-            s.gl.get()?.map_or(Ok(()), |g| g.rest())
-        })?;
-        #[cfg(target_os = "macos")]
-        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-        #[cfg(target_os = "linux")]
-        unsafe { malloc_trim(0) };
-        Ok(())
+        rest_half()
     }
     /// Whether scripts wait for the graphics card: then `turn` should be called again soon.
     pub fn waits(&self) -> bool {
@@ -237,13 +192,7 @@ impl Stage {
         if id == 0.0 {
             return Ok(None);
         }
-        natives::with(|s| {
-            let mut p = s.pictures.remove(&(id as u32)).ok_or("no such picture")?.picture;
-            if p.multiplied {
-                p = p.cut(picture::Part::all(&p), Default::default())?;
-            }
-            Ok(Some(p))
-        })
+        shot_half(id as u32).map(Some)
     }
     /// Bytes of all canvases, buffers and textures of all pages in this program, as reckoned from their sizes.
     pub fn graphics() -> u64 {
@@ -262,6 +211,78 @@ pub fn take_parcel(number: u32) -> Answer<Parcel> {
 /// Gives a parcel to the stage of this thread. The answer is for `stage.unclone`.
 pub fn give_parcel(p: Parcel) -> Answer<u32> {
     natives::give(p)
+}
+/// What the card has to say to scripts.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum News {
+    Done(u32, bool),
+    Fault(u32, String, String),
+    Lost(u32, String),
+}
+// The halves of what `Stage` does that need no scripts: they run where the card is.
+fn before_half(before: &mut Vec<(u32, gpu::Mark)>) -> Answer<()> {
+    let now: Vec<_> = natives::with(|s| s.gpus.iter_mut().map(|(n, g)| Ok((*n, g.mark()?))).collect())?;
+    let seconds = natives::with(|s| Ok(s.limits.seconds))?;
+    for (n, m) in std::mem::replace(before, now) {
+        natives::with(|s| s.gpus.get(&n).map_or(Ok(()), |g| g.wait(m, seconds)))?;
+    }
+    natives::with(|s| s.gl.get()?.map_or(Ok(()), |g| g.pace(seconds)))
+}
+fn settle_half() -> Answer<()> {
+    natives::with(|s| s.gpus.values_mut().try_for_each(|g| g.end_task()))
+}
+fn turn_half() -> Answer<Vec<News>> {
+    settle_half()?;
+    natives::sweep()?;
+    let mut all_news = vec![];
+    natives::with(|s| {
+        for i in s.gpus.keys().copied().collect::<Vec<_>>() {
+            let Some(g) = s.gpus.get_mut(&i) else { continue };
+            g.device.poll(wgpu::PollType::Poll).map_err(|e| e.to_string())?;
+            g.watch(s.limits.seconds)?;
+            if g.over() {
+                s.gpus.remove(&i);
+                continue;
+            }
+            for (token, ok) in all(&g.news.done) {
+                g.waiting = g.waiting.saturating_sub(1);
+                all_news.push(News::Done(token, ok));
+            }
+            all_news.extend(all(&g.news.errors).into_iter().map(|(kind, text)| News::Fault(i, kind.into(), text)));
+            all_news.extend(g.news.lost.lock().unwrap().take().map(|text| News::Lost(i, text)));
+        }
+        // While the context is with the other thread, `before_picture` looks.
+        s.gl.near().map_or(Ok(()), |g| g.watch(s.limits.seconds))
+    })?;
+    Ok(all_news)
+}
+fn shot_half(id: u32) -> Answer<Picture> {
+    natives::with(|s| {
+        let mut p = s.pictures.remove(&id).ok_or("no such picture")?.picture;
+        if p.multiplied {
+            p = p.cut(picture::Part::all(&p), Default::default())?;
+        }
+        Ok(p)
+    })
+}
+fn rest_half() -> Answer<()> {
+    unsafe extern "C" {
+        #[cfg(target_os = "macos")]
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        #[cfg(target_os = "linux")]
+        fn malloc_trim(keep: usize) -> i32;
+    }
+    natives::with(|s| {
+        for g in s.gpus.values_mut() {
+            g.lane.must()?.rest();
+        }
+        s.gl.get()?.map_or(Ok(()), |g| g.rest())
+    })?;
+    #[cfg(target_os = "macos")]
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    #[cfg(target_os = "linux")]
+    unsafe { malloc_trim(0) };
+    Ok(())
 }
 impl Drop for Stage {
     fn drop(&mut self) {

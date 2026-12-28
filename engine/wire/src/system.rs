@@ -8,6 +8,7 @@ mod half;
 mod half;
 
 pub use half::{caches, own_file, own_path, settle, start};
+pub use half::line;
 use std::path::Path;
 
 /// Memory now and at most, in bytes, and the time of the processor in milliseconds. Memory is what the process alone keeps from others:

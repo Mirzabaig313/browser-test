@@ -16,6 +16,11 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 name = "owl-stage"
 path = "program/main.rs"
 
+# What draws for a page on Linux, in a process of its own.
+[[bin]]
+name = "owl-card"
+path = "program/card.rs"
+
 [features]
 # One more word at the border: a fault on purpose.
 for-tests = []
@@ -33,6 +38,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+# The closed box and the line to the page process.
+owl-box = { path = "../box" }
+libc = "=0.2.192"
 
 [profile.release]
 opt-level = 3

@@ -10,7 +10,7 @@ tests = "-t" in sys.argv
 out = os.path.abspath([a for a in sys.argv[1:] if a != "-t"][0])
 parts = "base events nodes select ranges build style html pack data net policy loop time window kin frame draw sound sheet still gauge scroll scripts hand agent crew worker".split()
 drawer = "base events ghost pack data net loop sheet view".split()
-worker = "mail base events ghost pack data net policy loop time worker image scope".split()
+worker = "mail base events ghost pack data net policy loop time worker image scope easel".split()
 marks = "#" * 4
 
 
@@ -35,10 +35,19 @@ def joined(parts):
     return code
 
 
+def stage():
+    """The scripts of ../stage/js as one function, for Linux, where the card is in another process: see card.blood."""
+    read = lambda n: open(f"{here}/../stage/js/{n}", encoding="ascii").read()
+    # In the order of `SCRIPTS`, and far.js around them.
+    names = re.findall(r'include_str!\("\.\./js/([a-z_]+)\.js"\)', open(f"{here}/../stage/src/lib.rs").read())
+    return "(function(line){'use strict';const scripts=(native,page)=>{" + "".join(short(read(n + ".js")) + "\n" for n in names) + "return stage;};\nconst SPEC='" + read("spec.txt").strip() + "';\n" + short(read("far.js")) + "\n})"
+
+
 mac = sys.platform == "darwin"
 # On Linux our JavaScript is compiled before, see linux/build.sh, and is not in here as text.
 own = {"world": joined(parts), "drawer": joined(drawer), "worker": joined(worker)}
 if not mac:
+    own["stage"] = stage()
     os.makedirs(here + "/linux/lib", exist_ok=True)
     for name, code in own.items():
         with open(f"{here}/linux/lib/{name}.js", "w", encoding="ascii") as f: f.write(code)

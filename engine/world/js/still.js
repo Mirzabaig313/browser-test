@@ -26,6 +26,7 @@ const viewSheets = (root) => {
 };
 /** Gives attributes and texts that scripts have back to Blood for this picture, with what a person sees in place of what is written. All roots that are shown. */
 const lendTo = (top, roots) => {
+  if (!roots.length) askWorkers();
   roots.push(top); if (tally.policed) shutIn(nodeAt(top));
   for (let i = top; i > 0; i = afterAt(i, top)) {
     const n = objects[i]; if (n === undefined) continue;

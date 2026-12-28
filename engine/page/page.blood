@@ -271,6 +271,7 @@ fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.L
     s.code = code
     h.put(s)
     owl.world.jsc.set(c, o, "withCard", owl.world.jsc.Js.flag(c, s.alive != 0))
+    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line())) }
     let made = if owl.world.modules.evaluate(context, code) is .Some(f) { owl.world.jsc.call(c, f, [n, o]) } else { owl.world.jsc.Ran.Bad(owl.world.jsc.error(c, "our code has a fault")) }
     if made is .Bad(x) { leave("the world does not start: ${owl.world.jsc.describe(c, x)}") }
     owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected"))

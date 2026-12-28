@@ -596,19 +596,36 @@ pub unsafe extern "C" fn owl_wire_remove(path: *const u8, len: usize) -> bool {
 }
 
 /// Starts a page process on Linux. `args` and `env`: each text ends with a zero, and the first one is the program. It reads from `from` and
-/// writes to `to`. Its number, or below nothing the error of the system. Only for the first thread: see `system/linux.rs`.
+/// writes to `to`. `third` and `fourth`: files that it has besides, or -1. Its number, or below nothing the error of the system. Only for the first thread: see `system/linux.rs`.
 ///
 /// # Safety
-/// As for `owl_wire_start`, and both files must be open.
+/// As for `owl_wire_start`, and the files must be open.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn owl_wire_begin(args: *const u8, args_len: usize, env: *const u8, env_len: usize, from: i32, to: i32) -> i32 {
+pub unsafe extern "C" fn owl_wire_begin(args: *const u8, args_len: usize, env: *const u8, env_len: usize, from: i32, to: i32, third: i32, fourth: i32) -> i32 {
     guarded(-libc::EINVAL, || {
         // SAFETY: the caller vouches for both.
         let (args, env) = unsafe { (bytes(args, args_len), bytes(env, env_len)) };
         let list = |b: Option<&'static [u8]>| -> Option<Vec<&'static str>> { std::str::from_utf8(b?).ok().map(|t| t.split_terminator('\0').collect()) };
         let (Some(args), Some(env)) = (list(args), list(env)) else { return -libc::EINVAL };
         let Some((program, args)) = args.split_first() else { return -libc::EINVAL };
-        system::start(program, args, &env, from, to).unwrap_or_else(|e| -e.raw_os_error().unwrap_or(libc::EINVAL))
+        system::start(program, args, &env, from, to, (third >= 0 && fourth >= 0).then_some([third, fourth])).unwrap_or_else(|e| -e.raw_os_error().unwrap_or(libc::EINVAL))
+    })
+}
+
+/// On Linux: what a page and the process of the graphics card share, see `system/linux.rs`. `room` gets three files that the caller closes: the
+/// memory, the page's end of the socket, the card's.
+///
+/// # Safety
+/// `room` has room for three numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_line(room: *mut i32) -> bool {
+    guarded(false, || {
+        let Ok(files) = system::line() else { return false };
+        for (i, f) in files.into_iter().enumerate() {
+            // SAFETY: the caller vouches for it.
+            unsafe { room.add(i).write(std::os::fd::IntoRawFd::into_raw_fd(f)) };
+        }
+        true
     })
 }
 

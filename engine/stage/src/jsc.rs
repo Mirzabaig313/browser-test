@@ -80,8 +80,36 @@ impl Drop for Text {
     }
 }
 
+/// A value where there are no scripts: in the process of the card, see far.rs. There the context is null, and a value is a pointer to one of these.
+pub enum Plain {
+    Nothing,
+    Number(f64),
+    Text(String),
+    Bytes(Vec<u8>),
+}
+fn plain<'a>(v: Value) -> &'a mut Plain {
+    static mut NONE: Plain = Plain::Nothing;
+    // SAFETY: without a context values come only from `new_plain` and `plainly`, and one thread has them.
+    unsafe { if v.is_null() { &mut *(&raw mut NONE) } else { &mut *(v as *mut Plain) } }
+}
+fn new_plain(p: Plain) -> Value {
+    Box::into_raw(Box::new(p)) as Value
+}
+/// Calls one of our functions without scripts.
+pub fn plainly(f: Native, a: &mut [Plain]) -> Result<Plain, String> {
+    let list: Vec<Value> = a.iter_mut().map(|p| p as *mut Plain as Value).collect();
+    let mut e = null();
+    let v = f(null(), null_mut(), null_mut(), list.len(), list.as_ptr(), &mut e);
+    // SAFETY: what comes back was made by `new_plain`, and nobody else has it.
+    let own = |v: Value| if v.is_null() { Plain::Nothing } else { *unsafe { Box::from_raw(v as *mut Plain) } };
+    if e.is_null() { Ok(own(v)) } else { Err(if let Plain::Text(t) = own(e) { t } else { String::new() }) }
+}
+
 /// Any value as text. This may run a script of the page, so natives use `Arguments::text` instead.
 pub fn show(c: Ctx, v: Value) -> String {
+    if c.is_null() {
+        return if let Plain::Text(t) = plain(v) { t.clone() } else { String::new() };
+    }
     unsafe {
         let s = JSValueToStringCopy(c, v, null_mut());
         if s.is_null() {
@@ -98,6 +126,9 @@ unsafe fn units(s: &Text) -> &[u16] {
     }
 }
 fn kind(c: Ctx, v: Value) -> i32 {
+    if c.is_null() {
+        return match plain(v) { Plain::Nothing => 0, Plain::Number(_) => 3, Plain::Text(_) => 4, Plain::Bytes(_) => 5 };
+    }
     unsafe { JSValueGetType(c, v) }
 }
 /// A number or a truth value; everything else, NaN too, is 0.
@@ -106,19 +137,20 @@ pub fn number(c: Ctx, v: Value) -> f64 {
     if !matches!(kind(c, v), 2 | 3) {
         return 0.0;
     }
-    let n = unsafe { JSValueToNumber(c, v, null_mut()) };
+    let n = if c.is_null() { if let Plain::Number(n) = plain(v) { *n } else { 0.0 } } else { unsafe { JSValueToNumber(c, v, null_mut()) } };
     if n.is_nan() { 0.0 } else { n }
 }
 pub fn undefined(c: Ctx) -> Value {
-    unsafe { JSValueMakeUndefined(c) }
+    if c.is_null() { null() } else { unsafe { JSValueMakeUndefined(c) } }
 }
 pub fn make_number(c: Ctx, n: f64) -> Value {
-    unsafe { JSValueMakeNumber(c, n) }
+    if c.is_null() { new_plain(Plain::Number(n)) } else { unsafe { JSValueMakeNumber(c, n) } }
 }
 pub fn make_text(c: Ctx, s: &str) -> Value {
-    unsafe { JSValueMakeString(c, Text::new(s).0) }
+    if c.is_null() { new_plain(Plain::Text(s.into())) } else { unsafe { JSValueMakeString(c, Text::new(s).0) } }
 }
 pub fn error(c: Ctx, s: &str) -> Value {
+    if c.is_null() { return make_text(c, s); }
     unsafe { JSObjectMakeError(c, 1, [make_text(c, s)].as_ptr(), null_mut()) }
 }
 /// An error of a script with its place.
@@ -131,6 +163,9 @@ fn describe(c: Ctx, e: Value) -> String {
 
 /// The bytes of an ArrayBuffer or of a view of one. Valid until a script runs again.
 pub fn bytes<'a>(c: Ctx, v: Value) -> Option<&'a mut [u8]> {
+    if c.is_null() {
+        return if let Plain::Bytes(b) = plain(v) { Some(b) } else { None };
+    }
     unsafe {
         let o = v as Object;
         let (p, n) = match JSValueGetTypedArrayType(c, v, null_mut()) {
@@ -152,6 +187,9 @@ extern "C" fn free_bytes(_: *mut c_void, data: *mut c_void) {
 }
 /// Gives bytes to JavaScript without a copy.
 pub fn make_buffer(c: Ctx, v: Vec<u8>) -> Value {
+    if c.is_null() {
+        return new_plain(Plain::Bytes(v));
+    }
     let mut v = Box::new(v);
     let (p, n) = (v.as_mut_ptr(), v.len());
     unsafe { JSObjectMakeArrayBufferWithBytesNoCopy(c, p as *mut c_void, n, free_bytes, Box::into_raw(v) as *mut c_void, null_mut()) }

@@ -15,6 +15,10 @@ const needs3d = () => {
   const id = nextRequest(); askNow({ do: 'needs3d', id, late: false }, id); isFlat = true;
 };
 const isLate = () => wasCalm || isFlat;
+/** On Linux the card is in a process of its own. It is started for a page that draws, however late that is; the page is not opened again. */
+const startCard = () => { const id = nextRequest(); return parseJson(askNow({ do: 'needs3d', id, late: false }, id)[0]).card === true; };
+/** Whether something draws in 3D here, so that pictures are wanted at once. */
+const draws = () => owl.withCard || !!owl.stage && (!owl.stage.far || owl.stage.far.state === 1);
 /** With `--no-3d` no page gets the card. The agent hears once that a page wanted it. */
 let toldFlat = false;
 const noCard = () => { if (kin) { kin.noCard(); return; } if (!toldFlat) { toldFlat = true; say({ do: 'needs3d', late: true }); } };
@@ -22,8 +26,8 @@ const isFlatKind = (kind) => { if (!owl.no3d || !/^(webgl2?|experimental-webgl|w
 /** One of another website needs its consent (`crossorigin`), as scripts could read it from a canvas. Without that it counts as not here. */
 const mayDraw = (e) => !!attr(e, 'src') && (e.crossOrigin !== null || /^(data|blob):/i.test(e.src) || native.url(e.src)?.[10] === location.origin);
 /** Pictures of a page are not fetched, as its text does not need them. When a canvas wants one, or a script its size, it is fetched at that moment. */
-const pictureNow = (e) => {
-  const x = more(e); if (x.picture || x.broken || x.loading || !owl.stage || !mayDraw(e)) return x.picture ?? null;
+const pictureNow = (e, forCanvas) => {
+  const x = more(e); if (x.picture || x.broken || x.loading || !(forCanvas ? owl.stage : draws()) || !mayDraw(e)) return x.picture ?? null;
   const cross = e.crossOrigin; let near = nearby(e.src, 'image'), body = near?.body;
   if (!near) {
     const id = nextRequest(), [h, bytes] = askNow({ do: 'fetch', id, redirect: 'follow', url: e.src, method: 'GET', head: [], mode: cross === null ? 'same-origin' : 'cors', credentials: cross === 'anonymous' ? 'same-origin' : 'include' }, id);
@@ -33,7 +37,7 @@ const pictureNow = (e) => {
   x.broken = !x.picture; return x.picture ?? null;
 };
 /** What an `<img>` shows, for a canvas or a texture. `null`: not here yet, or not to be read. */
-const pictureOf = (e) => { if (!is(e, 'img')) return undefined; const picture = pictureNow(e); return picture ? { picture, clean: true } : more(e).broken ? { broken: true } : null; };
+const pictureOf = (e) => { if (!is(e, 'img')) return undefined; const picture = pictureNow(e, true); return picture ? { picture, clean: true } : more(e).broken ? { broken: true } : null; };
 /** Fetches the picture of an `<img>`. `done`: whether it can be drawn. On a page with 3D that begins at once, also before the first canvas: when the canvas
  * wants them, each one would hold the page up until it is here, one after the other. */
 const loadPicture = (e, done) => {
@@ -52,7 +56,7 @@ const loadStage = () => {
   delete Navigator.prototype.gpu;
   const f = native.stage(); if (!f) return null; if (main === null) stage = f;
   owl.stage = f(main === null ? 'make' : 'more', {
-    card: owl.withCard, hold: owl.withCard, graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
+    card: owl.withCard || owl.line, hold: owl.withCard || owl.line, start: kin ? kin.startCard : startCard, collect: native.collect, graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
     picture: pictureOf,
     load: async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`the font answered with ${r.status}`); return r.arrayBuffer(); },
     later, report, now, log: (level, text) => log(level, text), over: (text) => say({ do: 'answer', error: text, last: true }),
@@ -72,6 +76,12 @@ for (const k of drawingNames) { const get = () => { loadStage(); return isLazy(k
 /** Fonts that scripts add themselves, for canvases. Those of `@font-face` are not in it. */
 define(Document.prototype, 'fonts', { get() { return this === document ? loadStage()?.fonts : undefined; }, enumerable: true, configurable: true });
 define(Navigator.prototype, 'gpu', { get() { loadStage(); return navigator.gpu; }, enumerable: true, configurable: true });
+// In a page whose card is in another process a canvas can be given to a worker. Not proved yet, so it is off.
+if (owl.line && false) {
+  define(W.HTMLCanvasElement.prototype, 'transferControlToOffscreen', { value: function transferControlToOffscreen() { const s = loadStage(); if (!s) fail('NotSupportedError', 'there is no graphics card for this page'); return s.transfer(this); }, writable: true, enumerable: true, configurable: true });
+}
+/** Workers get ready to show the canvases of this page that they draw. */
+const askWorkers = () => { if (owl.line) for (const o of crew) if (o.box) letter(o, { crew: 'show' }); };
 /** How long the loop may sleep while the graphics card works, in ms. 0: nothing is waited for. */
 let turnedAt = 0;
 const turnStage = () => { if (!stage || !owl.stage) return 0; turnedAt = native.now(); return stage('turn'); };

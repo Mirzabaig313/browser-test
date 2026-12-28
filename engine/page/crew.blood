@@ -314,7 +314,7 @@ pub fn too_long(h: owl.world.state.Home, now: u64) -> bool needs { Threads, std.
 /// The life of a thread: for each worker a world is made, reads letters and does what is due, until it has to end.
 @c_fn("owl_world_crew")
 pub fn live(b: u64) -> u64 {
-    provide { Threads, owl.world.stage.Load, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, owl.world.frame.Sys, std.Unsafe } {
+    provide { Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, owl.world.frame.Sys, std.Unsafe } {
         while true {
             let x = hold(b)
             if x.state != 1 { quiet(mut x); let_go(b, x); wait(b, -1); continue }
@@ -328,7 +328,7 @@ pub fn live(b: u64) -> u64 {
     }
     0
 }
-fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+fn work(b: u64, x: Box) -> str needs { Threads, owl.world.card.Line, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
     let pool = owl.world.modules.pool()
     let context = owl.world.modules.context()
     let c = owl.world.modules.context_of(context)
@@ -342,6 +342,8 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
     })
     let loader = owl.world.modules.listen(context, h.at)
     owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))
+    // Drawing in workers is not proved yet, so it is off here and in draw.js.
+    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, false)) }
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_some(c, n, h)
     let made = match own_code(c, context) { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
@@ -352,6 +354,8 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
         turns(h, b)
         why = match h.get().stopped { 1 => "long", 2 => "memory", _ => "" }
     }
+    // What it had on the graphics card.
+    if std.os.target() is .Linux { owl.world.card.Line.shut() }
     let last = owl.world.modules.pool()
     owl.world.world.over(h)
     owl.world.modules.release(loader)

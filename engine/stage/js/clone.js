@@ -75,6 +75,22 @@ stage.unclone = (p) => {
   try { return get(JSON.parse(native.parcelReadText(p))[0]); } finally { native.parcelFree(p); }
 };
 
+// ---- For a program that copies values itself, as the page process does (`world/js/pack.js`): only pictures and canvases. `away` gives a list that
+// can be written as text, or nothing when `x` is none of them; `here` makes the thing anew, once, in any thread. Moved ones are gone here.
+stage.away = (x, moved) => {
+  const bitmap = x instanceof ImageBitmap; if (!bitmap && !(x instanceof OffscreenCanvas)) return null;
+  if (bitmap) { const b = bitmapOf(x) || fail('DataCloneError', 'the ImageBitmap is closed'), p = native.parcelOpen(); native.parcelPicture(p, b.hold.id); const n = native.parcelPost(p); if (moved) x.close(); return ['bitmap', n, b.clean, b.multiply]; }
+  if (!moved) cannot('a canvas that is not moved'); const s = surfaceOf(x); if (s.gone || s.kind) fail(s.gone ? 'DataCloneError' : 'InvalidStateError', 'the canvas is in use');
+  s.mirror ??= native.mirrorOpen(); const p = native.parcelOpen(); native.parcelMirror(p, s.mirror); s.gone = true; s.twin = null; if (s.shows) s.shows.twin = null; return ['canvas', native.parcelPost(p), x.width, x.height];
+};
+stage.here = ([k, n, a, b]) => {
+  const p = native.parcelGet(n); let o;
+  if (k === 'bitmap') o = new ImageBitmap(Ours, new Hold(native.parcelTakePicture(p, 0)), a, b); else { o = new OffscreenCanvas(a, b); const s = surfaceOf(o); s.mirror = native.parcelTakeMirror(p, 0); mirrored.push(s); }
+  native.parcelFree(p); return o;
+};
+/** Does another thread show what is drawn here? */
+stage.isMirrored = () => mirrored.length > 0;
+
 // ---- A canvas of the document that is drawn somewhere else. Its picture is fetched only when somebody looks at it.
 const mirrored = [];
 stage.transfer = (e) => {

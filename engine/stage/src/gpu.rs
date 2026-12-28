@@ -120,6 +120,9 @@ pub struct Gpu {
     mapped: Set,
     /// Of those, the ones that wgpu does not know as mapped, because the page mapped 0 bytes.
     hollow: Set,
+    /// Numbers that the page may give to things, and the one for the thing that is made now.
+    reserved: Set,
+    wish: Option<u32>,
     dead: Set,
     /// Every texture gets memory at once: to compare.
     pub plain_only: bool,
@@ -375,7 +378,7 @@ impl Gpu {
         let n = news.clone();
         device.set_device_lost_callback(move |reason, text| *n.lost.lock().unwrap() = Some(format!("{reason:?}: {text}")));
         let belt = belt(&device);
-        Ok(Gpu { belt, writes: None, wrote: [0; 4], written: vec![], refs: vec![(0, false)], made: HashMap::new(), store: Store::default(), mapped: Set::default(), hollow: Set::default(), dead: Set::default(), plain_only: std::env::var_os("OWL_STAGE_PLAIN").is_some(), device, queue, news, things: vec![Thing::Free], sizes: vec![0], most: usize::MAX, free: vec![], scopes: vec![], last: None, open: 0, draws: 0 })
+        Ok(Gpu { belt, writes: None, wrote: [0; 4], written: vec![], refs: vec![(0, false)], made: HashMap::new(), store: Store::default(), mapped: Set::default(), hollow: Set::default(), reserved: Set::default(), wish: None, dead: Set::default(), plain_only: std::env::var_os("OWL_STAGE_PLAIN").is_some(), device, queue, news, things: vec![Thing::Free], sizes: vec![0], most: usize::MAX, free: vec![], scopes: vec![], last: None, open: 0, draws: 0 })
     }
 
     /// An error that wgpu does not know of: to the page's error scope, or to everybody.
@@ -387,15 +390,63 @@ impl Gpu {
     }
     pub fn add(&mut self, t: Thing) -> u32 {
         let bytes = bytes_of(&t);
-        let i = self.free.pop().unwrap_or_else(|| {
+        let i = self.wish.take().unwrap_or_else(|| self.number());
+        self.hold(needs(&t));
+        (self.things[i as usize], self.sizes[i as usize]) = (t, bytes);
+        i
+    }
+    fn number(&mut self) -> u32 {
+        self.free.pop().unwrap_or_else(|| {
             self.things.push(Thing::Free);
             self.sizes.push(0);
             self.refs.push((0, false));
             self.things.len() as u32 - 1
-        });
-        self.hold(needs(&t));
-        (self.things[i as usize], self.sizes[i as usize]) = (t, bytes);
-        i
+        })
+    }
+    /// Numbers for things that the page makes later without waiting: see far.js.
+    pub fn reserve(&mut self, n: usize) -> Vec<u32> {
+        let l: Vec<u32> = (0..n.min(1000)).map(|_| self.number()).collect();
+        self.reserved.extend(&l);
+        l
+    }
+    /// What `make` does gets this number, also when it is an error. `again`: the page did it on a device that only checked, and nothing here has the
+    /// number yet.
+    pub fn at<T>(&mut self, id: u32, again: bool, make: impl FnOnce(&mut Gpu) -> Answer<T>) -> Answer<()> {
+        if again && id as usize >= self.things.len() && (id as usize) < self.most.saturating_mul(2) {
+            let from = self.things.len() as u32;
+            self.things.resize_with(id as usize + 1, || Thing::Free);
+            self.sizes.resize(id as usize + 1, 0);
+            self.refs.resize(id as usize + 1, (0, false));
+            self.reserved.extend(from..=id);
+        }
+        // Command buffers take numbers that the page never sees, and here they may have taken this one.
+        if again && matches!(self.things.get(id as usize), Some(Thing::Commands(_))) {
+            let to = self.number();
+            self.things.swap(id as usize, to as usize);
+            self.sizes.swap(id as usize, to as usize);
+            self.made.values_mut().filter(|i| **i == id).for_each(|i| *i = to);
+            self.reserved.insert(id);
+        } else if again && let Some(i) = self.free.iter().position(|i| *i == id) {
+            self.free.swap_remove(i);
+            self.reserved.insert(id);
+        }
+        if !self.reserved.remove(&id) {
+            return Err("this number is not reserved".into());
+        }
+        self.wish = Some(id);
+        let r = make(self);
+        if self.wish.is_some() {
+            self.add(Thing::Missing);
+        }
+        // Nobody waits, so nothing can be thrown: it is an error of the scope that the page has open.
+        if let Err(e) = r {
+            self.fault("GPUValidationError", e);
+        }
+        Ok(())
+    }
+    /// Numbers that were reserved and not used.
+    pub fn unreserve(&mut self) {
+        self.free.extend(self.reserved.drain());
     }
     pub fn hold(&mut self, ids: &[u32]) {
         ids.iter().for_each(|i| self.refs[*i as usize].0 += 1);

@@ -1464,3 +1464,12 @@ impl Drop for Gl {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// On Linux the page has this list as a file, as nobody can ask for it before the card is there.
+    #[test]
+    fn the_page_has_the_same_list() {
+        assert_eq!(super::spec(), include_str!("../js/spec.txt").trim_end());
+    }
+}

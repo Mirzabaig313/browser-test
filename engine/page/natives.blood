@@ -37,7 +37,7 @@ pub fn give_all(c: owl.world.jsc.Ctx, o: owl.world.jsc.Val, h: owl.world.state.H
 
 @c_fn("owl_world_native")
 pub fn on_native(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, a: u64, e: u64) -> owl.world.jsc.Val {
-    provide { owl.world.crew.Threads, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    provide { owl.world.crew.Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
         let q = owl.world.jsc.asked(c, n, a, e)
         let d = owl.world.jsc.Js.data(f)
         let h = owl.world.state.Home { at: d % ABOVE }
@@ -61,7 +61,7 @@ fn show(q: owl.world.jsc.Asked) -> bool needs { owl.world.jsc.Js, std.Unsafe } {
 }
 
 fn answer(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.world.jsc.Val
-    needs { owl.world.crew.Threads, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } fails { owl.world.jsc.Refused } {
+    needs { owl.world.crew.Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } fails { owl.world.jsc.Refused } {
     let c = q.c
     match which {
         0 => return owl.world.jsc.Js.number(c, (std.perf.now_ns() - h.get().begun).to_f64() / 1e6)
@@ -131,8 +131,8 @@ fn answer(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.wo
         }
         // Whether it is over now. While its own code runs from here it is not, and has to be asked again.
         24 => return owl.world.jsc.Js.flag(c, owl.world.world.end(h))
-        // Only for the page: a worker has no canvas, and must not end the others.
-        25 => if h.get().top == 0 { return owl.world.stage.load(c) }
+        // On a Mac only for the page: a worker has no canvas there, and must not end the others. On Linux what draws is in another process.
+        25 => if h.get().top == 0 || std.os.target() is .Linux { return if std.os.target() is .Linux { owl.world.card.load(h, c) } else { owl.world.stage.load(c) } }
         // Ends at once, without tidying up.
         26 => if h.get().main == 0 && h.get().top == 0 { owl.world.frame.Sys.leave(4) }
         // ---- Workers. Only our own code calls these, with numbers of boxes that came from here.

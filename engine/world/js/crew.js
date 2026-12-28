@@ -55,6 +55,8 @@ owl.mail = (box, text, bytes) => {
 const ask_ = (o, j, bytes) => {
   const mine = j.id, give = (j, b) => { const { cookies, ...rest } = j; letter(o, { ...rest, do: 'got', id: mine }, '', b); };
   if (j.do === 'blob') { const b = o.alone && !o.urls.has(j.url) ? undefined : blobs.get(j.url); give(b ? { type: b.type } : {}, b?.o$b); return; }
+  // It wants to draw: the page and its workers share one process for the graphics card.
+  if (j.do === 'needs3d') { give({ card: !!owl.line && (kin ? kin.startCard : startCard)() }); return; }
   if (j.do === 'fetch' || j.do === 'socket') {
     const id = nextRequest(); o.ids.set(mine, id);
     running.set(id, { begun: native.now(), url: j.url, brief: j.mode === 'no-cors', got: 0, done: (a, b) => { if (!a.more) o.ids.delete(mine); give(a, b); } }); say({ ...j, id }, bytes?.byteLength ? bytes : undefined); return;

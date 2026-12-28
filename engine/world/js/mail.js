@@ -37,6 +37,7 @@ owl.hear = (text, bytes) => {
     case 'message': { const m = unwire(body, bytes); whenBegun(() => owl.message(m)); return; }
     case 'connect': { const m = unwire(body, bytes); whenBegun(() => owl.connect(m)); return; }
     case 'port': hearPort(j, body, bytes); return;
+    case 'show': jobs.push(() => showStage()); return;
     case 'sweep': mailTo({ crew: 'swept', id: j.id }); return;
     case 'channel': hearChannel(j.name, unwire(body, bytes)); return;
     case 'fromkid': { const m = unwire(body, bytes); jobs.push(() => kids.get(j.n)?.message(m)); return; }
@@ -44,13 +45,16 @@ owl.hear = (text, bytes) => {
   }
 };
 let inARow = 0;
+/** What draws, when this worker does: see `easel.js`. */
+let turnStage = () => 0, showStage = () => {};
 /** One thing that is to be done. Gives how long there is nothing more, in ms, or below 0 when only a letter can bring something. */
 owl.step = (ahead, isStill) => {
   if (closing && !saidSo) { saidSo = true; mailTo({ crew: 'close' }); }
   clock = ahead; still = isStill; const due = () => !still && !closing && dues.length > 0 && dues[0].at <= now();
   // A timer that is due has its turn after fifty tasks, as in the page.
-  if (jobs.length && !(++inARow > 50 && due())) { const f = jobs.shift(); try { f(); } catch (e) { report(e); } return 0; }
-  inARow = 0; if (due()) { const t = dues[0]; try { t.run(t); } catch (e) { report(e); } return 0; }
-  if (closing || !dues.length || still) { native.crewRest(-1, -1); return -1; }
-  const t = now(); native.crewRest(dues[0].at, dues.find((x) => x.deep < 3 && !x.every && x.at - t <= 3000)?.at ?? -1); return Math.max(0.01, dues[0].at - t);
+  if (jobs.length && !(++inARow > 50 && due())) { const f = jobs.shift(); try { f(); } catch (e) { report(e); } turnStage(); return 0; }
+  inARow = 0; if (due()) { const t = dues[0]; try { t.run(t); } catch (e) { report(e); } turnStage(); return 0; }
+  const card = turnStage(); if (jobs.length) return 0;
+  if (closing || !dues.length || still) { if (card) { native.crewRest(now() + card, -1); return card; } native.crewRest(-1, -1); return -1; }
+  const t = now(); native.crewRest(dues[0].at, dues.find((x) => x.deep < 3 && !x.every && x.at - t <= 3000)?.at ?? -1); return Math.min(card || Infinity, Math.max(0.01, dues[0].at - t));
 };

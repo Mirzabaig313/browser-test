@@ -33,7 +33,7 @@ stage.drawHeld = (why) => {
     // Twice, as `pace` stays one piece behind: bytes for textures lie in memory a second time until the card has taken them.
     if (sent > PIECE || w.f === 'submit' || w.f === 'glShown' || w.cuts?.length || w.solid) { sent = 0; native.pace(); native.pace(); }
   };
-  for (const [v, q] of heldGPU) { try { native.deviceReal(v); for (let i = 0; i < q.l.length; i++) { const w = q.l[i]; q.l[i] = null; const r = native[w.f](...w.a); if (w.r !== undefined && r !== w.r) throw new Error('the card counts otherwise'); next(w); } } catch (e) { native.log('warn', `WebGPU: ${e.message}`); stage.lost(v, e.message); } }
+  for (const [v, q] of heldGPU) { try { native.deviceReal(v); for (let i = 0; i < q.l.length; i++) { const w = q.l[i]; q.l[i] = null; const r = w.r !== undefined && native.again ? native.again(w.f, w.a, w.r) : native[w.f](...w.a); if (w.r !== undefined && r !== w.r) throw new Error('the card counts otherwise'); next(w); } native.againEnd?.(v); } catch (e) { native.log('warn', `WebGPU: ${e.message}`); stage.lost(v, e.message); } }
   for (const q of heldGL.values()) for (let i = 0; i < q.l.length; i++) { const w = q.l[i]; q.l[i] = null; try { native[w.f](...w.a); next(w); } catch (e) { native.log('warn', `WebGL: ${e.message}`); } }
   heldGL.clear(); heldGPU.clear(); lookedAt = turn;
 };

@@ -58,7 +58,7 @@ struct Own {
     size_t codeLength;
     uint64_t sum;
 };
-constexpr unsigned ownTexts = 3;
+constexpr unsigned ownTexts = 4;
 extern "C" Own owl_own[ownTexts];
 
 namespace {
@@ -428,7 +428,7 @@ void owl_script_drop(Source* source) { delete source; }
 Source* owl_script_own(uint32_t which)
 {
     RELEASE_ASSERT(which < ownTexts);
-    static constexpr ASCIILiteral names[ownTexts] = { "owl:world.js"_s, "owl:world.js"_s, "owl:worker.js"_s };
+    static constexpr ASCIILiteral names[ownTexts] = { "owl:world.js"_s, "owl:world.js"_s, "owl:worker.js"_s, "owl:stage.js"_s };
     WTF::String address = names[which];
     return new Source { SourceCode { Ref<SourceProvider> { OwnProvider::create(owl_own[which], address) } }, address };
 }

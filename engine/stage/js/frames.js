@@ -16,3 +16,5 @@ if (mainStage) {
   };
 }
 stage.leave = (s) => { frames.delete(s); };
+/** The card has gone, with all that was on it: pages know that as a lost context and a lost device. */
+stage.loseAll = (why) => { for (const x of stage.contexts()) guard(() => x._lose()); for (const [v] of devices) guard(() => stage.lost(v, why)); heldGL.clear(); heldGPU.clear(); };

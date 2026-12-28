@@ -10,7 +10,10 @@ use std::path::PathBuf;
 pub fn settle() {}
 
 /// `keeper/child.blood` starts processes here itself: macOS has a flag for all that is needed.
-pub fn start(_: &str, _: &[&str], _: &[&str], _: i32, _: i32) -> io::Result<i32> {
+pub fn start(_: &str, _: &[&str], _: &[&str], _: i32, _: i32, _: Option<[i32; 2]>) -> io::Result<i32> {
+    Err(io::Error::from_raw_os_error(libc::ENOSYS))
+}
+pub fn line() -> io::Result<[std::os::fd::OwnedFd; 3]> {
     Err(io::Error::from_raw_os_error(libc::ENOSYS))
 }
 

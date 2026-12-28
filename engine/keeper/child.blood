@@ -30,7 +30,8 @@ pub extern service System {
     fn usage(pid: i32, @ptr mut room: [u64]) = "owl_wire_usage"
     fn place(which: u32, mut room: [u8]) -> i64 = "owl_wire_place"
     fn remove(path: [u8]) -> bool = "owl_wire_remove"
-    fn begin(args: [u8], env: [u8], from: i32, to: i32) -> i32 = "owl_wire_begin"
+    fn begin(args: [u8], env: [u8], from: i32, to: i32, third: i32, fourth: i32) -> i32 = "owl_wire_begin"
+    fn line(@ptr mut room: [i32]) -> bool = "owl_wire_line"
     fn getpid() -> i32 = "getpid"
     fn close(fd: i32) -> i32 = "close"
 }
@@ -56,6 +57,12 @@ pub struct Child {
     pub gone: bool = false
     /// It said more at once than it may. That is no fault of the engine.
     pub refused: bool = false
+    /// Linux: what the page shares with a process for the graphics card, and that process. The memory, and the card's end of a socket. They are
+    /// here only until that process is started; -1: there are none.
+    line: [i32; 2] = [-1, -1]
+    /// What our environment says about drivers.
+    drivers: Vec<str> = []
+    pub card: i32 = 0
 }
 
 pub struct Message { pub head: Vec<u8>, pub body: Vec<u8> }
@@ -63,12 +70,14 @@ pub struct NotStarted { pub why: str }
 
 priv fn shut(fd: i32) needs { System } { if fd >= 0 { let _ = System.close(fd) } }
 
-/// Starts `program --page` with `more`: `--draw` for a picture, or `--with-card NAME`: that one may use the graphics card, and keeps compiled shaders under this name. Nothing of the environment of the agent goes along, but for what the page process is told in it.
+/// Starts `program --page` with `more`: `--draw` for a picture, `--line` on Linux when the page may ask for the graphics card (`start_card`), or `--with-card NAME`: that one may use the graphics card, and keeps compiled shaders under this name. Nothing of the environment of the agent goes along, but for what the page process is told in it.
 pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.ProcSys, std.os.Libc, std.sys.Env } fails { NotStarted } {
     let env: Vec<str> = ["JSC_usePollingTraps=1"]
     if !std.os.linux() { env.push("MallocSpaceEfficient=1") }
+    let drivers: Vec<str> = []
     for e in std.os.environ_bytes() {
         let t = e.to_str() catch { _ => continue }
+        if t.starts_with("VK_DRIVER_FILES=") || t.starts_with("VK_ICD_FILENAMES=") { drivers.push(t.clone()) }
         if t.starts_with("TZ=") || (t.starts_with("JSC_") && !t.starts_with("JSC_usePollingTraps=")) || t.starts_with("OWL_WORLD_") { env.push(t) }
     }
     let ours = std.sys.PipePair { read: -1, write: -1 }
@@ -78,12 +87,15 @@ pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.Proc
     let attrs = std.sys.SpawnAttrs { words: [0; 48] }
     let all: Vec<str> = [program.clone(), "--page"]
     all.append_cloned(more)
+    let line: [i32; 3] = [-1, -1, -1]
     let how = try {
         let _ = std.sys.ProcSys.pipe(mut ours)?
         let _ = std.sys.ProcSys.pipe(mut theirs)?
         for fd in [ours.write, theirs.read] { let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.O_NONBLOCK)?; let _ = std.os.Libc.fcntl(fd, 2, 1)? }
         if std.os.linux() {
-            pid.value = System.begin(ended(all), ended(env), ours.read, theirs.write)
+            // Without a line the page has no 3D. It can do all else.
+            if more.len() > 0 && more[0] == "--line" && !System.line(mut line) { all.truncate(2) }
+            pid.value = System.begin(ended(all), ended(env), ours.read, theirs.write, line[0], line[1])
             if pid.value < 0 { -pid.value } else { 0 }
         } else {
             let _ = std.os.Libc.fcntl(ours.write, NO_SIGPIPE, 1)?
@@ -101,9 +113,28 @@ pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.Proc
     } catch { std.os.Errno { code } => code }
     shut(ours.read)
     shut(theirs.write)
-    if how != 0 { shut(ours.write); shut(theirs.read); fail NotStarted { why: "error $how" } }
-    Child { pid: pid.value, to: ours.write, from: theirs.read }
+    // The page has it now.
+    shut(line[1])
+    if how != 0 { shut(ours.write); shut(theirs.read); shut(line[0]); shut(line[2]); fail NotStarted { why: "error $how" } }
+    Child { pid: pid.value, to: ours.write, from: theirs.read, line: [line[0], line[2]], drivers }
 }
+
+/// Starts the process for the graphics card, once for a page: `stage/program/card.rs`, which lies beside `program`. It speaks with the page alone, and it
+/// gets nothing else: no pipe to the keeper, no name of the website. Which driver there is comes from the system, or from these two of our environment.
+pub fn Child.start_card(mut c: Child, program: str) -> bool needs { System } {
+    // The page, or a worker of it, has asked before: they share it.
+    if c.card > 0 { return true }
+    if c.line[0] < 0 { return false }
+    // Nothing is kept on the disk.
+    let env: Vec<str> = ["MESA_SHADER_CACHE_DISABLE=true"]
+    env.append_cloned(c.drivers)
+    let at = "${program[0..(program.rfind("/") ?? 0)]}/owl-card"
+    let pid = System.begin(ended([at]), ended(env), c.line[1], c.line[0], -1, -1)
+    c.drop_line()
+    if pid > 0 { c.card = pid }
+    pid > 0
+}
+priv fn Child.drop_line(mut c: Child) needs { System } { shut(c.line[0]); shut(c.line[1]); c.line = [-1, -1] }
 
 /// Each text with a zero behind it.
 priv fn ended(all: Vec<str>) -> Vec<u8> { let out: Vec<u8> = []; for t in all { out.push_str(t); out.push(0) }; out }
@@ -144,7 +175,7 @@ pub fn forget_the_dead() needs { System, std.sys.Fs } {
 }
 
 /// Stops a page process, or lets it go on: one that nobody uses takes no time of the processor, and macOS packs its memory when it needs room.
-pub fn Child.rest(c: Child, still: bool) needs { std.sys.ProcSys } { if c.pid > 0 { let _ = std.sys.ProcSys.kill(c.pid, if still { STOP } else { GO_ON }) } }
+pub fn Child.rest(c: Child, still: bool) needs { std.sys.ProcSys } { for p in [c.pid, c.card] { if p > 0 { let _ = std.sys.ProcSys.kill(p, if still { STOP } else { GO_ON }) } } }
 
 /// Puts a message to the others that go out.
 pub fn Child.say(mut c: Child, head: str, move body: Vec<u8>, piece: bool) {
@@ -277,6 +308,17 @@ pub fn Child.stop(mut c: Child, patient: bool) -> str needs { System, std.sys.Pr
     c.pid = 0
     shut(c.to)
     shut(c.from)
+    c.drop_line()
+    if c.card > 0 {
+        // It would end by itself, as the page is gone. But it could hang in a driver, and nobody waits for that.
+        let _ = std.sys.ProcSys.kill(c.card, KILL)
+        let how = std.sys.SpawnStatus { value: 0 }
+        loop {
+            let r: i32 = std.sys.ProcSys.wait(c.card, mut how, 0) catch { std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 } }
+            if r != 0 { break }
+        }
+        c.card = 0
+    }
     if s.value & 127 == 0 { "exit status: ${s.value >> 8 & 255}" } else { "signal: ${s.value & 127}" }
 }
 

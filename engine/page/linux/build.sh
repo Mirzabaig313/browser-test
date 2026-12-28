@@ -33,7 +33,7 @@ cargo build --release --locked --manifest-path ../../box/Cargo.toml --target-dir
 cp "$T/box/release/libowl_box.a" lib/
 "${CXX:-clang++-19}" -Wl,--gc-sections,-S -o "$T/cook" "$T/cook.o" "$T/alone.o" "$T/mimalloc.o" -Llib -lJavaScriptCore -lWTF -lbmalloc -licui18n -licuuc -licudata -ldl -lpthread -latomic
 # Our own JavaScript, which ../build.py put into lib: compiled, and then a part of the program that cannot be written.
-n=0; for name in world drawer worker; do
+n=0; for name in world drawer worker stage; do
   sum=$(sha256sum "lib/$name.js"); sum=$((16#${sum:0:8})); "$T/cook" $n "lib/$name.js" $sum "$T/$name.code"
   printf '.section .rodata.own,"a",@progbits\n.balign 64\n%s_text: .incbin "lib/%s.js"\n%s_text_end:\n.balign 64\n%s_code: .incbin "%s/%s.code"\n%s_code_end:\n' $name $name $name $name "$T" $name $name
   echo "$n $name $sum" >&3; n=$((n + 1))

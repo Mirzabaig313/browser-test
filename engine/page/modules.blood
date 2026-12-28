@@ -156,7 +156,7 @@ fn evaluate_mac(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Ob
     // What cannot be read gives no function.
     if owl.world.jsc.Js.is_object(context_of(context), f) { .Some(f) } else { .None }
 }
-/// Our own code on Linux, where it is a compiled part of the program: 0 the world of a page, 1 what the process has that draws, 2 the world of a worker.
+/// Our own code on Linux, where it is a compiled part of the program: 0 the world of a page, 1 what the process has that draws, 2 the world of a worker, 3 the scripts for 3D (card.blood).
 pub fn own(which: u32) -> u64 needs { Objc } { if std.os.target() is .Linux { Objc.own(which) } else { 0 } }
 /// A JSScript, or 0 and why there is none. `kind`: 0 a script, 1 a module.
 pub fn script(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) needs { Objc } {

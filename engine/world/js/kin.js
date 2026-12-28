@@ -45,7 +45,7 @@ const withWorlds = () => {
     const { doc } = b, view = viewOf(b), mine = ++serial; let w = null, ports = 0;
     const shared = {
       tally, policies, clan, view, box: b, doc, objects, asleep, laterPlaces, blobs, channels, ends, cross, startWorker, joinShared, agentName, origin0, refused: b.refused ?? refused, top: W, boxes, frames: { openBox, dropBox, attrBox, goBox, stopBox, holdLoad, finishDoc, framesIn, boxNamed, viewOf, winOf },
-      local: [localData, localStorage], session: [sessionData, sessionStorage], withCard: owl.withCard, memory: owl.memory, no3d: owl.no3d, stage: loadStage, isLate, needs3d, askAgent, noCard: () => { noCard(); },
+      local: [localData, localStorage], session: [sessionData, sessionStorage], withCard: owl.withCard, line: owl.line, memory: owl.memory, no3d: owl.no3d, stage: loadStage, isLate, needs3d, startCard, askAgent, noCard: () => { noCard(); },
       room: () => room, skew: () => skew, number: () => numberFor(b), hasCrew: () => crewed, endNumber: () => `f${mine}.${++ports}`, nextRequest,
       later(f) { tasks.push(() => { if (w !== null && w.over) return; tally.me = view; f(); }); },
       placeTimer(t, run) { if (w?.over) return; t.run = (t) => { tally.me = view; run(t); }; t.world = w; placeTimer(t); }, takeTimer,
@@ -77,7 +77,7 @@ const dress = (doc) => {
 };
 
 if (kin) {
-  Object.assign(owl, { withCard: kin.withCard, memory: kin.memory, no3d: kin.no3d });
+  Object.assign(owl, { withCard: kin.withCard, line: kin.line, memory: kin.memory, no3d: kin.no3d });
   define(W, 'globalThis', { value: G, writable: true, configurable: true });
   const { box: b } = kin, put = (k, get, set = (v) => { define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }) => define(W, k, { get, set: set ?? undefined, enumerable: true, configurable: true });
   put('parent', () => b.gone ? null : b.up ? kin.frames.viewOf(b.up) : kin.top); put('frameElement', () => b.gone ? null : b.e, null); put('closed', () => b.gone, null); put('name', () => b.name, (v) => { b.name = str(v); });

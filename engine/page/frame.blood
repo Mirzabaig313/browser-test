@@ -22,6 +22,9 @@ pub extern service Sys {
     fn bundle() -> u64 = "CFBundleGetMainBundle"
     // Linux, see `../box`. What comes before the first line of JavaScriptCore; closing in, with the length of the text that says why it did
     // not work; the bytes that this process has for itself; where this program is.
+    /// Linux: the keeper gave this process a line to one for the graphics card, see `card.blood`. `keep_line` before `begin`.
+    fn keep_line() = "owl_box_keep_line"
+    fn has_line() -> bool = "owl_box_has_line"
     fn begin() = "owl_box_begin"
     /// Linux: opens the fonts of this computer. Afterwards nothing can be opened any more.
     fn fonts() = "owl_letters_ready"

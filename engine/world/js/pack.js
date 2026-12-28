@@ -7,13 +7,15 @@ const tagOf = Object.prototype.toString, viewName = Object.getOwnPropertyDescrip
 const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView, ...(W.Float16Array ? { Float16Array: W.Float16Array } : {}) }, ERRORS = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 /** Is `x` really of this kind, also when it comes from another world? The name alone can be a lie. */
 const really = (get, x) => { try { get.call(x); return true; } catch { return false; } };
+/** Is it a picture or a canvas that can go to another thread? Only where another process draws: see `../stage/js/clone.js`. */
+const drawn = (x) => !!owl.line && !!owl.stage && ((W.ImageBitmap && x instanceof W.ImageBitmap) || (W.OffscreenCanvas && x instanceof W.OffscreenCanvas));
 /** `data` for messages. `list`: what is given away and not copied. `away`: `wire` copies the bytes at once, so they need no copy here. */
 const pack = (x, list, away) => {
   if (!isObject(x) && list === undefined) { if (typeof x === 'symbol') fail('DataCloneError', 'a symbol cannot be copied'); return { data: x, all: [], ports: [] }; }
   const seen = new Map(), all = [], given = list === null || list === undefined ? [] : [...list], add = (x, cell) => { seen.set(x, all.length); all.push(cell); return cell; };
   for (const t of given) {
     if (seen.has(t)) fail('DataCloneError', 'the same thing is given twice');
-    if (t instanceof ArrayBuffer) { if (t.detached) fail('DataCloneError', 'this buffer was given away'); } else if (t instanceof MessagePort) { if (!t.o$p) fail('DataCloneError', 'this port was given away'); } else if (!(t instanceof ReadableStream || t instanceof WritableStream || t instanceof TransformStream)) fail('DataCloneError', 'this cannot be given away');
+    if (t instanceof ArrayBuffer) { if (t.detached) fail('DataCloneError', 'this buffer was given away'); } else if (t instanceof MessagePort) { if (!t.o$p) fail('DataCloneError', 'this port was given away'); } else if (!(t instanceof ReadableStream || t instanceof WritableStream || t instanceof TransformStream || drawn(t))) fail('DataCloneError', 'this cannot be given away');
     add(t, null);
   }
   const fields = (x) => { const out = []; for (const k of Object.keys(x)) out.push(k, put(x[k])); return out; };
@@ -40,13 +42,15 @@ const pack = (x, list, away) => {
     // The code of a module does not change, so all in this thread may have the same one.
     if (typeof WebAssembly === 'object' && x instanceof WebAssembly.Module) { add(x, ['same', x]); return at; }
     if (tag === 'ImageData' && typeof ImageData === 'function' && x instanceof ImageData) { const c = add(x, ['image', null, x.width, x.colorSpace]); c[1] = put(x.data); return at; }
+    // A picture is copied where it lies.
+    if (drawn(x)) { add(x, loadStage().away(x, false)); return at; }
     if (x instanceof MessagePort || x instanceof Node || x instanceof EventTarget || x instanceof Event || own.call(x, 'o$e') || x instanceof WeakMap || x instanceof WeakSet || x instanceof WeakRef || x instanceof Promise || tag === 'Generator' || Object.keys(x).some((k) => k.startsWith('o$'))) fail('DataCloneError', `${tag} cannot be copied`);
     const c = add(x, ['object', null]); c[1] = fields(x); return at;
   };
   const data = put(x), ports = [];
   // The bytes move after all else worked. A getter may have given one of them away meanwhile.
   for (const t of given) if (t instanceof ArrayBuffer && t.detached) fail('DataCloneError', 'this buffer was given away');
-  for (const t of given) { const i = seen.get(t); if (t instanceof ArrayBuffer) all[i] = ['bytes', t.transfer(), true]; else if (t instanceof MessagePort) { all[i] = ['port', leavePort(t)]; ports.push(i); } else all[i] = ['same', t]; }
+  for (const t of given) { const i = seen.get(t); if (t instanceof ArrayBuffer) all[i] = ['bytes', t.transfer(), true]; else if (t instanceof MessagePort) { all[i] = ['port', leavePort(t)]; ports.push(i); } else all[i] = drawn(t) ? loadStage().away(t, true) : ['same', t]; }
   return { data, all, ports };
 };
 /** `[data, ports]`. `again`: the list is unpacked more than once, so its bytes are copied. */
@@ -73,6 +77,7 @@ const unpack = (m, again) => {
       case 'files': { const l = []; for (let k = 1; k < c.length; k++) l.push(get(c[k])); return made[i] = fileList(l); }
       case 'rect': { const C = W[c[1]] ?? DOMRectReadOnly; return made[i] = new C(get(c[2]), get(c[3]), get(c[4]), get(c[5])); }
       case 'image': return made[i] = new ImageData(get(c[1]), c[2], { colorSpace: c[3] });
+      case 'bitmap': case 'canvas': return made[i] = loadStage()?.here(c) ?? null;
       case 'port': return made[i] = takePort(c[1]);
       default: return made[i] = c[1];
     }

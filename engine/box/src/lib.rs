@@ -11,12 +11,26 @@
 
 #[cfg(not(test))]
 mod data;
+pub mod line;
 
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use libc::{c_int, c_long, c_ulong, sock_filter, sock_fprog};
 
 static MEMORY: AtomicI32 = AtomicI32::new(-1);
+/// Files with smaller numbers stay open.
+static FIRST: AtomicI32 = AtomicI32::new(3);
+
+/// The keeper gave this process a line to one for the graphics card: two more files that stay open, see `line.rs`. Before `owl_box_begin`.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_box_keep_line() {
+    FIRST.store(5, Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_box_has_line() -> bool {
+    FIRST.load(Relaxed) == 5
+}
 
 /// Before the first line of JavaScriptCore. What it cannot do is told by `owl_box_close`, which tries the same again.
 #[unsafe(no_mangle)]
@@ -27,8 +41,8 @@ pub extern "C" fn owl_box_begin() {
     // SAFETY: plain calls to the system, with numbers and a text that ends with 0.
     unsafe {
         // Whoever started this process may have left more open than the pipes to the keeper.
-        if libc::syscall(libc::SYS_close_range, 3 as c_long, c_long::from(u32::MAX), 0 as c_long) != 0 {
-            for fd in 3..4096 {
+        if libc::syscall(libc::SYS_close_range, c_long::from(FIRST.load(Relaxed)), c_long::from(u32::MAX), 0 as c_long) != 0 {
+            for fd in FIRST.load(Relaxed)..4096 {
                 libc::close(fd);
             }
         }
@@ -74,7 +88,7 @@ unsafe fn give(text: &[u8], to: *mut u8, len: usize) -> usize {
 /// `why` has room for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn owl_box_close(why: *mut u8, len: usize) -> usize {
-    match close() {
+    match close(false) {
         Ok(()) => 0,
         Err(what) => {
             let text = format!("{what}: {}", std::io::Error::last_os_error());
@@ -85,7 +99,13 @@ pub unsafe extern "C" fn owl_box_close(why: *mut u8, len: usize) -> usize {
     }
 }
 
-fn close() -> Result<(), &'static str> {
+/// The same for the process of the graphics card. A driver that draws with the processor writes code and runs it: that is why it has a process of its
+/// own, where no script is. All files of the driver have to be open and read by then.
+pub fn close_card() -> Result<(), &'static str> {
+    close(true)
+}
+
+fn close(card: bool) -> Result<(), &'static str> {
     owl_box_begin();
     if MEMORY.load(Relaxed) < 0 {
         return Err("the memory of this process cannot be read");
@@ -111,7 +131,7 @@ fn close() -> Result<(), &'static str> {
             }
         }
         landlock()?;
-        let mut list = calls(libc::getpid() as u32);
+        let mut list = calls(libc::getpid() as u32, card);
         let program = sock_fprog { len: list.len() as u16, filter: list.as_mut_ptr() };
         // For all threads, also those that are there already. Above 0: the thread that could not take it.
         if libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER as c_ulong, libc::SECCOMP_FILTER_FLAG_TSYNC as c_ulong, &program as *const sock_fprog) != 0 {
@@ -171,6 +191,14 @@ const FREE: &[c_long] = &[
     libc::SYS_clock_gettime, libc::SYS_clock_getres, libc::SYS_clock_nanosleep, libc::SYS_nanosleep, libc::SYS_gettimeofday, libc::SYS_time, libc::SYS_getrandom, libc::SYS_getrusage,
 ];
 
+/// For the card besides: what drivers were seen to need after they were loaded, and nothing on suspicion.
+const CARD: &[c_long] = &[
+    // Their memory for textures is a file without a name, whose size they set. The memory of the line is sealed.
+    libc::SYS_memfd_create, libc::SYS_ftruncate,
+    // How much memory there is.
+    libc::SYS_sysinfo,
+];
+
 const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const SAME: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
 const HAS: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
@@ -193,10 +221,10 @@ const fn value(i: u32, upper: bool) -> sock_filter {
 }
 
 /// The list, as the kernel runs it for every call.
-fn calls(me: u32) -> Vec<sock_filter> {
+fn calls(me: u32, card: bool) -> Vec<sock_filter> {
     // Another kind of call than those of x86-64 ends the process: the numbers below would mean something else.
     let mut l = vec![step(LOAD, 4), sock_filter { code: SAME, jt: 1, jf: 0, k: HERE }, step(END, libc::SECCOMP_RET_KILL_PROCESS), step(LOAD, 0)];
-    for &n in FREE {
+    for &n in FREE.iter().chain(if card { CARD } else { &[] }) {
         l.extend([when(SAME, n as u32, 1), YES]);
     }
     let mut look = |n: c_long, steps: &[sock_filter]| {
@@ -204,8 +232,9 @@ fn calls(me: u32) -> Vec<sock_filter> {
         l.extend_from_slice(steps);
     };
     // Memory that can be run is never made, and none becomes so.
-    look(libc::SYS_mmap, &[value(2, false), when(HAS, libc::PROT_EXEC as u32, 1), NO, YES]);
-    look(libc::SYS_mprotect, &[value(2, false), when(HAS, libc::PROT_EXEC as u32, 1), NO, YES]);
+    for n in [libc::SYS_mmap, libc::SYS_mprotect] {
+        if card { look(n, &[YES]) } else { look(n, &[value(2, false), when(HAS, libc::PROT_EXEC as u32, 1), NO, YES]) }
+    }
     // A thread, not a process: it shares its memory, its files and its signals. No rooms of its own (namespaces), which would open more of the kernel.
     let shared = (libc::CLONE_VM | libc::CLONE_FILES | libc::CLONE_SIGHAND | libc::CLONE_THREAD) as u32;
     let rooms = (libc::CLONE_NEWNS | libc::CLONE_NEWCGROUP | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNET | libc::CLONE_PTRACE) as u32;

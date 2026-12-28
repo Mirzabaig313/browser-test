@@ -887,7 +887,7 @@ priv fn typed(s: str) -> owl.keeper.place.Place fails { Failed } {
 pub fn Keeper.make_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if k.spare.len() > 0 || k.pages.len() == 0 { return }
     let card = k.card_name(owl.keeper.load.owner(k.pages[0].at, k.pages[0].local), false)
-    if (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { k.spare.push((c, card)) }
+    if (try owl.keeper.child.start(k.o.program, options(k.o.no_3d, card))).ok() is .Some(c) { k.spare.push((c, card)) }
 }
 pub fn Keeper.drop_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; let _ = c.stop(false) }
@@ -916,13 +916,13 @@ priv fn Keeper.forget_kept(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keep
 pub const BLANK: str = "about:blank"
 priv fn Keeper.empty(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
     let at = owl.keeper.place.read(BLANK) catch { _ => fail Failed { text: NO_ADDRESS } }
-    let child = owl.keeper.child.start(k.o.program, with_card(k.card_name(BLANK, true))) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "the page process did not start: $why" } }
+    let child = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(BLANK, true))) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "the page process did not start: $why" } }
     k.close()
     let hints = owl.keeper.hints.start(at, [])
     let body: Vec<u8> = []
     body.push_bytes(std.bytes.of_str("<!doctype html><html><head></head><body></body></html>"))
     let got = owl.keeper.load.Got { status: 200, url: BLANK, head: [owl.keeper.rules.Line { name: "content-type", value: "text/html;charset=utf-8" }], body }
-    k.begin(Page { child, at: at.clone(), status: 200, local: false, policy: "", sure: !k.o.no_3d, hints, first: [First { got, at }] })
+    k.begin(Page { child, at: at.clone(), status: 200, local: false, policy: "", sure: !k.o.no_3d && !BESIDE, hints, first: [First { got, at }] })
 }
 pub fn Keeper.is_new(k: Keeper) -> bool { !k.begun && k.pages.is_empty() }
 pub fn Keeper.open(mut k: Keeper, address: str) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
@@ -1037,7 +1037,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                     let name = k.card_name(owl.keeper.load.owner(l.ask.at, l.got.local), false)
                     if name != card { for c in mut ready { let _ = c.stop(false) }; ready.clear() }
                     let child = if (try ready.pop()).ok() is .Some(c) { c } else {
-                        owl.keeper.child.start(k.o.program, with_card(name)) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                        owl.keeper.child.start(k.o.program, options(k.o.no_3d, name)) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
                     }
                     let at = l.ask.at.clone()
                     let hints = owl.keeper.hints.start(at, owl.keeper.rules.all(l.got.head, "content-security-policy"))
@@ -1046,11 +1046,11 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                 .Piece(n) => {
                     l.got.body.push_bytes(k.shared.room.view_of()[0..n])
                     if new.len() > 0 { for h in new[0].hints.feed(k.shared.room.view_of()[0..n]) { prepare(mut new[0], k.shared, h, end) } }
-                    if new.len() > 0 && new[0].hints.draws && !new[0].sure && !k.o.no_3d {
+                    if new.len() > 0 && new[0].hints.draws && !new[0].sure && !k.o.no_3d && !BESIDE {
                         // Its process has done nothing yet, so another one takes its place.
                         let who = owl.keeper.load.owner(new[0].at, new[0].local)
                         if !k.has_card(who) {
-                            let other = owl.keeper.child.start(k.o.program, with_card(k.card_name(who, true))) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                            let other = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(who, true))) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
                             let _ = new[0].child.stop(false)
                             new[0].child = other
                             owl.keeper.wire.Flow.note("card", "")
@@ -1074,7 +1074,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                 card = k.card_name(owl.keeper.load.owner(l.ask.at, is_number(l.ask.at.u.host)), false)
                 if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; if s.1 == card { ready.push(c) } else { let _ = c.stop(false) } }
                 // When it does not start, it is tried again with the answer, and then the agent is told.
-                if ready.len() == 0 && (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { ready.push(c) }
+                if ready.len() == 0 && (try owl.keeper.child.start(k.o.program, options(k.o.no_3d, card))).ok() is .Some(c) { ready.push(c) }
             }
         }
         if !again { owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), (end - now) / 1_000_000 + 1) }
@@ -1226,10 +1226,13 @@ priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.k
     true
 }
 
-priv fn with_card(name: str) -> Vec<str> { if name.len() > 0 { ["--with-card", name.clone()] } else { [] } }
+/// On Linux a page never uses the card itself: a process beside it does, which starts when the page draws, so no page is opened again for it.
+const BESIDE: bool = std.os.linux()
+/// What the process of a page is started with. `name`: of `card_name`.
+priv fn options(no_3d: bool, name: str) -> Vec<str> { if BESIDE { if no_3d { [] } else { ["--line"] } } else if name.len() > 0 { ["--with-card", name.clone()] } else { [] } }
 /// The name for shaders of a website that gets the card, or empty.
 priv fn Keeper.card_name(mut k: Keeper, who: str, sure: bool) -> str needs { owl.keeper.child.System, std.sys.Fs } {
-    if k.o.no_3d || (!sure && !k.has_card(who)) { return "" }
+    if BESIDE || k.o.no_3d || (!sure && !k.has_card(who)) { return "" }
     if k.folders.len() == 0 { owl.keeper.child.forget_the_dead() }
     let name = "${owl.keeper.child.System.getpid()}-${std.enc.hex_str(std.crypto.hmac_sha256(k.secret, who).to_vec().view_of()[0..16])}"
     if !k.folders.contains(name) { k.folders.push(name.clone()) }
@@ -1241,7 +1244,7 @@ pub fn Keeper.end(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.
     for f in k.folders { owl.keeper.child.forget(f) }
     k.folders.clear()
 }
-priv fn Keeper.has_card(k: Keeper, who: str) -> bool { if k.o.no_3d { return false }; k.o.with_3d || k.cards.contains(who) }
+priv fn Keeper.has_card(k: Keeper, who: str) -> bool { if BESIDE || k.o.no_3d { return false }; k.o.with_3d || k.cards.contains(who) }
 
 /// What the agent is told when a page wants 3D and cannot have it as it is.
 priv fn no_3d(why: str) -> Failed { Failed { text: "the page wants 3D now, and it was opened without: $why. Open its address again and it has 3D from the start (owl-keeper --with-3d does that for every page)" } }
@@ -1268,7 +1271,7 @@ priv fn Keeper.once_more(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, 
     let local = k.pages[0].local
     let blocked = k.pages[0].blocked.clone()
     let sent = k.pages[0].sent.clone()
-    let child = owl.keeper.child.start(k.o.program, with_card(k.card_name(owl.keeper.load.owner(f.at, local), false))) catch { owl.keeper.child.NotStarted { why: w } => { k.without("the page process did not start: $w"); return } }
+    let child = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(owl.keeper.load.owner(f.at, local), false))) catch { owl.keeper.child.NotStarted { why: w } => { k.without("the page process did not start: $w"); return } }
     while (try k.pages.pop()).ok() is .Some(old) { k.kept.push(old) }
     // Nothing can come twice then, so nobody will need the first one again, and it has memory.
     if f.sent.len() == 0 { k.forget_kept() }
@@ -1393,7 +1396,7 @@ priv fn again(mut p: Page, s: owl.keeper.load.Shared, id: u64, a: owl.keeper.loa
 }
 
 /// What the page process says.
-priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl.keeper.wire.Flow, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     let j = std.json.Cursor.new(m.head)
     let id = number(j, "id") ?? 0
     // The document that says this. One that is gone, or never was, gets nothing.
@@ -1514,6 +1517,12 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
                 if !yes(j, "late") { k.pages[0].child.say("{\"do\":\"got\",\"id\":$id}", [], false) }
                 return
             }
+            if BESIDE {
+                let is = k.pages[0].child.start_card(k.o.program)
+                if is { owl.keeper.wire.Flow.note("card", "") }
+                k.pages[0].child.say("{\"do\":\"got\",\"id\":$id,\"card\":$is}", [], false)
+                return
+            }
             if k.pages[0].card { fail Failed { text: "the page process asked twice for the graphics card" } }
             k.remember_card(owl.keeper.load.owner(k.pages[0].at, k.pages[0].local))
             if yes(j, "late") { k.late = true } else { k.wants = true; k.needs = id }
@@ -1565,7 +1574,7 @@ pub fn Keeper.was_over(mut k: Keeper) -> Vec<str> { let a = k.limits.clone(); k.
 /// Is this script, which the page asks for, a sign that it will draw in 3D? Then it is opened with the card now and not when it has loaded and
 /// run all that. Only when nothing stands in the way of another opening: this is a guess, and the page does not wait for an answer about 3D.
 priv fn Keeper.is_soon(mut k: Keeper, at: owl.keeper.place.Place) -> bool {
-    if !owl.keeper.hints.is_3d(at.whole()) { return false }
+    if BESIDE || !owl.keeper.hints.is_3d(at.whole()) { return false }
     let who = ""
     if k.pages.get_view(0) is .Some(p) && p.first.get_view(0) is .Some(f) {
         if p.card || p.sent.len() > 0 || f.sent.len() > 0 || f.no.len() > 0 || p.runs.any({ r => r.load.ask.method != "GET" && r.load.ask.method != "HEAD" }) { return false }

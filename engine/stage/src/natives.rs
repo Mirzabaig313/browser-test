@@ -80,6 +80,9 @@ fn mirror(id: u32) -> Result<Arc<Mirror>, String> {
     with(|s| s.mirrors.get(&id).cloned().ok_or("no such canvas".into()))
 }
 impl State {
+    pub fn new(host: Rc<dyn Host>, limits: Limits, angle: &str) -> State {
+        State { host, limits, angle: angle.into(), adapter: None, gpus: Default::default(), last_gpu: 0, gl: Default::default(), flats: Default::default(), pictures: Default::default(), parcels: Default::default(), mirrors: Default::default(), last: 0, gone: Default::default(), asleep: false }
+    }
     fn card(&mut self, n: f64) -> Result<&mut Card, String> {
         self.gpus.get_mut(&(n as u32)).ok_or("no such GPU device".into())
     }
@@ -125,6 +128,8 @@ macro_rules! natives {
             unsafe { *e = jsc::error(c, &text) };
             jsc::undefined(c)
         })*
+        /// By name, for the process of the card: see far.rs.
+        pub const ALL: &[(&str, jsc::Native)] = &[$(($js, $name)),*];
         pub fn install(c: Ctx) -> Object {
             let o = jsc::new_object(c);
             $(jsc::function(c, o, $js, $name);)*
@@ -263,6 +268,19 @@ natives! {
         number(c, gpu(a.number(0), |g| g.make(&kind, &j))?)
     };
     make_buffer, "makeBuffer", |c, a| number(c, gpu(a.number(0), |g| g.buffer_new(a.number(1), a.id(2), a.number(3) != 0.0))?);
+    // The same without waiting: the page gives a number that it has from `reserve`. `again`: see `Gpu::at`.
+    reserve, "reserve", |c, a| text(c, gpu(a.number(0), |g| Ok(g.reserve(a.id(1) as usize).iter().map(u32::to_string).collect::<Vec<_>>().join(",")))?);
+    unreserve, "unreserve", |c, a| nothing(c, gpu(a.number(0), |g| Ok(g.unreserve()))?);
+    // device, number, again, and what `make`, `makeBuffer` and `bundle` get after the device
+    make_at, "makeAt", |c, a| {
+        let (kind, j) = (a.text(3), a.json(4)?);
+        nothing(c, gpu(a.number(0), |g| g.at(a.id(1), a.number(2) != 0.0, |g| g.make(&kind, &j)))?)
+    };
+    make_buffer_at, "makeBufferAt", |c, a| nothing(c, gpu(a.number(0), |g| g.at(a.id(1), a.number(2) != 0.0, |g| g.buffer_new(a.number(3), a.id(4), a.number(5) != 0.0)))?);
+    bundle_at, "bundleAt", |c, a| {
+        let (j, words) = (a.json(3)?, a.words(4, 5)?);
+        nothing(c, gpu(a.number(0), |g| g.at(a.id(1), a.number(2) != 0.0, |g| g.bundle_of(&j, words)))?)
+    };
     encode, "encode", |c, a| {
         let words = a.words(1, 2)?;
         nothing(c, card(a.number(0), |k| k.give(words.len(), || Job::Encode(a.id(3), words.to_vec()), |g| g.encode(a.id(3), words)))?)

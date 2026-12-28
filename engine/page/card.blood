@@ -1,0 +1,207 @@
+/// The page's half when the graphics card is in a process of its own, on Linux: calls of our scripts go over the line in `../box/src/line.rs`, answers
+/// come back. `../stage/js/far.js` says what is called, `../stage/src/far.rs` is the other half and tells how a call looks. Pages never see any of it.
+///
+/// This side copies and decides nothing. An answer that makes no sense, or none, ends the line, and the page goes on without a card.
+namespace owl.world.card
+
+pub extern service Line {
+    fn open() -> bool = "owl_line_open"
+    fn put(@ptr b: [u8], n: u64) -> bool = "owl_line_put"
+    fn put_at(at: u64, n: u64) -> bool = "owl_line_put"
+    fn take(@ptr mut b: [u8], n: u64) -> bool = "owl_line_get"
+    fn take_at(at: u64, n: u64) -> bool = "owl_line_get"
+    fn tell() = "owl_line_tell"
+    /// This thread draws no more: `crew.blood`, when a worker is over.
+    fn shut() = "owl_line_shut"
+    fn turn() -> u64 = "owl_line_turn"
+    fn why(@ptr mut b: [u8], n: u64) -> u64 = "owl_line_why"
+    fn unused(what: u64) = "owl_line_unused"
+    fn take_unused(at: u64, n: u64) -> u64 = "owl_line_take_unused"
+    fn kind(c: owl.world.jsc.Ctx, v: owl.world.jsc.Val) -> i32 = "JSValueGetType"
+    fn class(d: Watched) -> owl.world.jsc.Class = "JSClassCreate"
+    fn class_end(c: owl.world.jsc.Class) = "JSClassRelease"
+    @c_symbol("owl_world_card") fn code() -> std.ffi.CFn<fn(owl.world.jsc.Ctx, owl.world.jsc.Val, u64, u64, u64, u64) -> owl.world.jsc.Val>
+    @c_symbol("owl_world_card_unused") fn unused_code() -> std.ffi.CFn<fn(owl.world.jsc.Val) -> ()>
+}
+/// A class whose objects tell when nobody can reach them any more.
+@repr(C) @derive(Copy)
+pub struct Watched {
+    version: i32
+    attributes: u32
+    name: u64
+    others: [u64; 4]
+    finalize: std.ffi.CFn<fn(owl.world.jsc.Val) -> ()>
+    rest: [u64; 9]
+}
+/// The garbage collector calls it, at any time and perhaps on another thread: so it only writes the number down.
+@c_fn("owl_world_card_unused")
+pub fn unused(o: owl.world.jsc.Val) { if std.os.target() is .Linux { provide { Line, owl.world.jsc.Js } { Line.unused(owl.world.jsc.Js.data(o)) } } }
+
+/// Of the bytes that some calls have, only a part is meant: which value they are, where it begins (or no such value), how long it is, whether that
+/// counts words of 4 bytes, and whether the card fills them. In the order of `part` in far.js, from 1 on.
+@derive(Copy) struct Part { at: u64, from: u64, len: u64, words: bool, back: bool }
+const NONE: u64 = 99
+const PARTS: [Part; 8] = [
+    Part { at: 1, from: NONE, len: 2, words: true, back: false }, Part { at: 2, from: NONE, len: 3, words: true, back: false },
+    Part { at: 3, from: 4, len: 5, words: false, back: false }, Part { at: 0, from: 1, len: 2, words: false, back: false },
+    Part { at: 2, from: 3, len: 4, words: false, back: false }, Part { at: 3, from: 4, len: 5, words: false, back: true },
+    Part { at: 1, from: 2, len: 3, words: false, back: true }, Part { at: 4, from: NONE, len: 5, words: true, back: false },
+]
+/// Functions of the line itself, for far.js, in this order. Above them the numbers of calls: 7 bits which one, 1 whether it is quiet, 4 its part.
+const OWN: [str; 8] = ["open", "name", "call", "watch", "unused", "why", "onGone", "tell"]
+const ITSELF: u64 = 0x8000
+
+/// What `native.stage` gives on Linux: the function of far.js, made in this context. `null` when the keeper gave no line.
+pub fn load(h: owl.world.state.Home, c: owl.world.jsc.Ctx) -> owl.world.jsc.Val needs { Line, owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    let s = h.get()
+    if !owl.world.jsc.Js.is_true(c, owl.world.jsc.get(c, s.owl, "line")) { return owl.world.jsc.Js.null(c) }
+    let o = owl.world.jsc.Js.object(c, .None, 0)
+    for i in 0..OWN.len() { owl.world.jsc.function(c, o, OWN[i], Line.code(), h.at + (ITSELF + i) * owl.world.natives.ABOVE) }
+    let code = owl.world.modules.own(3u32)
+    let f = owl.world.modules.evaluate(s.context, code)
+    owl.world.modules.Objc.drop(code)
+    let .Some(f) = f else { return owl.world.jsc.Js.null(c) }
+    match owl.world.jsc.call(c, f, [o]) { .Good(v) => v, .Bad(_) => owl.world.jsc.Js.null(c) }
+}
+
+@c_fn("owl_world_card")
+pub fn on_card(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, a: u64, e: u64) -> owl.world.jsc.Val {
+    provide { owl.world.jsc.Js, std.Unsafe } {
+        if std.os.target() is .Linux {
+            provide { Line } {
+                let d = owl.world.jsc.Js.data(f)
+                let h = owl.world.state.Home { at: d % owl.world.natives.ABOVE }
+                let which = d / owl.world.natives.ABOVE
+                let q = owl.world.jsc.asked(c, n, a, e)
+                if which >= ITSELF { itself(q, h, which - ITSELF) } else { call(q, h, which & 127, which & 128 != 0, which >> 8, std.num.min(n, 60u64)) }
+            }
+        } else { owl.world.jsc.Js.undefined(c) }
+    }
+}
+
+fn itself(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.world.jsc.Val needs { Line, owl.world.jsc.Js, std.Unsafe } {
+    let c = q.c
+    match which {
+        0 => return owl.world.jsc.Js.flag(c, Line.open())
+        1 => {
+            let out: Vec<u8> = [1, 1, 0, 0]
+            push_text(mut out, q.text(0))
+            let _ = Line.put(out, out.len())
+        }
+        2 => {
+            let k = q.number(0).to_u64() & 127 | (q.number(1).to_u64() & 1) << 7 | (q.number(2).to_u64() & 15) << 8
+            return owl.world.jsc.make_function(c, Line.code(), h.at + k * owl.world.natives.ABOVE)
+        }
+        3 => {
+            let d = Watched { version: 0, attributes: 2, name: 0, others: [0; 4], finalize: Line.unused_code(), rest: [0; 9] }
+            let class = Line.class(d)
+            // The object keeps its class.
+            let o = owl.world.jsc.Js.object(c, .Some(class), q.number(2).to_u64() & 0xffff_ffff | (q.number(1).to_u64() & 0xffff) << 32 | (q.number(0).to_u64() & 3) << 48 | Line.turn())
+            Line.class_end(class)
+            return o
+        }
+        4 => {
+            let room = owl.world.jsc.Js.malloc(8 * MANY)
+            if room == 0 { return owl.world.jsc.make_buffer(c, []) }
+            return owl.world.jsc.give(c, room, std.num.min(Line.take_unused(room, MANY), MANY) * 8)
+        }
+        5 => {
+            let b = Vec.zeroed_u8(300)
+            let n = Line.why(mut b, 300)
+            b.truncate(std.num.min(n, 300u64))
+            return owl.world.jsc.make_text(c, b)
+        }
+        6 => if q.at(0) is .Some(f) { owl.world.jsc.set(c, h.get().owl, "cardGone", f) }
+        _ => Line.tell()
+    }
+    owl.world.jsc.Js.undefined(c)
+}
+/// So many are told at once. The rest comes with the next turn.
+const MANY: u64 = 4096
+
+fn push_text(mut out: Vec<u8>, t: Vec<u8>) { out.push(2); out.push_u32_le(t.len().to_u32()); out.push_bytes(t) }
+fn push_number(mut out: Vec<u8>, x: f64) { out.push(1); out.push_u64_le(x.to_bits()) }
+
+fn call(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64, quiet: bool, part: u64, n: u64) -> owl.world.jsc.Val needs { Line, owl.world.jsc.Js, std.Unsafe } {
+    let c = q.c
+    let p = if part == 0 { Part { at: NONE, from: NONE, len: NONE, words: false, back: false } } else { PARTS[part - 1] }
+    let cut: Option<owl.world.jsc.Room> = .None
+    if p.at < n && q.at(p.at) is .Some(v) && owl.world.jsc.room(c, v) is .Some(r) {
+        // Nothing outside of what the script has is ever read or written.
+        let from = if p.from == NONE { 0.0 } else { q.number(p.from) }
+        let len = q.number(p.len) * if p.words { 4.0 } else { 1.0 }
+        if from < 0.0 || len < 0.0 || from + len > r.len.to_f64() { return q.refuse("the part lies outside of the bytes") }
+        cut = .Some(owl.world.jsc.Room { at: r.at + from.to_u64(), len: len.to_u64() })
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(128)
+    out.push(if quiet { 1 } else { 0 })
+    out.push(n.to_u8())
+    out.push(which.to_u8())
+    out.push(0)
+    let good = true
+    for i in 0..n {
+        let .Some(v) = q.at(i) else { break }
+        if cut is .Some(r) && i == p.at { good = good && put_bytes(mut out, r); continue }
+        if cut.is_some() && i == p.from { push_number(mut out, 0.0); continue }
+        match Line.kind(c, v) {
+            2 | 3 => push_number(mut out, owl.world.jsc.number(c, v))
+            4 => push_text(mut out, owl.world.jsc.text(c, v))
+            _ => if owl.world.jsc.room(c, v) is .Some(r) { good = good && put_bytes(mut out, r) } else { out.push(0) }
+        }
+    }
+    good = good && Line.put(out, out.len())
+    if good && quiet { return owl.world.jsc.Js.undefined(c) }
+    if good {
+        let b: Vec<u8> = [0]
+        if Line.take(mut b, 1) && answer(c) is .Some(v) {
+            if b[0] != 1 { return q.throw(owl.world.jsc.error(c, owl.world.jsc.text(c, v))) }
+            if !p.back { return v }
+            let .Some(r) = cut else { return v }
+            // The card fills these bytes: no more and no less than was asked for.
+            let head = Vec.zeroed_u8(5)
+            if Line.take(mut head, 5) && head[0] == 3 && long(head, 1) == r.len && (r.len == 0 || Line.take_at(r.at, r.len)) { return v }
+        }
+    }
+    gone(q, h, which, n)
+}
+fn long(b: Vec<u8>, i: u64) -> u64 { b[i].to_u64() | b[i + 1].to_u64() << 8 | b[i + 2].to_u64() << 16 | b[i + 3].to_u64() << 24 }
+/// Bytes of a script go from where they lie, without a copy between. What is in `out` goes before them.
+fn put_bytes(mut out: Vec<u8>, r: owl.world.jsc.Room) -> bool needs { Line } {
+    out.push(3)
+    out.push_u32_le(r.len.to_u32())
+    let good = Line.put(out, out.len())
+    out.clear()
+    good && (r.len == 0 || Line.put_at(r.at, r.len))
+}
+/// The most that comes back at once: a picture of 16384 points each way.
+const MOST: u64 = 1_100_000_000
+fn answer(c: owl.world.jsc.Ctx) -> Option<owl.world.jsc.Val> needs { Line, owl.world.jsc.Js, std.Unsafe } {
+    let mark: Vec<u8> = [0]
+    if !Line.take(mut mark, 1) { return .None }
+    if mark[0] == 0 { return .Some(owl.world.jsc.Js.undefined(c)) }
+    if mark[0] == 1 {
+        let b = Vec.zeroed_u8(8)
+        if !Line.take(mut b, 8) { return .None }
+        return .Some(owl.world.jsc.Js.number(c, std.f64.from_bits(long(b, 0) | long(b, 4) << 32)))
+    }
+    let b = Vec.zeroed_u8(4)
+    if mark[0] > 3 || !Line.take(mut b, 4) { return .None }
+    let n = long(b, 0)
+    if n > MOST { return .None }
+    if mark[0] == 2 {
+        let t = Vec.zeroed_u8(n)
+        if n > 0 && !Line.take(mut t, n) { return .None }
+        return .Some(owl.world.jsc.make_text(c, t))
+    }
+    let at = owl.world.jsc.Js.malloc(std.num.max(n, 1u64))
+    if at == 0 { return .None }
+    if n > 0 && !Line.take_at(at, n) { owl.world.jsc.Js.free(at); return .None }
+    .Some(owl.world.jsc.give(c, at, n))
+}
+/// There is no card any more. far.js tells the page, and what this call gives.
+fn gone(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64, n: u64) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    let c = q.c
+    let none = owl.world.jsc.Js.undefined(c)
+    let a = [owl.world.jsc.Js.number(c, which.to_f64() - 1.0), if n > 0 { q.at(0) ?? none } else { none }, if n > 1 { q.at(1) ?? none } else { none }, if n > 2 { q.at(2) ?? none } else { none }, if n > 3 { q.at(3) ?? none } else { none }]
+    match owl.world.jsc.call(c, owl.world.jsc.get(c, h.get().owl, "cardGone"), a) { .Good(v) => v, .Bad(e) => q.throw(e) }
+}
