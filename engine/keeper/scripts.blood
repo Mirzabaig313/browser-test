@@ -1,0 +1,229 @@
+/// The tools for scripts that use pages as people do, in the place of Playwright: `--for-scripts`. They find elements by selectors, wait for what a script
+/// waits for, and give exact values where the tools for agents give a page to read. Agents never see them: what reads pages of strangers must not be able
+/// to take cookies out of the program or to change what a page gets.
+///
+/// Each answer is one JSON text. Between the answers come lines without a number, `owl/…`, with what a script listens to: see `route.blood`.
+namespace owl.keeper.scripts
+
+/// Every tool takes `tab`, too: the tab that it is about, which is the active one then.
+pub const TOOLS: str = r##"{"tools":[
+{"name":"open","description":"Opens an address and waits until the page is at rest. Gives url, title, status, head and tab.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"new_tab":{"type":"boolean"},"user":{"type":"string","description":"A name: cookies and stores of its own"},"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"}},"required":["url"]}},
+{"name":"find","description":"Says how many elements a selector finds, and gives of the first one, or of the first many, what get names.","inputSchema":{"type":"object","properties":{"on":{"type":"string","description":"A selector: CSS, text=, role=button[name=\"Save\"], label=, placeholder=, alt=, title=, testid=, xpath=, joined with >>, and nth=0"},"get":{"type":"string","description":"With spaces between: text inner html tag value visible enabled editable checked box, or @ and the name of an attribute"},"many":{"type":"integer","minimum":1,"maximum":10000,"description":"Does not wait, and several may fit. Without it one must fit, and it is waited for"},"time":{"type":"integer","minimum":0,"maximum":600000,"description":"Milliseconds at most (30000)"}},"required":["on"]}},
+{"name":"wait","description":"Waits for an element, for a script that gives something true, for so many milliseconds, or without all of these until the page is at rest.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"state":{"type":"string","description":"visible (as without it), hidden, attached, detached, ready for a click, editable"},"code":{"type":"string"},"ms":{"type":"integer","minimum":0,"maximum":600000},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
+{"name":"click","description":"Waits until the element is visible, stands still, is enabled and nothing lies over it, and clicks it.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"set":{"type":"boolean","description":"Only when the box is not checked, or not unchecked, already"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["on"]}},
+{"name":"type","description":"Puts text in a field, or picks a choice. With each: key by key, behind what is there; then on can be left out.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"text":{"type":"string"},"each":{"type":"boolean"},"submit":{"type":"boolean"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["text"]}},
+{"name":"press","description":"Presses a key, such as Enter, or Control+a.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"key":{"type":"string"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["key"]}},
+{"name":"mouse","description":"Moves the mouse to an element or a place of the window, and on by dx and dy.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"drag":{"type":"boolean"},"click":{"type":"boolean"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string"},"wheel":{"type":"integer"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
+{"name":"script","description":"Runs JavaScript in the page and gives what it returns, as text.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"answer":{"type":"string"}},"required":["code"]}},
+{"name":"content","description":"Puts HTML in the place of the page.","inputSchema":{"type":"object","properties":{"html":{"type":"string"}},"required":["html"]}},
+{"name":"route","description":"What is done with requests from now on; the newest rule that fits counts. Without do: takes the rule for this url away, or all of them.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"** is anything, * anything without /, {a,b} one of these"},"kinds":{"type":"string","description":"With spaces between: document script stylesheet image fetch"},"only":{"type":"string","description":"A method"},"times":{"type":"integer","minimum":1},"do":{"type":"string","description":"stop, answer, send (with changes), or ask: owl/decide says it for each one"},"status":{"type":"integer"},"head":{"type":"object"},"text":{"type":"string"},"base64":{"type":"string"},"method":{"type":"string"},"to":{"type":"string"}},"required":[]}},
+{"name":"listen","description":"What comes as lines of its own from now on, in all tabs.","inputSchema":{"type":"object","properties":{"requests":{"type":"boolean"},"console":{"type":"boolean"},"bodies":{"type":"string","description":"Patterns as for route, with spaces between: answers that are wanted whole"}},"required":[]}},
+{"name":"screenshot","description":"Gives a picture of the window, the full page, an element or an area.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"full":{"type":"boolean"},"whole":{"type":"boolean"},"area":{"type":"string","description":"x,y,width,height"},"large":{"type":"boolean"},"png":{"type":"boolean"},"save":{"type":"string"},"paper":{"type":"string"},"replace":{"type":"boolean"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
+{"name":"before","description":"Sets a script that runs in every page before the page's own.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
+{"name":"state","description":"Gives the cookies and the localStorage of the user of the tab, after it has taken in those that are given. For pages that load from now on.","inputSchema":{"type":"object","properties":{"cookies":{"type":"array"},"origins":{"type":"array"},"clear":{"type":"boolean","description":"First takes all away"}},"required":[]}},
+{"name":"pdf","description":"Gives the page as PDF. Lengths are like 1cm, 0.5in, 20px or 36pt.","inputSchema":{"type":"object","properties":{"paper":{"type":"string","description":"A4 (as without it), Letter, Legal, Tabloid, Ledger, A0 to A6, or a width and a height"},"margins":{"type":"string","description":"One for all sides, or above, right, below and left"},"landscape":{"type":"boolean"},"own":{"type":"boolean","description":"The size that the page names in @page counts"}},"required":[]}},
+{"name":"tabs","description":"Lists the tabs.","inputSchema":{"type":"object","properties":{},"required":[]}},
+{"name":"close","description":"Closes the tab.","inputSchema":{"type":"object","properties":{},"required":[]}},
+{"name":"look","description":"Shows the tab in another way.","inputSchema":{"type":"object","properties":{"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"}},"required":[]}},
+{"name":"back","description":"Goes back to the page before this one.","inputSchema":{"type":"object","properties":{},"required":[]}}]}"##
+
+const USUAL: u64 = 30_000
+const LONGEST: u64 = 600_000
+
+priv fn text(a: Option<std.json.Cursor>, key: str) -> str { if a is .Some(c) { (c.opt_str(key) catch { _ => .None }) ?? "" } else { "" } }
+priv fn number(a: Option<std.json.Cursor>, key: str) -> Option<u64> { if a is .Some(c) { c.opt_u64(key) catch { _ => .None } } else { .None } }
+priv fn wrong(text: str) -> owl.keeper.Failed { owl.keeper.Failed { text: text.clone() } }
+priv fn limit(a: Option<std.json.Cursor>) -> u64 { let n = number(a, "time") ?? USUAL; if n == 0 { LONGEST } else { std.num.min(n, LONGEST) } }
+
+/// Waits, and fails when that was in vain: with `late` when the time was up, and with `never` when nothing goes on in the page that could still bring it.
+fn wait(mut k: owl.keeper.Keeper, what: str, name: str, ms: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    let how = k.wait_as(what, ms.to_f64() / 1000.0)?
+    if how == "yes" || how.len() == 0 { return }
+    let (word, why) = if (try how.find("\n")).ok() is .Some(i) { (how[0..i].clone(), ": ${how[i + 1..how.len()]}") } else { (how.clone(), "") }
+    if word == "never" { fail wrong("never: $name$why. Nothing in the page goes on that could change it") }
+    fail wrong("late: Timeout ${ms}ms exceeded: $name$why")
+}
+/// `on` as a field of the question, when the element is as `state` says.
+fn aim(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>, state: str) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    let on = text(a, "on")
+    if on.len() == 0 { return "" }
+    let field = ",\"on\":${std.json.encode(on)}"
+    wait(mut k, "$field,\"state\":\"$state\"", "$on", limit(a))?
+    field
+}
+/// The page as a script wants to know it.
+fn state(mut k: owl.keeper.Keeper, tab: u64, with_head: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    let v = "null"
+    for _ in 0u64..4 { k.meet()?; v = k.ask("\"do\":\"about\"")?; if v != "null" { break } }
+    k.seen(true)
+    let c = std.json.Cursor.new(v)
+    let title = (c.index(0) catch { _ => std.json.Cursor.new("\"\"") }).as_str() catch { _ => "" }
+    k.title = title.clone()
+    "{\"tab\":$tab,\"url\":${std.json.encode(k.url())},\"title\":${std.json.encode(title)},\"status\":${k.status()}${if with_head { ",\"head\":${owl.keeper.route.head_of(k.head())}" } else { "" }}"
+}
+
+/// A length in points of 1/72 inch. A bare number is one of the page, as in Playwright.
+fn points(t: str) -> f64 fails { owl.keeper.Failed } {
+    let i = t.len()
+    while i > 0 && t.byte(i - 1) >= 65 { i -= 1 }
+    let unit = std.text.ascii_lower_str(t[i..t.len()].clone())
+    let k: f64 = match unit { "" | "px" => 0.75, "pt" => 1.0, "in" => 72.0, "cm" => 28.346457, "mm" => 2.8346457, _ => fail wrong("this is no length: ${owl.keeper.rules.cut(t, 40)}") }
+    let n = std.num.parse_f64(t[0..i]) catch { _ => fail wrong("this is no length: ${owl.keeper.rules.cut(t, 40)}") }
+    if !(n >= 0.0 && n * k <= 2400.0) { fail wrong("a length is from 0 to 2400 points") }
+    n * k
+}
+/// The sizes are those of Playwright, in inches.
+fn paper(name: str) -> [f64; 2] fails { owl.keeper.Failed } {
+    let (w, h): (f64, f64) = match std.text.ascii_lower_str(name) {
+        "" | "a4" => (8.27, 11.7), "letter" => (8.5, 11.0), "legal" => (8.5, 14.0), "tabloid" => (11.0, 17.0), "ledger" => (17.0, 11.0), "a0" => (33.1, 46.8), "a1" => (23.4, 33.1)
+        "a2" => (16.54, 23.4), "a3" => (11.7, 16.54), "a5" => (5.83, 8.27), "a6" => (4.13, 5.83)
+        _ => {
+            let two = owl.keeper.policy.words(name)
+            if two.len() != 2 { fail wrong("paper: a name such as A4 or Letter, or a width and a height") }
+            return [points(two[0])?, points(two[1])?]
+        }
+    }
+    [w * 72.0, h * 72.0]
+}
+
+const KINDS: str = "document script stylesheet image fetch"
+fn rule(a: Option<std.json.Cursor>) -> owl.keeper.route.Rule fails { owl.keeper.Failed } {
+    let .Some(c) = a else { fail wrong("do is missing") }
+    let kinds = owl.keeper.policy.words(text(a, "kinds"))
+    for x in kinds { if !owl.keeper.policy.words(KINDS).contains(x) { fail wrong("kinds: use $KINDS") } }
+    let order = owl.keeper.route.read_order(c) catch { owl.keeper.route.Wrong { text } => fail wrong(text) }
+    owl.keeper.route.Rule { url: text(a, "url"), kinds, method: std.text.ascii_upper_str(text(a, "only")), left: number(a, "times") ?? 0, order }
+}
+
+/// What one call does in its tab. Gives the content of the answer.
+fn work(mut k: owl.keeper.Keeper, tab: u64, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    let answer = owl.keeper.program.answer(a)
+    match name {
+        "open" => { k.open(owl.keeper.program.need(a, "url")?)?; return "${state(mut k, tab, true)?}}" }
+        "find" => {
+            let get: Vec<str> = []
+            for w in owl.keeper.policy.words(text(a, "get")) {
+                if !w.starts_with("@") && !owl.keeper.policy.words("text inner html tag value visible enabled editable checked box").contains(w) { fail wrong("get: there is no $w") }
+                get.push(std.json.encode(w))
+            }
+            let many = number(a, "many") ?? 0
+            let on = if many == 0 { aim(mut k, a, "there")? } else { k.meet()?; ",\"on\":${std.json.encode(text(a, "on"))}" }
+            return k.ask("\"do\":\"find\"$on,\"get\":[${std.text.join(get, ",")}],\"most\":$many")?
+        }
+        "wait" => {
+            let what = if text(a, "on").len() > 0 { "o" } else if text(a, "code").len() > 0 { "c" } else if number(a, "ms") is .Some(_) { "m" } else { "" }
+            match what {
+                "o" => {
+                    let s = text(a, "state")
+                    if s.len() == 0 { s = "visible" }
+                    if !owl.keeper.policy.words("visible hidden attached detached ready editable").contains(s) { fail wrong("state: use visible, hidden, attached, detached, ready or editable") }
+                    let _ = aim(mut k, a, s)?
+                }
+                "c" => wait(mut k, ",\"code\":${std.json.encode("(async () => { ${text(a, "code")}\n})()")}", "waiting for the script", limit(a))?
+                "m" => { let ms = number(a, "ms") ?? 0; let _ = k.wait_as(",\"sleep\":true", ms.to_f64() / 1000.0)? }
+                _ => { let _ = k.act("\"do\":\"stay\"", false)? }
+            }
+        }
+        "click" => {
+            let on = aim(mut k, a, "ready")?
+            let set = if a is .Some(c) && (c.opt_bool("set") catch { _ => .None }) is .Some(v) { ",\"set\":$v" } else { "" }
+            let _ = k.act("\"do\":\"click\"$on$set${owl.keeper.program.how(a)?}$answer", false)?
+        }
+        "type" => {
+            let each = owl.keeper.program.flag(a, "each")
+            if text(a, "on").len() == 0 && !each { fail wrong("on is missing") }
+            let on = aim(mut k, a, if each { "ready" } else { "editable" })?
+            let _ = k.act("\"do\":\"type\"$on,\"text\":${std.json.encode(owl.keeper.program.need(a, "text")?)},\"each\":$each,\"submit\":${owl.keeper.program.flag(a, "submit")}$answer", false)?
+        }
+        "press" => {
+            let all = owl.keeper.program.need(a, "key")?
+            let at = if all.len() > 1 { all[0..all.len() - 1].rfind("+") ?? all.len() } else { all.len() }
+            let (keys, name) = if at < all.len() { (all[0..at].clone().replace("+", " "), all[at + 1..all.len()].clone()) } else { ("", all.clone()) }
+            for w in owl.keeper.policy.words(keys) { if w != "Shift" && w != "Control" && w != "Alt" && w != "Meta" { fail wrong("before + come Shift, Control, Alt or Meta") } }
+            let on = aim(mut k, a, "there")?
+            let _ = k.act("\"do\":\"press\"$on,\"key\":${std.json.encode(owl.keeper.program.key(name)?)},\"keys\":${std.json.encode(keys)}$answer", false)?
+        }
+        "mouse" => { let on = aim(mut k, a, "seen")?; let _ = k.act("${owl.keeper.program.mouse_of(a)?}$on", false)? }
+        "script" => {
+            if k.is_new() { k.open(owl.keeper.BLANK)? }
+            let code = owl.keeper.program.code_of("(async () => { ${owl.keeper.program.need(a, "code")?}\n})()")
+            let v = k.act("$code$answer", false) catch { owl.keeper.Failed { text, theirs } => fail wrong(if theirs { "the script failed: $text" } else { text }) }
+            return owl.keeper.program.as_text(v)
+        }
+        "content" => {
+            if k.is_new() { k.open(owl.keeper.BLANK)? }
+            let _ = k.act(owl.keeper.program.code_of("document.open(); document.write(${std.json.encode(owl.keeper.program.need(a, "html")?)}); document.close()"), false)?
+        }
+        "back" => k.back()?
+        "state" => {
+            if owl.keeper.program.flag(a, "clear") { k.clear_state() }
+            if a is .Some(c) { k.add_state(c)? }
+            return k.state()
+        }
+        "pdf" => {
+            let sheet = paper(text(a, "paper"))?
+            if owl.keeper.program.flag(a, "landscape") { sheet = [sheet[1], sheet[0]] }
+            let m: Vec<f64> = []
+            for w in owl.keeper.policy.words(text(a, "margins")) { m.push(points(w)?) }
+            let margins: [f64; 4] = match m.len() { 0 => [0.0; 4], 1 => [m[0], m[0], m[0], m[0]], 4 => [m[0], m[1], m[2], m[3]], _ => fail wrong("margins: one length, or four") }
+            if sheet[0] - margins[1] - margins[3] < 72.0 || sheet[1] - margins[0] - margins[2] < 72.0 { fail wrong("margins: they leave no room on the sheet") }
+            let p = k.picture(owl.keeper.Show { full: true, paper: .Some(sheet), margins, own: owl.keeper.program.flag(a, "own") })?
+            return "{\"sheets\":${p.sheets},\"base64\":\"${std.enc.base64_str(p.png, .Standard)}\"}"
+        }
+        "route" => {
+            if text(a, "do").len() == 0 { k.drop_rules(text(a, "url")) } else if !k.add_rule(rule(a)?) { fail wrong("there are ${owl.keeper.route.RULES} rules already") }
+            return "{}"
+        }
+        _ => fail wrong("there is no tool $name")
+    }
+    "${state(mut k, tab, false)?}}"
+}
+
+/// One call. Gives the content of its answer.
+pub fn call(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    if number(a, "tab") is .Some(id) { if d.turn_to(id)? is .Some(_) { fail wrong("the page of this tab has ended: open its address again") } }
+    match name {
+        "tabs" => {
+            let out: Vec<str> = []
+            for t in d.tabs { out.push("{\"tab\":${t.number()},\"url\":${std.json.encode(t.k.url())},\"title\":${std.json.encode(t.k.title)}}") }
+            return owl.keeper.program.as_content("[${std.text.join(out, ",")}]")
+        }
+        "close" => { let id = d.id(); d.close_tab(id)?; let _ = d.told(); return owl.keeper.program.as_content("{}") }
+        "before" => { d.set_first(owl.keeper.program.need(a, "code")?); return owl.keeper.program.as_content("{}") }
+        "listen" => {
+            d.watch = owl.keeper.route.Watch { requests: owl.keeper.program.flag(a, "requests"), console: owl.keeper.program.flag(a, "console"), bodies: owl.keeper.policy.words(text(a, "bodies")) }
+            return owl.keeper.program.as_content("{}")
+        }
+        "open" => d.place(owl.keeper.program.flag(a, "new_tab"), if a is .Some(c) { c.opt_str("user") catch { _ => .None } } else { .None })?
+        _ => ()
+    }
+    let i = d.now
+    let tab = d.id()
+    let before = d.tabs[i].k.view.clone()
+    d.enter()
+    let went = try {
+        if name == "open" || name == "look" {
+            if owl.keeper.program.look_of(a, before, d.usual())? is .Some(v) { if name == "look" && d.tabs[i].k.is_open() { d.tabs[i].k.look(v)? } else { d.tabs[i].k.set_view(v) } }
+        }
+        if name == "look" { "{}" }
+        else if name == "screenshot" { let on = aim(mut d.tabs[i].k, a, "seen")?; owl.keeper.program.screenshot(mut d.tabs[i].k, a, if on.len() > 0 { text(a, "on") } else { "" })? }
+        else { work(mut d.tabs[i].k, tab, name, a)? }
+    }
+    if name == "open" && went is .Err(_) { d.tabs[i].k.keep_view(before) }
+    d.leave()
+    let content = match went { .Ok(c) => c, .Err(e) => { let why = e.text.clone(); if name == "open" { d.undo() }; fail wrong(why) } }
+    if name == "screenshot" { return content }
+    // A window that the page opened gets a tab of its own, and the one that was at work stays the active one.
+    if name != "open" && name != "find" && name != "route" && d.window() is .Some(w) {
+        let n = d.now
+        let new = d.id()
+        d.enter()
+        let came = try d.tabs[n].k.open_window(w)
+        d.leave()
+        let _ = d.told()
+        if came is .Err(e) { let why = e.text.clone(); d.undo(); d.tell("the page opened a window, and nothing came there: $why") }
+        else if content.starts_with("{\"tab\"") { content = "${content[0..content.len() - 1]},\"opened\":$new}" }
+        let _ = d.turn_to(tab)?
+    }
+    owl.keeper.program.as_content(content)
+}

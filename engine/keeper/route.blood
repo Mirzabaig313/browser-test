@@ -1,0 +1,172 @@
+/// What a script that uses pages (`--for-scripts`) wants to know of requests, and what it does with them: stop them, answer them itself, change them, or
+/// decide each one when it comes. All of it goes as lines of their own to the script, between the answers to its calls.
+namespace owl.keeper.route
+
+/// Rules at a time, and what one pattern may be made of.
+pub const RULES: u64 = 200
+const PATTERN: u64 = 2000
+const CHOICES: u64 = 100
+/// Bytes of one answer that are given to the script, and of all lines that wait for it.
+pub const COPY: u64 = 16_000_000
+const WAITING: u64 = 48_000_000
+
+/// Ask: the script says it when the request comes.
+@derive(Copy, Eq, Show)
+pub enum What { Stop, Answer, Send, Ask }
+
+/// What is done with a request. Nothing in a field: as it is.
+pub struct Order {
+    pub what: What
+    pub status: u16 = 200
+    pub head: Option<Vec<owl.keeper.rules.Line>> = .None
+    pub body: Option<Vec<u8>> = .None
+    pub method: str = ""
+    pub url: str = ""
+}
+
+/// `url`: a pattern, or empty for all. `kinds`: words of `kind`, or none for all. `left`: how often it is used, 0 for always.
+pub struct Rule { pub url: str = "", pub kinds: Vec<str> = [], pub method: str = "", pub left: u64 = 0, pub order: Order }
+
+/// What a script listens to. `bodies`: patterns of addresses whose answers it wants whole.
+pub struct Watch { pub requests: bool = false, pub console: bool = false, pub bodies: Vec<str> = [] }
+
+pub struct Route {
+    /// The newest first: that is the one that counts.
+    pub rules: Vec<Rule> = []
+    pub watch: Watch = Watch {}
+    /// The tab that is at work.
+    pub tab: u64 = 0
+    pub out: Vec<str> = []
+    pub orders: Vec<(u64, Order)> = []
+    waiting: u64 = 0
+    count: u64 = 0
+}
+pub fn Route.is_on(r: Route) -> bool { r.rules.len() > 0 || r.watch.requests }
+pub fn Route.next(mut r: Route) -> u64 { r.count += 1; r.count }
+
+/// `*` is anything up to the next `/`, `**` anything at all, `{a,b}` one of these, and `\` takes the letter behind it as it is. `**/` can also be nothing.
+pub fn fits(pattern: str, url: str) -> bool {
+    if pattern.len() == 0 { return true }
+    if pattern.len() > PATTERN { return false }
+    for p in choices(pattern) { if one_fits(p, url) { return true } }
+    false
+}
+/// The pattern without `{}`: one for each choice.
+priv fn choices(pattern: str) -> Vec<str> {
+    let todo: Vec<str> = [pattern.clone()]
+    let out: Vec<str> = []
+    while (try todo.pop()).ok() is .Some(p) {
+        let open: Option<u64> = .None
+        let commas: Vec<u64> = []
+        let done = false
+        let i: u64 = 0
+        while i < p.len() {
+            let b = p.byte(i)
+            if b == '\\' { i += 2; continue }
+            if b == '{' { open = .Some(i); commas.clear() }
+            else if open is .Some(a) {
+                if b == ',' { commas.push(i) }
+                else if b == '}' {
+                    commas.push(i)
+                    let from = a + 1
+                    for c in commas { if out.len() + todo.len() < CHOICES { todo.push("${p[0..a]}${p[from..c]}${p[i + 1..p.len()]}") }; from = c + 1 }
+                    done = true
+                    break
+                }
+            }
+            i += 1
+        }
+        if !done { out.push(p) }
+    }
+    out
+}
+/// Looks for all places in the address at once where the pattern could be, so it takes no longer than both are long.
+priv fn one_fits(p: str, url: str) -> bool {
+    let u: [u8] = url
+    let at: Vec<bool> = Vec.filled(u.len() + 1, false)
+    at[0] = true
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == '*' {
+            let n = i
+            while n < p.len() && p.byte(n) == '*' { n += 1 }
+            let many = n - i > 1
+            let folder = many && n < p.len() && p.byte(n) == '/' && (i == 0 || p.byte(i - 1) == '/')
+            let any = false
+            for k in 0..at.len() {
+                let here = at[k]
+                if folder { at[k] = here || (any && k > 0 && u[k - 1] == '/'); any = any || here }
+                else { if !many && k > 0 && u[k - 1] == '/' { any = false }; any = any || here; at[k] = any }
+            }
+            i = if folder { n + 1 } else { n }
+            continue
+        }
+        if b == '\\' && i + 1 < p.len() { i += 1; b = p.byte(i) }
+        let k = u.len()
+        while k > 0 { at[k] = at[k - 1] && u[k - 1] == b; k -= 1 }
+        at[0] = false
+        i += 1
+    }
+    at[u.len()]
+}
+
+/// What the first rule that fits says, and one use less of it.
+pub fn Route.order(mut r: Route, url: str, method: str, kind: str) -> Option<Order> {
+    let i = r.rules.find_index({ x => (x.method.len() == 0 || x.method == method) && (x.kinds.len() == 0 || x.kinds.any({ k => k == kind })) && fits(x.url, url) })?
+    let o = r.rules[i].order.clone()
+    if r.rules[i].left == 1 { let _ = r.rules.try_remove(i) } else if r.rules[i].left > 1 { r.rules[i].left -= 1 }
+    .Some(o)
+}
+/// What the script has decided for the request with this number, when it has.
+pub fn Route.decided(mut r: Route, n: u64) -> Option<Order> {
+    let i = r.orders.find_index({ o => o.0 == n })?
+    let .Some(o) = r.orders.try_remove(i) else { return .None }
+    .Some(o.1)
+}
+
+/// A line for the script. When it does not listen, the lines are dropped, and it is told how many.
+pub fn Route.tell(mut r: Route, name: str, fields: str) {
+    let line = "{\"jsonrpc\":\"2.0\",\"method\":\"owl/$name\",\"params\":{\"tab\":${r.tab}$fields}}\n"
+    if r.waiting + line.len() > WAITING { return }
+    r.waiting += line.len()
+    r.out.push(line)
+}
+pub fn Route.take(mut r: Route) -> str { let t = std.text.join(r.out, ""); r.out.clear(); r.waiting = 0; t }
+
+pub fn head_of(head: Vec<owl.keeper.rules.Line>) -> str {
+    let all: Vec<str> = []
+    for h in head { all.push("[${std.json.encode(h.name)},${std.json.encode(h.value)}]") }
+    "[${std.text.join(all, ",")}]"
+}
+/// Bytes as a field: as text when they are that, and otherwise in Base64.
+pub fn bytes_of(b: Vec<u8>) -> str {
+    if (try std.text.from_utf8(b.clone())).ok() is .Some(t) { ",\"text\":${std.json.encode(t)}" } else { ",\"base64\":\"${std.enc.base64_str(b, .Standard)}\"" }
+}
+
+pub struct Wrong { pub text: str }
+priv fn said(c: std.json.Cursor, key: str) -> Option<str> fails { Wrong } { c.opt_str(key) catch { _ => fail Wrong { text: "$key: a text is needed" } } }
+/// Reads an order: `do` is stop, answer, send or ask; `status`, `head` (an object), `text` or `base64`, `method` and `to`, another address.
+pub fn read_order(c: std.json.Cursor) -> Order fails { Wrong } {
+    let o = Order { what: match said(c, "do")? ?? "" { "stop" => .Stop, "answer" => .Answer, "send" => .Send, "ask" => .Ask, _ => fail Wrong { text: "do: use stop, answer, send or ask" } } }
+    if (c.opt_u64("status") catch { _ => fail Wrong { text: "status: a number is needed" } }) is .Some(n) { if n < 200 || n > 599 { fail Wrong { text: "status is from 200 to 599" } }; o.status = n.to_u16() }
+    if (c.get_field("head") catch { _ => .None }) is .Some(h) {
+        let all: Vec<owl.keeper.rules.Line> = []
+        let list = h
+        while (list.next_field() catch { _ => fail Wrong { text: "head: names with texts are needed" } }) is .Some(f) {
+            let name = f.key_str() catch { _ => fail Wrong { text: "head: names with texts are needed" } }
+            let value = f.value.as_str() catch { _ => fail Wrong { text: "head: names with texts are needed" } }
+            if !owl.keeper.rules.is_name(name) || value.contains("\n") || value.contains("\r") || value.contains("\0") { fail Wrong { text: "head: this is no header: ${owl.keeper.rules.cut(name, 60)}" } }
+            // Lower case, as answers have them here.
+            all.push(owl.keeper.rules.Line { name: std.text.ascii_lower_str(name), value })
+        }
+        o.head = .Some(all)
+    }
+    if said(c, "text")? is .Some(t) { let b: Vec<u8> = []; b.push_str(t); o.body = .Some(b) }
+    if said(c, "base64")? is .Some(t) { o.body = .Some(std.enc.base64_decode_vec(t, .Standard) catch { _ => fail Wrong { text: "base64 cannot be read" } }) }
+    o.method = std.text.ascii_upper_str(said(c, "method")? ?? "")
+    if o.method.len() > 0 && (!owl.keeper.rules.is_name(o.method) || o.method.len() > 40 || owl.keeper.rules.is_bad_method(o.method)) { fail Wrong { text: "method: this one is not sent" } }
+    o.url = said(c, "to")? ?? ""
+    if o.url.len() > 0 && (try owl.keeper.place.read(o.url)).ok() is .None { fail Wrong { text: "to: this is no address" } }
+    o
+}

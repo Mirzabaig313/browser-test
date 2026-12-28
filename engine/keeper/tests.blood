@@ -423,3 +423,16 @@ test "sizes of pictures: anything in, and it ends" {
         let _ = size_of(b)
     }
 }
+
+test "patterns of addresses" {
+    let u = "https://a.example/api/v1/list.json?x=1"
+    for p in ["", "**", "**/*", "**/api/**", "https://a.example/api/v1/list.json?x=1", "**/*.json?x=1", "**/*.{css,json}*", "https://*.example/**", "**/v1/*"] { assert owl.keeper.route.fits(p, u) }
+    for p in ["*", "**/api/*", "**/*.json", "http://**", "**/*.{css,js}", "**/v2/**", "a.example"] { assert !owl.keeper.route.fits(p, u) }
+    // One that wants a very long search ends.
+    assert !owl.keeper.route.fits("${"**a".repeat(400)}b", "https://a.example/${"a".repeat(4000)}")
+}
+test "what is done with a request" {
+    let o = owl.keeper.route.read_order(std.json.Cursor.new(r#"{"do":"answer","status":404,"head":{"Content-Type":"text/plain"},"text":"no"}"#))?
+    assert o.what == .Answer && o.status == 404 && o.body is .Some(b) && b == b"no"
+    for bad in [r#"{"do":"other"}"#, r#"{"do":"answer","status":99}"#, r#"{"do":"answer","base64":"%"}"#, r#"{}"#] { assert (try owl.keeper.route.read_order(std.json.Cursor.new(bad))) is .Err(_) }
+}

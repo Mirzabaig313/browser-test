@@ -301,24 +301,35 @@ const askAgent = (kind, text) => {
   if (asks++ < MOST_ASKS) say({ do: 'ask', kind, text: cut(text, 500), yes: a !== null && lower(strip(a)) !== 'no' }); else more_++;
   return a;
 };
-/** The agent waits for a text to come or to go: `{ n, until, gone, end, at, next }`. */
+/** The agent waits for a text to come or to go: `{ n, until, gone, end, at, next }`. A script waits for something else: `test` gives `true`, a promise, or what is missing
+ * (`why`), and `sleeps` is for the time alone. `rests`: nothing in the page goes on any more. */
 let sought = null;
 const flat_ = (s) => lower(s).replace(/\s+/g, ' ').trim();
-const seekEnd = (value) => { const { n } = sought; sought = null; jumps = jumped_; answer(n, value); };
+const seekEnd = (value) => { const { n, why } = sought; sought = null; jumps = jumped_; answer(n, why && value !== 'yes' ? `${value}\n${why}` : value); };
+const seekBad = (e) => { const { n } = sought; sought = null; jumps = jumped_; say({ do: 'answer', n, error: show(e) }); };
+/** Nothing is on its way that could change the page. */
+const isAlone = () => { const others = threads ? native.crewState() : null; return !timers.length && !frames.size && !running.size && !(others && (others[0] > 0 || others[1] >= 0)); };
+/** Asks once. A promise is waited for, and only one at a time. */
+const probe = (s) => {
+  if (s.busy || s.sleeps) return; const rests = s.rests; let r; try { r = s.test(rests); } catch (e) { seekBad(e); return; }
+  if (r === true) { seekEnd('yes'); return; } if (!isObject(r)) { s.why = r; return; }
+  s.busy = true; then.call(r, (v) => { s.busy = false; if (sought !== s) return; if (v) seekEnd('yes'); else if (rests && isAlone()) seekEnd('never'); }, (e) => { s.busy = false; if (sought === s) seekBad(e); });
+};
 let jumped_ = true;
 const seek = () => {
   const t = native.now(), s = sought; if (t >= s.end) { look(s, t); if (sought) seekEnd('late'); return; }
-  if (t >= s.next && s.at !== tally.version) look(s, t);
+  s.rests = false; if (t >= s.next && (s.test || s.at !== tally.version)) look(s, t);
 };
 /** Reading takes time on a large page, so it is done for no more than a fifth of it. */
 const look = (s, t) => {
+  if (s.test || s.sleeps) { probe(s); s.next = native.now() + Math.max(30, 4 * (native.now() - t)); return; }
   const old = [items, twins]; s.at = tally.version; let text; try { text = flat_(readPage()); } finally { [items, twins] = old; } s.next = native.now() + Math.max(30, 4 * (native.now() - t));
   if ((s.until === '' || text.includes(s.until)) && (s.gone === '' || !text.includes(s.gone))) seekEnd('yes');
 };
 /** Nothing is due soon. What is left has its time, by the real clock. -1: the page is at rest. */
 const seekOn = () => {
-  look(sought, native.now()); if (sought === null) return -1;
-  const others = threads ? native.crewState() : null; if (!timers.length && !frames.size && !running.size && !(others && (others[0] > 0 || others[1] >= 0))) { seekEnd('never'); return -1; }
+  const s = sought; s.rests = true; look(s, native.now()); if (sought === null) return -1;
+  if (!s.sleeps && !s.busy && isAlone()) { seekEnd('never'); return -1; }
   frozen = jumps = false; barren = 0; acted = true; const t = now(); return Math.max(1, Math.min((timers[0]?.at ?? Infinity) - t, frames.size ? frameAt - t : Infinity, sought.end - native.now(), 100));
 };
 let inRow = 0;

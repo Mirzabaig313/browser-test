@@ -23,6 +23,9 @@ pub struct Writer {
     w: f32
     h: f32
     k: f32
+    /// The whole sheet, when what is written has a margin around it, and where that begins from the left and from below.
+    full: [f32; 2]
+    from: [f32; 2]
     /// From where to where each sheet goes, in points of the list.
     tops: Vec<(u64, u64)>
     sheets: Vec<u64> = []
@@ -83,13 +86,16 @@ priv fn hex(mut out: Vec<u8>, v: u32, digits: u32) { for i in 0..digits { out.pu
 
 /// Begins a file. `w` and `h`: a sheet in points of the file. `wide`: its width in points of the list. `tops`: what goes on each sheet.
 pub fn Writer.start(w: f32, h: f32, wide: u64, tops: Vec<(u64, u64)>) -> Writer {
-    let p = Writer { w, h, k: w / std.num.max(wide, 1).to_f32(), tops: tops.clone() }
+    let p = Writer { w, h, k: w / std.num.max(wide, 1).to_f32(), tops: tops.clone(), full: [w, h], from: [0.0, 0.0] }
     p.alphas = Vec.filled(256, false)
     p.blends = Vec.filled(16, false)
     say(mut p.out, "%PDF-1.7\n%")
     p.out.push_bytes([0xE2, 0xE3, 0xCF, 0xD3, 10])
     p
 }
+
+/// White around each sheet: above, on the right, below and on the left, in points of the file.
+pub fn Writer.margins(mut p: Writer, m: [f32; 4]) { p.full = [p.w + m[1] + m[3], p.h + m[0] + m[2]]; p.from = [m[3], m[2]] }
 
 pub fn Writer.many(p: Writer) -> u64 { p.sheets.len() }
 
@@ -152,8 +158,8 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
     put(mut c.text, p.k, 7)
     say(mut c.text, "0 0 ")
     put(mut c.text, -p.k, 7)
-    say(mut c.text, "0 ")
-    put(mut c.text, p.h, 3)
+    put(mut c.text, p.from[0], 3)
+    put(mut c.text, p.from[1] + p.h, 3)
     say(mut c.text, "cm\n")
     // The colour behind all of the page also fills what is left of a sheet.
     if l.ops.len() > 0 {
@@ -163,7 +169,7 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
                 p.color(mut c, x)
                 say(mut c.text, "0 0 ")
                 put(mut c.text, l.w.to_f32(), 1)
-                put(mut c.text, p.h / p.k + 1.0, 1)
+                put(mut c.text, p.h / p.k + (if p.from[1] > 0.0 { 0.0 } else { 1.0 }), 1)
                 say(mut c.text, "re f\n")
             }
         }
@@ -214,8 +220,8 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
     p.stream(text, "", c.text, false)
     p.object(sheet)
     say(mut p.out, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
-    put(mut p.out, p.w, 2)
-    put(mut p.out, p.h, 2)
+    put(mut p.out, p.full[0], 2)
+    put(mut p.out, p.full[1], 2)
     say(mut p.out, "]/Resources 3 0 R/Contents $text 0 R>>\nendobj\n")
     p.sheets.push(sheet)
 }
@@ -721,12 +727,13 @@ pub fn cuts(l: looks.list.List, total: u64, high: u64, forced: Vec<u32>, keeps: 
         let weight = match op.kind { .Word(_) => 3u32, .Fill { fill, .. } => if fill is .Tile(_) { 12u32 } else { 0u32 }, _ => 0u32 }
         let b = op.bounds
         if b.y1 <= 0 || b.is_empty() { continue }
-        // The ground of the page is no reason for another sheet.
+        // The ground of the page is no reason for another sheet when it goes only a little further.
         let end = b.y1.to_u64()
         if op.kind is .Word(_) { end -= std.num.min(end, b.h() * 3 / 10) }
         if b.y1.to_u64() < total { low = std.num.max(low, end) }
         if weight > 0 { all.push((std.num.max(b.y0, 0).to_u32(), b.y1.to_u32(), weight)) }
     }
+    low = std.num.max(low, total - std.num.min(total, high / 20))
     all.sort()
     let ends = forced.clone()
     ends.sort()

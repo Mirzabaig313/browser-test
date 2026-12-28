@@ -189,6 +189,13 @@ pub fn Jar.store(mut j: Jar, host: str, path: str, secure_page: bool, near: bool
     j.kept.push(c)
 }
 
+/// Takes a cookie as it was given out before, or as a script wants it. The rules for answers of websites are not asked: nobody else is there.
+pub fn Jar.put(mut j: Jar, move c: Cookie, now: i64) {
+    c.owner = owl.address.owner(c.domain)
+    j.kept.retain({ k => !(k.name == c.name && k.domain == c.domain && k.path == c.path && k.alone == c.alone) })
+    if !over(c, now) && j.kept.len() < ALL && c.name.len() + c.value.len() <= BYTES { j.kept.push(c) }
+}
+
 /// Makes room: the oldest of a website goes, and secure ones last. A page without TLS cannot push those out.
 /// Without `owner` it is the website that has the most, so that one cannot push out the sign-ins of others.
 priv fn Jar.drop_one(mut j: Jar, owner: str, secure_page: bool) -> bool {

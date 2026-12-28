@@ -215,7 +215,7 @@ const mouseSteps = (j) => {
   const how = howOf(j);
   const num = (v, usual) => v === undefined || v === null ? usual : Number.isFinite(+v) ? Math.max(-1e6, Math.min(1e6, +v)) : usual, steps = [], { left = 0, top = 0, scale = 1, whole = false } = j.map ?? {};
   if (!isMeasured()) throw new Error('places on this page are not known: use click with the number of an item');
-  if (j.item !== undefined) { const way = reach(itemOf(j.item), j.item); if (!way) throw new Error('that item takes no room on the page, so the mouse cannot go there'); steps.push(...way); }
+  if (j.item !== undefined || j.on !== undefined) { const way = reach(aim(j), targetName(j)); if (!way) throw new Error('that item takes no room on the page, so the mouse cannot go there'); steps.push(...way); }
   else {
     let x = j.x === undefined || j.x === null ? hand.moved ? hand.x : win.w / 2 : left + num(j.x, 0) / scale, y = j.y === undefined || j.y === null ? hand.moved ? hand.y : win.h / 2 : top + num(j.y, 0) / scale;
     if (whole && (j.x !== undefined || j.y !== undefined)) {

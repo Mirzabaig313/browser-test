@@ -46,6 +46,8 @@ pub struct Desk {
     pub asked: Vec<(str, str)> = []
     pub more: u64 = 0
     pub trouble: Vec<(str, str)> = []
+    /// What a script listens to, in all tabs.
+    pub watch: owl.keeper.route.Watch = owl.keeper.route.Watch {}
     /// Seconds without a call after which pages are closed, or 0: never.
     pub idle: u64 = 0
     /// Seconds without a call for which a process for the next page is kept ready, or 0: there is none.
@@ -70,6 +72,10 @@ priv fn Desk.put(mut d: Desk, user: u64) {
     d.now = d.tabs.len() - 1
     d.tabs[d.now].k.set_view(d.o.view)
 }
+pub fn Tab.number(t: Tab) -> u64 { t.id }
+pub fn Desk.for_scripts(d: Desk) -> bool { d.o.scripts }
+/// The number of the active tab.
+pub fn Desk.id(d: Desk) -> u64 { d.tabs[d.now].id }
 pub fn Desk.blocks(d: Desk) -> bool { d.blocker.len() > 0 }
 priv fn fault(text: str) -> owl.keeper.Failed { owl.keeper.Failed { text: text.clone() } }
 
@@ -81,11 +87,13 @@ pub fn Desk.enter(mut d: Desk) needs { owl.keeper.wire.Flow, std.sys.ProcSys } {
     owl.keeper.wire.Flow.user(u.to_u32())
     d.users[u].home.swap_blocker(mut d.blocker)
     d.tabs[d.now].k.swap(mut d.users[u].home)
+    if d.o.scripts { let (w, id) = (d.watch.clone(), d.tabs[d.now].id); d.tabs[d.now].k.listens(w, id) }
     std.mem.swap(mut d.post, mut d.tabs[d.now].k.post)
     if d.slept { d.slept = false; d.tabs[d.now].k.rest(false) }
 }
-pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     let u = d.tabs[d.now].user
+    d.tabs[d.now].k.tell()
     std.mem.swap(mut d.post, mut d.tabs[d.now].k.post)
     d.tabs[d.now].k.swap(mut d.users[u].home)
     d.users[u].home.swap_blocker(mut d.blocker)

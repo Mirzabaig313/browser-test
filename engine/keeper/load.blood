@@ -126,6 +126,8 @@ pub struct Shared {
     logins: Vec<Login> = []
     /// Where pieces arrive.
     pub room: Vec<u8> = []
+    /// What a script wants to know of requests and does with them. Nothing without `--for-scripts`.
+    pub route: owl.keeper.route.Route = owl.keeper.route.Route {}
     /// Bytes that were taken since the memory of this program was looked at, and whether it has no room for more. Then the page is ended.
     pub taken: u64 = 0
     pub full: bool = false
@@ -141,7 +143,7 @@ pub fn Shared.wrong(mut s: Shared, what: str, text: str) {
 }
 
 @derive(Copy, Eq)
-enum At { Hop, Consent, Answer, Body, Over }
+enum At { Hop, Held, Given, Rest, Consent, Answer, Body, Over }
 
 /// Headers: `got` has them now. Piece: so many bytes are in `room` of what is shared. Done: nothing more comes.
 pub enum Step { Nothing, Headers, Piece(u64), Done, Failed(str) }
@@ -187,6 +189,15 @@ pub struct Load {
     home: bool = false
     /// Something came from the network, so a page is not told any more why it fails.
     pub quiet: bool = false
+    // For a script that listens, see `route.blood`: the number of this request, the address it was told last, and the bytes that it gets of the answer.
+    number: u64 = 0
+    told: str = ""
+    ruled: bool = false
+    copies: bool = false
+    copy: Vec<u8> = []
+    /// What a rule gives as the answer, and how much of it was taken.
+    given: Vec<u8> = []
+    taken: u64 = 0
 }
 
 /// `end`: when it must be there, in nanoseconds of the clock.
@@ -318,10 +329,92 @@ priv fn Load.fail_with(mut l: Load, why: str) -> Step needs { owl.keeper.wire.Fl
 
 /// Does what can be done now. To be called again until it says `Nothing`, `Done` or `Failed`.
 pub fn Load.step(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flow, std.sys.Clock } {
+    let r = l.work(mut s)
+    if l.number == 0 || !s.route.watch.requests { return r }
+    match r {
+        .Piece(n) => if l.copies && l.copy.len() <= owl.keeper.route.COPY { l.copy.push_bytes(s.room.view_of()[0..n]) }
+        .Done => {
+            let more = if !l.copies { "" } else if l.copy.len() > owl.keeper.route.COPY { ",\"large\":true" } else { owl.keeper.route.bytes_of(l.copy) }
+            s.route.tell("done", ",\"n\":${l.number}$more")
+            l.copy = []
+        }
+        .Failed(e) => s.route.tell("failed", ",\"n\":${l.number},\"why\":${std.json.encode(e)}")
+        _ => ()
+    }
+    r
+}
+/// A name that can only be this computer.
+pub fn is_here(host: str) -> bool { host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "[::1]" || (host.starts_with("127.") && owl.address.is_ip(host)) }
+priv fn Kind.word(k: Kind) -> str { match k { .Document => "document", .Script => "script", .Image => "image", .Style => "stylesheet", _ => "fetch" } }
+/// Asks the rules of the script, once for each request, and tells it what goes out, once for each address. True: it goes on at another place.
+priv fn Load.is_ruled(mut l: Load, mut s: Shared) -> Option<str> needs { std.sys.Clock } {
+    let url = l.ask.at.whole()
+    // What the page may not ask for is no request, and nobody hears of it.
+    if l.told == url || l.ask.gate.refuses(l.ask.at, l.redirected) { return .None }
+    l.told = url.clone()
+    if l.number == 0 || l.redirected { l.number = s.route.next() }
+    let kind = l.ask.kind.word()
+    let what = ",\"n\":${l.number},\"url\":${std.json.encode(url)},\"method\":${std.json.encode(l.ask.method)},\"kind\":\"$kind\"${if l.redirected { ",\"redirected\":true" } else { "" }},\"head\":${owl.keeper.route.head_of(l.ask.head)}${if l.ask.body is .Some(b) { owl.keeper.route.bytes_of(b) } else { "" }}"
+    if s.route.watch.requests { s.route.tell("request", what); l.copies = s.route.watch.bodies.any({ p => owl.keeper.route.fits(p, url) }) }
+    if l.ruled { return .None }
+    l.ruled = true
+    let o = s.route.order(url, l.ask.method, kind)?
+    if o.what == .Ask { s.route.tell("decide", what); l.at = .Held; return .None }
+    l.obey(mut s, o)
+}
+/// Does with the request what the script says. Gives why it ends, or nothing.
+priv fn Load.obey(mut l: Load, mut s: Shared, move o: owl.keeper.route.Order) -> Option<str> needs { std.sys.Clock } {
+    l.at = .Hop
+    match o.what {
+        .Stop => return .Some("the script stopped it")
+        .Answer => {
+            let head = o.head ?? []
+            let b: Vec<u8> = o.body ?? []
+            head.retain({ h => h.name != "content-length" && h.name != "content-encoding" && h.name != "transfer-encoding" })
+            head.push(line("content-length", "${b.len()}"))
+            l.same = !l.ask.alone && (if l.ask.from is .Some(f) { f.origin == l.ask.at.origin } else { false })
+            // As if it had come from there. An answer for a name of the internet opens no way to this computer.
+            l.local = is_here(l.ask.at.u.host)
+            for h in head { if h.name == "set-cookie" { keep_cookie(mut s.jar, l.ask.at, l.local, h.value, seconds()) } }
+            if s.route.watch.requests { s.route.tell("answer", ",\"n\":${l.number},\"url\":${std.json.encode(l.ask.at.href())},\"status\":${o.status},\"head\":${owl.keeper.route.head_of(head)}") }
+            l.got = Got { status: o.status, url: l.ask.at.href(), head, local: l.local, redirected: l.redirected, cors: !l.same, include: l.ask.include }
+            l.given = b
+            l.at = .Given
+        }
+        _ => {
+            if o.url.len() > 0 { if (try owl.keeper.place.read(o.url)).ok() is .Some(p) { l.ask.at = p.clone(); l.told = p.whole() } }
+            if o.method.len() > 0 { l.ask.method = o.method.clone(); if o.method == "GET" || o.method == "HEAD" { l.ask.body = .None } }
+            if o.head is .Some(h) { l.ask.head = h.clone() }
+            if o.body is .Some(b) { if l.ask.method != "GET" && l.ask.method != "HEAD" { l.ask.body = .Some(b.clone()) } }
+        }
+    }
+    .None
+}
+
+priv fn Load.work(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flow, std.sys.Clock } {
     loop {
         match l.at {
             .Over => return .Nothing
-            .Hop => { if l.hop(mut s) is .Some(e) { return l.fail_with(e) } }
+            .Held => {
+                let .Some(o) = s.route.decided(l.number) else {
+                    if std.sys.Clock.now() >= l.end { return l.fail_with("the script did not decide in time") }
+                    return .Nothing
+                }
+                if l.obey(mut s, o) is .Some(e) { return l.fail_with(e) }
+            }
+            .Given => { l.at = .Rest; return .Headers }
+            .Rest => {
+                if s.room.len() == 0 { s.room = Vec.zeroed_u8(65_536) }
+                let n = std.num.min(l.given.len() - l.taken, s.room.len())
+                if n == 0 { l.given = []; l.stop(); return .Done }
+                for i in 0..n { s.room[i] = l.given[l.taken + i] }
+                l.taken += n
+                return .Piece(n)
+            }
+            .Hop => {
+                if s.route.is_on() { if l.is_ruled(mut s) is .Some(e) { return l.fail_with(e) }; if l.at != .Hop { continue } }
+                if l.hop(mut s) is .Some(e) { return l.fail_with(e) }
+            }
             .Consent => {
                 let code = owl.keeper.wire.Flow.state(l.job)
                 if code == 0 { return .Nothing }
@@ -342,7 +435,7 @@ pub fn Load.step(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flo
                     return l.fail_with(w)
                 }
                 match l.answer(mut s, code.to_u16()) {
-                    .Next => ()
+                    .Next => l.told = ""
                     .Failed(e) => return l.fail_with(e)
                     .Hidden => { l.stop(); return .Done }
                     .Headers => { l.at = .Body; return .Headers }
@@ -535,6 +628,7 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
             }
         }
     }
+    if s.route.watch.requests && l.number > 0 { s.route.tell("answer", ",\"n\":${l.number},\"url\":${std.json.encode(l.ask.at.href())},\"status\":$status,\"head\":${owl.keeper.route.head_of(head)}") }
     let kind = l.ask.kind
     let origin = l.ask.at.origin.clone()
     let changes = l.ask.method != "GET" && l.ask.method != "HEAD"

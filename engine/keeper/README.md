@@ -192,6 +192,20 @@ Lists of others are not in here. Their conditions, looked up on 2026-12-28: Easy
 DuckDuckGo Tracker Radar CC BY-NC-SA 4.0; StevenBlack/hosts joins lists of which some forbid commercial use; Peter Lowe's list names no licence.
 Whoever wants one can give it with `--block-list`, if it has one host on each line.
 
+## For scripts, in the place of Playwright
+
+With `--for-scripts` the program has other tools: for scripts that use pages, not for agents that read them. An agent never sees these, as they can take cookies out of the program and change what a page gets. They speak the same way (JSON-RPC, one message on each line), and each answer is one JSON text.
+
+- Elements are found by selectors as in Playwright: CSS, `text=`, `role=button[name="Save"]`, `label=`, `placeholder=`, `testid=`, `xpath=`, joined with `>>`. When one is needed and several fit, that is an error.
+- `click` waits until the element is visible, stands still, is enabled and nothing lies over it; `type` until it can be edited. The limit is 30 s, or `time`. An error that begins with `late:` means that the time was up. One that begins with `never:` came earlier, as nothing went on in the page that could still have changed it.
+- `wait` waits for the state of an element, for a script that gives something true, or for a time.
+- `route` stops requests, answers them, or sends them changed, by patterns of addresses; with `ask` the script decides each one: the line `owl/decide` asks, and a line `owl/decide` with the same `n` answers.
+- `listen` gives requests, answers, whole bodies and what pages write to their console, as lines `owl/…` between the answers.
+- `state` gives cookies and `localStorage`, and takes them, in the form of Playwright's `storageState`.
+- `pdf` has margins, other sizes and `@page`.
+
+`world/checks/scripts.py` does the same steps here and with Playwright, and both must give the same answers.
+
 ## Linux
 
 The keeper is the same program there. What the systems do differently is in `wire/src/system/`, one file for each, with the same functions.

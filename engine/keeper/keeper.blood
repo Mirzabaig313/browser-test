@@ -67,6 +67,8 @@ pub struct Post {
     pub stopped: bool = false
     /// So much of `come` was looked at for this call.
     seen: u64 = 0
+    /// What a script has decided about requests that it was asked for, with their numbers.
+    orders: Vec<(u64, owl.keeper.route.Order)> = []
 }
 /// Bytes of one line of an agent.
 pub const LINE: u64 = 48_000_000
@@ -83,6 +85,14 @@ pub fn Post.is_stopped(mut p: Post) -> bool needs { std.os.Libc, std.sys.Stdio }
         if end >= p.come.len() { return false }
         let line = p.come.view_range(p.seen, end).to_vec()
         p.seen = end + 1
+        if std.bytes.starts_with(line, DECIDE) {
+            let j = std.json.Cursor.new(line)
+            if (j.get_field("params") catch { _ => .None }) is .Some(c) && number(c, "n") is .Some(n) {
+                // One that cannot be read must not leave the request waiting.
+                p.orders.push((n, owl.keeper.route.read_order(c) catch { owl.keeper.route.Wrong { text } => { std.sys.Stdio.eprintln("owl-keeper: owl/decide: $text"); owl.keeper.route.Order { what: .Stop } } }))
+            }
+            continue
+        }
         // Most lines are something else, and are read when their turn comes.
         if line.len() > 10_000 || !std.text.from_utf8_lossy(line).contains("notifications/cancelled") { continue }
         let j = std.json.Cursor.new(line)
@@ -92,6 +102,8 @@ pub fn Post.is_stopped(mut p: Post) -> bool needs { std.os.Libc, std.sys.Stdio }
         if std.text.from_utf8_lossy(x.raw() catch { _ => continue }) == p.id { p.stopped = true; return true }
     }
 }
+/// How a script writes such a line, so that no other line has to be read for it.
+const DECIDE: [u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"owl/decide\""
 const STOPPED: str = "the call was stopped"
 
 pub struct Options {
@@ -114,6 +126,8 @@ pub struct Options {
     pub first: str = ""
     /// How a tab is shown until it is told otherwise.
     pub view: owl.keeper.view.View = owl.keeper.view.View {}
+    /// A script that uses pages is at work and no agent: see `scripts.blood`.
+    pub scripts: bool = false
     /// Refuses requests for advertising and trackers.
     pub blocker: Option<owl.keeper.blocker.Blocker> = .None
 }
@@ -162,6 +176,8 @@ pub struct Page {
     child: owl.keeper.child.Child
     at: owl.keeper.place.Place
     status: u16 = 0
+    /// The headers it came with, for scripts.
+    head: Vec<owl.keeper.rules.Line> = []
     local: bool
     policy: str
     hints: owl.keeper.hints.Hints
@@ -188,6 +204,8 @@ pub struct Page {
     card: bool = false
     /// Its own bytes say that it draws in 3D, so it gets the card although it did not ask yet.
     sure: bool = false
+    /// It has what finds elements by a selector: see `find.blood`.
+    finds: bool = false
     /// It is no page, but the process that draws a picture of one: see `Keeper.picture`.
     draws: bool = false
     /// When it was last heard, for one with the card: a driver that hangs holds up the whole process.
@@ -842,6 +860,7 @@ priv fn connect(mut p: Page, mut s: owl.keeper.load.Shared, id: u64, j: std.json
 }
 
 pub fn Keeper.url(k: Keeper) -> str { if k.pages.get_view(0) is .Some(p) { p.at.href() } else { "about:blank" } }
+pub fn Keeper.head(k: Keeper) -> Vec<owl.keeper.rules.Line> { if k.pages.get_view(0) is .Some(p) { p.head.clone() } else { [] } }
 pub fn Keeper.status(k: Keeper) -> u16 { if k.pages.get_view(0) is .Some(p) { p.status } else { 0 } }
 /// Whether the page failed and was opened a second time. Said once.
 pub fn Keeper.was_again(mut k: Keeper) -> bool { let a = k.again; k.again = false; a }
@@ -1041,7 +1060,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                     }
                     let at = l.ask.at.clone()
                     let hints = owl.keeper.hints.start(at, owl.keeper.rules.all(l.got.head, "content-security-policy"))
-                    new.push(Page { child, at, status: l.got.status, local: l.got.local, policy: owl.keeper.rules.first(l.got.head, "referrer-policy") ?? "", hints })
+                    new.push(Page { child, at, status: l.got.status, head: if k.o.scripts { l.got.head.clone() } else { [] }, local: l.got.local, policy: owl.keeper.rules.first(l.got.head, "referrer-policy") ?? "", hints })
                 }
                 .Piece(n) => {
                     l.got.body.push_bytes(k.shared.room.view_of()[0..n])
@@ -1067,6 +1086,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
         let now = std.sys.Clock.now()
         if now >= end { why = l.late(); break }
         if k.post.is_stopped() { why = STOPPED; break }
+        k.tell()
         if !asked {
             // The request has gone out.
             asked = true
@@ -1176,6 +1196,65 @@ pub fn Keeper.was_asked(mut k: Keeper) -> (Vec<(str, str)>, u64) {
 /// Another page was open here, and `back` leads to it.
 pub fn Keeper.came_from(mut k: Keeper, move at: str) { k.past.push(at) }
 pub fn Keeper.set_first(mut k: Keeper, code: str) { k.o.first = code.clone() }
+/// Cookies and `localStorage` of this user, in the form that Playwright uses for `storageState`.
+pub fn Keeper.state(k: Keeper) -> str {
+    let all: Vec<str> = []
+    for c in k.shared.jar.kept {
+        let site = match c.site { .Some(.Strict) => "Strict", .Some(.None) => "None", _ => "Lax" }
+        all.push("{\"name\":${std.json.encode(c.name)},\"value\":${std.json.encode(c.value)},\"domain\":${std.json.encode(if c.alone { c.domain.clone() } else { ".${c.domain}" })},\"path\":${std.json.encode(c.path)},\"expires\":${if c.until is .Some(t) { "$t" } else { "-1" }},\"httpOnly\":${c.http},\"secure\":${c.secure},\"sameSite\":\"$site\"}")
+    }
+    let stores: Vec<str> = []
+    for s in k.stores {
+        let json = std.json.Cursor.new(s.json).as_str() catch { _ => continue }
+        let .Some(list) = std.json.Cursor.new(json).get_field("l") catch { _ => .None } else { continue }
+        let items: Vec<str> = []
+        let l = list
+        while (l.next_elem() catch { _ => .None }) is .Some(e) { items.push("{\"name\":${raw(e.index(0) catch { _ => continue })},\"value\":${raw(e.index(1) catch { _ => continue })}}") }
+        if items.len() > 0 { stores.push("{\"origin\":${std.json.encode(s.who.replace(" here", ""))},\"localStorage\":[${std.text.join(items, ",")}]}") }
+    }
+    "{\"cookies\":[${std.text.join(all, ",")}],\"origins\":[${std.text.join(stores, ",")}]}"
+}
+pub fn Keeper.clear_state(mut k: Keeper) { k.shared.jar.kept.clear(); k.stores.clear() }
+/// The same form back in. What is there already stays, unless it has the same name.
+pub fn Keeper.add_state(mut k: Keeper, c: std.json.Cursor) needs { std.sys.Clock } fails { Failed } {
+    let now = owl.keeper.load.seconds()
+    if (c.get_field("cookies") catch { _ => .None }) is .Some(list) {
+        let l = list
+        while (l.next_elem() catch { _ => fail Failed { text: "cookies: a list is needed" } }) is .Some(x) {
+            let host = text(x, "domain")
+            let path = text(x, "path")
+            if (try owl.keeper.place.read(text(x, "url"))).ok() is .Some(at) { host = at.u.host.clone() }
+            let alone = !host.starts_with(".")
+            if !alone { host = host[1..host.len()].clone() }
+            let name = text(x, "name")
+            if host.len() == 0 || name.contains(";") || text(x, "value").contains(";") { fail Failed { text: "cookies: each needs a name, a value, and a domain or url" } }
+            let until = (x.opt_f64("expires") catch { _ => .None }) ?? -1.0
+            k.shared.jar.put(owl.keeper.cookie.Cookie {
+                name, value: text(x, "value"), domain: std.text.ascii_lower_str(host), path: if path.starts_with("/") { path } else { "/" }, alone, near: owl.keeper.load.is_here(host), secure: yes(x, "secure"), http: yes(x, "httpOnly"), owner: ""
+                site: match std.text.ascii_lower_str(text(x, "sameSite")) { "strict" => .Some(.Strict), "none" => .Some(.None), "lax" => .Some(.Lax), _ => .None }, until: if until >= 0.0 && until < 1.0e11 { .Some(until.to_i64()) } else { .None }
+            }, now)
+        }
+    }
+    if (c.get_field("origins") catch { _ => .None }) is .Some(list) {
+        let l = list
+        while (l.next_elem() catch { _ => fail Failed { text: "origins: a list is needed" } }) is .Some(x) {
+            let at = owl.keeper.place.read(text(x, "origin")) catch { _ => fail Failed { text: "origins: each needs an origin" } }
+            let items: Vec<str> = []
+            if (x.get_field("localStorage") catch { _ => .None }) is .Some(all) {
+                let a = all
+                while (a.next_elem() catch { _ => .None }) is .Some(e) { items.push("[${std.json.encode(text(e, "name"))},${std.json.encode(text(e, "value"))}]") }
+            }
+            let who = owl.keeper.load.owner(at, owl.keeper.load.is_here(at.u.host))
+            let json = std.json.encode("{\"l\":[${std.text.join(items, ",")}],\"s\":[]}")
+            if json.len() > STORE { fail Failed { text: "origins: that is too much for one website" } }
+            k.stores.retain({ s => s.who != who })
+            k.stores.push(Store { who, json })
+        }
+    }
+}
+pub fn Keeper.listens(mut k: Keeper, move w: owl.keeper.route.Watch, tab: u64) { k.shared.route.watch = w; k.shared.route.tab = tab }
+pub fn Keeper.add_rule(mut k: Keeper, move r: owl.keeper.route.Rule) -> bool { if k.shared.route.rules.len() >= owl.keeper.route.RULES { return false }; let _ = try k.shared.route.rules.insert(0, r); true }
+pub fn Keeper.drop_rules(mut k: Keeper, url: str) { k.shared.route.rules.retain({ r => url.len() > 0 && r.url != url }) }
 pub fn Keeper.rest(k: Keeper, still: bool) needs { std.sys.ProcSys } { if k.pages.get_view(0) is .Some(p) { p.child.rest(still) } }
 
 /// What belongs to a user and not to a page: cookies, what websites stored, the cache, what other websites allowed, the folders for shaders.
@@ -1301,6 +1380,12 @@ priv fn Keeper.without(mut k: Keeper, why: str) needs { owl.keeper.wire.Flow, ow
     if k.pages.len() > 0 { k.pages[0].child.say("{\"do\":\"got\",\"id\":${k.needs}}", [], false) }
 }
 
+/// Gives a script the lines for it, and takes in what it has decided.
+pub fn Keeper.tell(mut k: Keeper) needs { std.sys.Stdio } {
+    if k.shared.route.out.len() > 0 { std.sys.Stdio.write_out_no_sigpipe(k.shared.route.take()) catch { _ => () } }
+    if k.post.orders.len() > 0 { k.shared.route.orders.append_cloned(k.post.orders); k.post.orders.clear() }
+}
+
 /// Works for the page until it is finished, wants to go elsewhere, or the time is up.
 priv fn Keeper.settle(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.cut = false
@@ -1330,6 +1415,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     if time - k.turned > SECOND { k.pages[0].heard += time - k.turned }
     k.turned = time
     if k.post.is_stopped() { fail Failed { text: STOPPED } }
+    k.tell()
     if k.listen()? { return }
     if k.pages[0].card && time > k.pages[0].heard + SILENT { k.close(); fail Failed { text: "the page hangs, most likely in the graphics card, and was ended" } }
     owl.keeper.wire.Flow.heard()
@@ -1355,6 +1441,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     let now = std.sys.Clock.now()
     if again || now >= end { return }
     let most = (end - now) / 1_000_000 + 1
+    k.tell()
     owl.keeper.child.wait(k.pages[0].child.ears(), owl.keeper.wire.Flow.bell(), k.post.ear(), if k.pages[0].card { std.num.min(most, 500) } else { most })
 }
 
@@ -1530,6 +1617,7 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
         // It had its answer at once: a page that asks a hundred times holds up nobody.
         "ask" => {
             let kind = text(j, "kind")
+            if k.o.scripts && kind != "more" { k.shared.route.tell("dialog", ",\"kind\":${std.json.encode(kind)},\"text\":${std.json.encode(text(j, "text"))},\"yes\":${yes(j, "yes")}") }
             if kind == "more" { k.more = std.num.min(k.more + (number(j, "count") ?? 0), 1_000_000_000); return }
             if k.asks.len() >= ASKS { k.more += 1; return }
             let done = yes(j, "yes")
@@ -1542,6 +1630,7 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
             k.asks.push((how.clone(), owl.keeper.rules.cut(text(j, "text"), ASK)))
         }
         "log" => {
+            if k.shared.route.watch.console { k.shared.route.tell("console", ",\"level\":${std.json.encode(text(j, "level"))},\"text\":${std.json.encode(text(j, "text"))}") }
             let what = match text(j, "level") { "uncaught" => "page error", "error" => "console error", "warn" => "console warning", _ => "" }
             if what.len() > 0 { k.shared.wrong(what, text(j, "text")) }
             if k.o.log { std.sys.Stdio.eprintln("[${text(j, "level")}] ${owl.keeper.rules.cut(text(j, "text"), 4000)}") }
@@ -1598,7 +1687,8 @@ priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.
     let end = after(k.o.script_seconds + 5.0 + more)
     k.asked += 1
     k.said = .None
-    k.pages[0].child.say("{$what,\"n\":${k.asked}}", [], false)
+    let more_ = if !k.pages[0].finds && what.contains(",\"on\":") { k.pages[0].finds = true; ",\"finder\":${std.json.encode(owl.keeper.find.CODE)}" } else { "" }
+    k.pages[0].child.say("{$what$more_,\"n\":${k.asked}}", [], false)
     loop {
         k.turn(end)?
         if k.wants { k.close(); fail no_3d("it was not finished yet") }
@@ -1619,9 +1709,11 @@ priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.
 
 /// What a picture is to show: the window, the whole page or a numbered item. `marks`: with the numbers of items on it. `large`: up to four times as sharp. `area`: x, y, width and height of a
 /// piece of the window. `part`: one part of what is long, or 0 for all of it in one picture.
-pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None, pub jpeg: bool = false
+pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub on: str = "", pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None, pub jpeg: bool = false
     /// Width and height of a sheet, in points of 1/72 inch: a PDF of the whole page and no picture.
-    pub paper: Option<[f64; 2]> = .None }
+    pub paper: Option<[f64; 2]> = .None
+    /// White around each sheet: above, on the right, below and on the left. `own`: the page may say how large its sheets are (`@page`).
+    pub margins: [f64; 4] = [0.0; 4], pub own: bool = false }
 /// A PNG or JPEG, and what the agent has to know of it.
 pub struct Picture { pub png: Vec<u8>, pub note: str, pub w: u64, pub h: u64, pub sheets: u64 = 0 }
 
@@ -1631,8 +1723,8 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     k.meet()?
     if show.item is .Some(_) && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
     // On paper a point of the page is 1/96 inch, as everywhere on the web.
-    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: (s[0] / 0.75).round().to_u64(), h: (s[1] / 0.75).round().to_u64(), still: true }) } else { .None }
-    let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if sheet is .Some(s) { ",\"paper\":[${s.w},${s.h}]" } else { "" }}${if show.item is .Some(n) { ",\"item\":$n" } else { "" }}")?
+    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: ((s[0] - show.margins[1] - show.margins[3]) / 0.75).round().to_u64(), h: ((s[1] - show.margins[0] - show.margins[2]) / 0.75).round().to_u64(), still: true }) } else { .None }
+    let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if sheet is .Some(s) { ",\"paper\":[${s.w},${s.h}]" } else { "" }}${if show.item is .Some(n) { ",\"item\":$n" } else if show.on.len() > 0 { ",\"on\":${std.json.encode(show.on)}" } else { "" }}")?
     if piece.body.len() == 0 && piece.value != "null" { fail Failed { text: "no picture could be taken: the page process gave nothing to draw" } }
     if piece.body.len() == 0 || k.pages.len() == 0 { fail Failed { text: "no picture could be taken: the page is leading elsewhere" } }
     if piece.body.len() > PIECE { fail Failed { text: "no picture could be taken: the page is too large for one" } }
@@ -1643,18 +1735,20 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     let hints = owl.keeper.hints.start(at, [])
     d.pages.push(Page { child, at, local: k.pages[0].local, policy: k.pages[0].policy.clone(), csp: k.pages[0].csp.clone(), hints, draws: true })
     std.mem.swap(mut d.shared, mut k.shared)
+    std.mem.swap(mut d.post, mut k.post)
     let area = if show.area is .Some(a) { ",\"area\":[${a[0]},${a[1]},${a[2]},${a[3]}]" } else { "" }
     let body: Vec<u8> = []
     std.mem.swap(mut body, mut piece.body)
-    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg}$area,\"view\":${if sheet is .Some(s) { s.json() } else { k.view.json() }}${if show.paper is .Some(s) { ",\"paper\":[${s[0]},${s[1]}]" } else { "" }},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
+    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg}$area,\"view\":${if sheet is .Some(s) { s.json() } else { k.view.json() }}${if show.paper is .Some(s) { ",\"paper\":[${s[0]},${s[1]}],\"margins\":[${show.margins[0]},${show.margins[1]},${show.margins[2]},${show.margins[3]}],\"own\":${show.own}" } else { "" }},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
     let begun = std.sys.Clock.now()
-    let went = try d.drawn(if show.item is .Some(_) { "the item" } else { "the page" }, show)
+    let went = try d.drawn(if show.item is .Some(_) || show.on.len() > 0 { "the item" } else { "the page" }, show)
     d.explain("the picture of ${k.pages[0].at.whole()}", begun)
     // Places in a PDF are none for the mouse.
     if show.paper.is_none() && d.pages.get_view(0) is .Some(p) { if k.pages.len() > 0 { k.pages[0].map = p.map.clone() } }
     if d.pages.get_view(0) is .Some(p) { for b in p.blocked { for _ in 0u64..b.count { k.pages[0].refused(b.host) } } }
     d.close()
     std.mem.swap(mut d.shared, mut k.shared)
+    std.mem.swap(mut d.post, mut k.post)
     match went {
         .Ok(p) => {
             let all: Vec<str> = []
@@ -1690,7 +1784,7 @@ priv fn Keeper.drawn(mut k: Keeper, what: str, show: Show) -> Picture needs { ow
             if w == 0 || h == 0 || w > WIDE || w * h > POINTS { fail Failed { text: "what was drawn has no size that a picture can have" } }
             // Where places in the picture are. Plain numbers, as it could say anything.
             let c = std.json.Cursor.new(s.value)
-            let whole = show.full || show.item is .Some(_)
+            let whole = show.full || show.item is .Some(_) || show.on.len() > 0
             let places: Vec<str> = []
             if (c.get_field("places") catch { _ => .None }) is .Some(l) {
                 let all = l
@@ -1735,7 +1829,11 @@ priv fn note_of(c: std.json.Cursor, what: str, large: bool, whole: bool) -> str 
 /// Waits until a text is there, or another one is gone, also when the page goes on to another one meanwhile. Gives what to tell when it was in
 /// vain, or nothing.
 pub fn Keeper.wait_for(mut k: Keeper, until: str, gone: str, seconds: u64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let end = after(seconds.to_f64())
+    k.wait_as(",\"until\":${std.json.encode(until)},\"gone\":${std.json.encode(gone)}", seconds.to_f64())?
+}
+/// The same for all that the page can wait for. `what`: more fields of the question.
+pub fn Keeper.wait_as(mut k: Keeper, what: str, seconds: f64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let end = after(seconds)
     let first = true
     loop {
         k.meet()?
@@ -1743,7 +1841,7 @@ pub fn Keeper.wait_for(mut k: Keeper, until: str, gone: str, seconds: u64) -> st
         if !first && now >= end { return "late" }
         first = false
         let left = if now < end { (end - now) / 1_000_000 } else { 0 }
-        let s = k.ask_for("\"do\":\"wait\",\"until\":${std.json.encode(until)},\"gone\":${std.json.encode(gone)},\"ms\":$left", seconds.to_f64())?
+        let s = k.ask_for("\"do\":\"wait\"$what,\"ms\":$left", seconds)?
         if s.value == "null" { continue }
         let how = std.json.Cursor.new(s.value).as_str() catch { _ => "late" }
         return if how == "yes" { "" } else { how.clone() }
@@ -1773,7 +1871,7 @@ pub fn Keeper.look(mut k: Keeper, v: owl.keeper.view.View) needs { owl.keeper.wi
 pub fn Keeper.act(mut k: Keeper, what: str, numbers: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.late = false
     k.meet()?
-    if k.strange.len() > 0 { fail Failed { text: "nothing was done: ${k.strange}, ${owl.keeper.rules.cut(k.url(), 500)}. Read it or take a screenshot, then decide" } }
+    if k.strange.len() > 0 && !k.o.scripts { fail Failed { text: "nothing was done: ${k.strange}, ${owl.keeper.rules.cut(k.url(), 500)}. Read it or take a screenshot, then decide" } }
     if numbers && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
     k.calm = false
     if what.starts_with("\"do\":\"script\"") { k.ran = true } else { k.touched = true }

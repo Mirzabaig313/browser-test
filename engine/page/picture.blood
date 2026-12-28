@@ -47,6 +47,8 @@ pub struct View {
     /// Width and height of a sheet of paper, in points of the file; 0: it is no PDF.
     pub paper_w: f32 = 0.0
     pub paper_h: f32 = 0.0
+    /// White around it: above, on the right, below and on the left. What stands before is then what is between.
+    pub margins: [f32; 4] = [0.0; 4]
     pdf: Vec<looks.pdf.Writer> = []
     /// Where sheets have to end, and what should stay whole.
     forced: Vec<f32> = []
@@ -98,6 +100,15 @@ pub fn View.show_as(mut v: View, scale: f32, dark: bool, touch: bool, still: boo
     v.w.now.s.sheets.screen.dark = dark
     v.w.now.s.sheets.screen.touch = touch
     v.w.now.s.sheets.screen.still = still
+}
+/// The sheets are of another size, or have margins: what the page itself says of them (`@page`) is known only when its style sheets are there.
+pub fn View.margin(mut v: View, w: f32, h: f32, m: [f32; 4]) {
+    for x in m { if !(x >= 0.0 && x <= 2400.0) { return } }
+    if !(v.paper_w > 0.0 && w >= 72.0 && h >= 72.0 && w <= 2400.0 && h <= 2400.0) { return }
+    v.paper_w = w
+    v.paper_h = h
+    v.margins = m
+    v.w.now.set_window(side_of((w / 0.75).round()), side_of((h / 0.75).round()))
 }
 /// It goes on paper: sheets of `w` by `h` points of the file. Before anything is read.
 pub fn View.put_on(mut v: View, w: f32, h: f32) {
@@ -320,6 +331,7 @@ priv fn View.print(mut v: View) -> u64 fails { owl.world.jsc.Refused } {
         let (tops, more) = looks.pdf.cuts(v.d.l, v.high, high, forced, keeps)
         v.is_cut = v.is_cut || more || v.d.l.is_cut
         v.pdf.push(looks.pdf.Writer.start(v.paper_w, v.paper_h, v.wide, tops))
+        v.pdf[0].margins(v.margins)
     }
     let left = v.pdf[0].next(mut v.d.l)
     if v.pdf[0].out.len() > MOST_BYTES { fail owl.world.jsc.Refused { why: "the PDF is larger than ${MOST_BYTES / 1_000_000} MB" } }

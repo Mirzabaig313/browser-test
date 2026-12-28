@@ -27,6 +27,7 @@ With one: the page as text with numbered links, buttons and fields.
 --size WxH         size of the page (1280x800), from 200x200 to 4096x4096
 --no-local         refuses addresses on this computer and in the local network
 --real-time        waits for timers instead of moving the clock of the page
+--for-scripts      other tools, for programs that use pages by selectors, listen to requests and change them. Not for agents
 --with-3d          every page may use the graphics card from its start. Without it a page that wants 3D is opened a second time
 --no-3d            no page gets the graphics card
 --block-ads        sends no requests for advertising and trackers. Off without this; the page is never refused itself
@@ -36,7 +37,7 @@ With one: the page as text with numbered links, buttons and fields.
 """
 
 /// A text in the answer of a page.
-priv fn as_text(json: str) -> str { std.json.Cursor.new(json).as_str() catch { _ => "" } }
+pub fn as_text(json: str) -> str { std.json.Cursor.new(json).as_str() catch { _ => "" } }
 
 /// Where the letter with this number begins.
 priv fn letter(s: str, at: u64, most: u64) -> u64 {
@@ -137,7 +138,7 @@ fn blocked(k: owl.keeper.Keeper) -> str {
     if out.len() == 0 { "nothing was refused on this page" } else { out }
 }
 
-priv fn need(a: Option<std.json.Cursor>, name: str) -> str fails { owl.keeper.Failed } {
+pub fn need(a: Option<std.json.Cursor>, name: str) -> str fails { owl.keeper.Failed } {
     if a is .Some(c) && (c.opt_str(name) catch { _ => .None }) is .Some(t) { return t.clone() }
     fail owl.keeper.Failed { text: "$name: a text is needed" }
 }
@@ -146,7 +147,7 @@ priv fn item(a: Option<std.json.Cursor>) -> u64 fails { owl.keeper.Failed } {
     fail owl.keeper.Failed { text: "item: a number is needed" }
 }
 /// How the mouse clicks, as more fields of the question: twice, with which button, and with which keys held down.
-fn how(a: Option<std.json.Cursor>) -> str fails { owl.keeper.Failed } {
+pub fn how(a: Option<std.json.Cursor>) -> str fails { owl.keeper.Failed } {
     let .Some(c) = a else { return "" }
     let out = ""
     if (c.opt_bool("double") catch { _ => .None }) is .Some(v) && v { out.push(",\"double\":true") }
@@ -163,7 +164,7 @@ fn how(a: Option<std.json.Cursor>) -> str fails { owl.keeper.Failed } {
 }
 const KEYS: str = "Enter Tab Escape Backspace Delete Space ArrowUp ArrowDown ArrowLeft ArrowRight Home End PageUp PageDown"
 /// A key by its name or as one character.
-fn key(name: str) -> str fails { owl.keeper.Failed } {
+pub fn key(name: str) -> str fails { owl.keeper.Failed } {
     if name == "Space" { return " " }
     if letters(name, 0) == 1 { return name.clone() }
     for k in owl.keeper.policy.words(KEYS) { if k == name { return k.clone() } }
@@ -171,6 +172,8 @@ fn key(name: str) -> str fails { owl.keeper.Failed } {
 }
 
 /// What is wrong with the arguments of a call, or empty. The list of tools says what each one takes, so both cannot differ.
+const ANY_TAB: str = "\"name\":\"listen\""
+priv fn v_is_no_tab(c: std.json.Cursor) -> bool { (try c.as_u64()).is_err() }
 fn wrong_with(tools: str, name: str, a: Option<std.json.Cursor>) -> str {
     let text = ""
     let found = try {
@@ -185,6 +188,8 @@ fn wrong_with(tools: str, name: str, a: Option<std.json.Cursor>) -> str {
             let given = c
             while given.next_field()? is .Some(f) {
                 let n = f.key_str()?
+                // The tools for scripts all take it.
+                if n == "tab" && tools.contains(ANY_TAB) { if v_is_no_tab(f.value) { return "tab must be a number" }; continue }
                 let .Some(p) = has.get_field(n)? else {
                     let known: Vec<str> = []
                     let all = has
@@ -193,7 +198,7 @@ fn wrong_with(tools: str, name: str, a: Option<std.json.Cursor>) -> str {
                 }
                 let kind = p.opt_str("type")? ?? ""
                 let v = f.value
-                let fits = match kind { "string" => v.kind()? == .Str, "boolean" => v.kind()? == .Bool, _ => v.kind()? == .Number && (try v.as_i64()).ok() is .Some(_) }
+                let fits = match kind { "string" => v.kind()? == .Str, "object" => v.kind()? == .Object, "array" => v.kind()? == .Array, "boolean" => v.kind()? == .Bool, _ => v.kind()? == .Number && (try v.as_i64()).ok() is .Some(_) }
                 if !fits { return "$n must be of type $kind" }
                 if kind != "integer" { continue }
                 let i = v.as_i64()?
@@ -207,11 +212,11 @@ fn wrong_with(tools: str, name: str, a: Option<std.json.Cursor>) -> str {
     if found { "?" } else { text }
 }
 
-fn as_content(text: str) -> str { "{\"type\":\"text\",\"text\":${std.json.encode(text)}}" }
-fn code_of(code: str) -> str { "\"do\":\"script\",\"code\":${std.json.encode(code)}" }
+pub fn as_content(text: str) -> str { "{\"type\":\"text\",\"text\":${std.json.encode(text)}}" }
+pub fn code_of(code: str) -> str { "\"do\":\"script\",\"code\":${std.json.encode(code)}" }
 
 /// Goes along with what is done: for the first question of the page while that is done.
-fn answer(a: Option<std.json.Cursor>) -> str { if a is .Some(c) && (c.opt_str("answer") catch { _ => .None }) is .Some(t) { ",\"answer\":${std.json.encode(t)}" } else { "" } }
+pub fn answer(a: Option<std.json.Cursor>) -> str { if a is .Some(c) && (c.opt_str("answer") catch { _ => .None }) is .Some(t) { ",\"answer\":${std.json.encode(t)}" } else { "" } }
 const WISH: u64 = 2000
 /// `until`, `gone` and `wait` of `read`: waits, and gives what the agent has to know when that was in vain.
 fn wait_for(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
@@ -229,6 +234,16 @@ fn wait_for(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs {
     "${std.text.join(parts, " or ")}${if how == "never" { ", and waiting would not help: nothing in this page changes by itself any more." } else { " within ${wait ?? 20} s." }} This is the page as it is now."
 }
 
+/// The question for a movement of the mouse.
+pub fn mouse_of(a: Option<std.json.Cursor>) -> str fails { owl.keeper.Failed } {
+    let parts: Vec<str> = ["\"do\":\"mouse\"${how(a)?}"]
+    if a is .Some(c) {
+        for n in ["item", "x", "y", "dx", "dy", "wheel"] { if (c.opt_i64(n) catch { _ => fail owl.keeper.Failed { text: "$n: a whole number is needed" } }) is .Some(v) { parts.push("\"$n\":$v") } }
+        for n in ["drag", "click"] { if (c.opt_bool(n) catch { _ => fail owl.keeper.Failed { text: "$n: true or false is needed" } }) is .Some(v) { parts.push("\"$n\":$v") } }
+    }
+    std.text.join(parts, ",")
+}
+
 fn use_tool(mut k: owl.keeper.Keeper, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     match name {
         "open" => k.open(need(a, "url")?)?
@@ -244,14 +259,10 @@ fn use_tool(mut k: owl.keeper.Keeper, name: str, a: Option<std.json.Cursor>) -> 
             let _ = k.act("\"do\":\"type\",\"item\":${item(a)?},\"text\":${std.json.encode(need(a, "text")?)},\"submit\":$submit${answer(a)}", true)?
         }
         "mouse" => {
-            let parts: Vec<str> = ["\"do\":\"mouse\"${how(a)?}"]
-            if a is .Some(c) {
-                for n in ["item", "x", "y", "dx", "dy", "wheel"] { if (c.opt_i64(n) catch { _ => fail owl.keeper.Failed { text: "$n: a whole number is needed" } }) is .Some(v) { parts.push("\"$n\":$v") } }
-                for n in ["drag", "click"] { if (c.opt_bool(n) catch { _ => fail owl.keeper.Failed { text: "$n: true or false is needed" } }) is .Some(v) { parts.push("\"$n\":$v") } }
-            }
+            let parts: Vec<str> = [mouse_of(a)?]
             if k.pages.get_view(0) is .Some(p) { if !p.map.is_empty() { parts.push("\"map\":${p.map}") } }
             // Only an item needs the numbers of the page.
-            let by_item = parts.any({ p => p.starts_with("\"item\"") })
+            let by_item = a is .Some(c) && (c.get_field("item") catch { _ => .None }) is .Some(_)
             let _ = k.act(std.text.join(parts, ","), by_item)?
         }
         "press" => { let _ = k.act("\"do\":\"press\",\"key\":${std.json.encode(key(need(a, "key")?)?)}${answer(a)}", false)? }
@@ -286,12 +297,13 @@ fn paper_of(name: str) -> [f64; 2] fails { owl.keeper.Failed } {
     match std.text.ascii_lower_str(name) { "" | "a4" => [595.28, 841.89], "letter" => [612.0, 792.0], _ => fail owl.keeper.Failed { text: PAPER } }
 }
 /// The picture that a call of `screenshot` asks for, as the content of its answer. Names and limits are those of the public Owl Headless.
-fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
-    let w = owl.keeper.Show { part: 1 }
+/// `on`: a selector, from a script.
+pub fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>, on: str) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    let w = owl.keeper.Show { part: 1, on: on.clone() }
     let has_part = false
     let file: Option<str> = .None
     let paper = ""
-    let of: Vec<str> = []
+    let of: Vec<str> = if on.len() > 0 { ["on"] } else { [] }
     if a is .Some(c) {
         for name in ["changes"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, whole, item, area, marks, large, png, save, paper and replace" } } }
         w.item = c.opt_u64("item") catch { _ => fail owl.keeper.Failed { text: "item: a number is needed" } }
@@ -339,9 +351,9 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
     if p.note.len() > 0 { "$out,{\"type\":\"text\",\"text\":${std.json.encode(p.note)}}" } else { out }
 }
 
-priv fn flag(a: Option<std.json.Cursor>, key: str) -> bool { if a is .Some(c) { (c.opt_bool(key) catch { _ => .None }) ?? false } else { false } }
+pub fn flag(a: Option<std.json.Cursor>, key: str) -> bool { if a is .Some(c) { (c.opt_bool(key) catch { _ => .None }) ?? false } else { false } }
 /// `view`, `dark` and `still` of a call: how the tab that is shown as `v` is to be shown now, or nothing when it says nothing of that.
-fn look_of(a: Option<std.json.Cursor>, v: owl.keeper.view.View, usual: owl.keeper.view.View) -> Option<owl.keeper.view.View> fails { owl.keeper.Failed } {
+pub fn look_of(a: Option<std.json.Cursor>, v: owl.keeper.view.View, usual: owl.keeper.view.View) -> Option<owl.keeper.view.View> fails { owl.keeper.Failed } {
     let .Some(c) = a else { return .None }
     let to = v.clone()
     let is = false
@@ -408,7 +420,7 @@ fn on_desk(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -
             let _ = show(mut d.tabs[i].k, 0, PART)?
             if d.tabs[i].k.sum != sum { d.tabs[i].k.unlearn("the page was loaded anew and is not the same as before") }
         }
-        if name == "screenshot" { screenshot(mut d.tabs[i].k, a)? }
+        if name == "screenshot" { screenshot(mut d.tabs[i].k, a, "")? }
         else if name == "tab" { if again is .Some(at) { d.tabs[i].k.open(at)? }; as_content(if d.tabs[i].k.is_open() { show(mut d.tabs[i].k, 0, PART)? } else { "this tab is empty: open an address" }) }
         else { as_content(use_tool(mut d.tabs[i].k, name, a)?) }
     }
@@ -433,7 +445,7 @@ fn on_desk(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -
         .Err(e) => { let text = e.text.clone(); if name == "open" { d.undo() }; fail owl.keeper.Failed { text } }
     }
 }
-fn tools_of(d: owl.keeper.tabs.Desk) -> str { let all = TOOLS.replace("\n", ""); if d.blocks() { "${all[0..all.len() - 2]}$BLOCKED" } else { all } }
+fn tools_of(d: owl.keeper.tabs.Desk) -> str { if d.for_scripts() { return owl.keeper.scripts.TOOLS.replace("\n", "") }; let all = TOOLS.replace("\n", ""); if d.blocks() { "${all[0..all.len() - 2]}$BLOCKED" } else { all } }
 priv fn refused(id: str, code: i32, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}\n" }
 
 /// Works on one line of the agent. Empty: there is nothing to answer.
@@ -469,13 +481,14 @@ fn hear(mut d: owl.keeper.tabs.Desk, line: [u8]) -> str needs { owl.keeper.wire.
             // One that was stopped gets no answer, also when its turn had not come yet. What there is to tell is told with the next one.
             d.post.begin(n)
             if d.post.is_stopped() { d.post.end(); return "" }
-            let content = if no.len() > 0 { bad = true; as_content(no) } else { try { on_desk(mut d, name, a)? }
-                catch { owl.keeper.Failed { text } => { bad = true; as_content(if text.starts_with("the script failed: ") { owl.keeper.rules.cut(text, FAULT + 100) } else { owl.keeper.rules.cut(plain(one_line(text)), FAULT) }) } } }
+            let content = if no.len() > 0 { bad = true; as_content(no) } else { try { if d.for_scripts() { owl.keeper.scripts.call(mut d, name, a)? } else { on_desk(mut d, name, a)? } }
+                catch { owl.keeper.Failed { text } => { bad = true; as_content(if text.starts_with("the script failed: ") { owl.keeper.rules.cut(text, FAULT + 100) } else if d.for_scripts() { owl.keeper.rules.cut(text, FAULT * 4) } else { owl.keeper.rules.cut(plain(one_line(text)), FAULT) }) } } }
             d.post.end()
             if d.post.stopped { return "" }
             let lines: Vec<str> = []
-            for t in d.asked { lines.push("${t.0}${quoted(one_line(t.1))}") }
-            if d.more > 0 { lines.push("The page asked ${d.more} more times. Those were answered no.") }
+            // A script hears of questions as lines of their own.
+            if !d.for_scripts() { for t in d.asked { lines.push("${t.0}${quoted(one_line(t.1))}") } }
+            if d.more > 0 && !d.for_scripts() { lines.push("The page asked ${d.more} more times. Those were answered no.") }
             d.asked.clear()
             d.more = 0
             let said = d.told()
@@ -569,6 +582,8 @@ pub fn main() -> u8 {
                 "--real-time" => o.real_time = true
                 "--block-ads" => block = true
                 "--with-3d" => o.with_3d = true
+                // Pages of a script are never closed to save memory: it would lose what it has done in them.
+                "--for-scripts" => { o.scripts = true; close_over = 0 }
                 "--no-3d" => o.no_3d = true
                 "--help" => { std.sys.Stdio.write_out(HELP) catch { _ => return 1 }; return 0 }
                 "--script" | "--picture" | "--pdf" | "--paper" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--spare" | "--files" => {
@@ -595,6 +610,7 @@ pub fn main() -> u8 {
                 _ => { if x.starts_with("--") { return wrong("unknown option $x\n$HELP") }; address = x }
             }
         }
+        if o.scripts && address.len() > 0 { return wrong("--for-scripts takes no address: its tools open them") }
         if o.no_3d && o.with_3d { return wrong("--with-3d and --no-3d do not go together") }
         if o.program.len() == 0 { o.program = "${owl.keeper.child.home()}/owl-world" }
         // Without the switch the list is not even read.

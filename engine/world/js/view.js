@@ -25,12 +25,34 @@ const fileFor = (url, kind, cors, nonce = '') => new OwnPromise((yes) => {
 /** Gives a sheet to Blood, those before it that it asks for first. One after the other, as their layers count in the order in which they come. */
 const giveSheet = async (part, numbers, layer, above, set) => {
   if (part.file) { const f = await part.file; if (!f) { view.missing++; return; } [part, set] = ((r) => [{ text: r[0], base: f.url }, r[1]])(sheetText(f, set)); }
+  if (view.rules !== null && part.text.includes('@page')) view.rules.push(part.text);
   const all = native.pImports(part.text, part.base), next = [];
   for (let i = 0; i < all.length && view.sheets + next.length < 500; i += 3) { const url = join(all[i], all[i + 1] || part.base); if (url && !above.includes(url) && above.length < 6) next.push([url, all[i + 2], fileFor(url, 'style')]); }
   for (const [url, layer, file] of next) await giveSheet({ file }, numbers, layer, [...above, url], set);
   const n = ++view.sheets; numbers.push(n); native.pSheet(n, part.text, part.base, layer);
 };
 
+/** Points of a PDF in a length, or `usual`. */
+const POINTS = { px: 0.75, pt: 1, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, pc: 12, q: 18 / 25.4, em: 12, rem: 12 }, SHEETS = { a3: [841.89, 1190.55], a4: [595.28, 841.89], a5: [419.53, 595.28], b4: [708.66, 1000.63], b5: [498.9, 708.66], letter: [612, 792], legal: [612, 1008], ledger: [792, 1224] };
+const pointsIn = (t, usual) => { const m = /^([\d.]+)([a-z]*)$/.exec(t); if (!m || !isFinite(+m[1])) return usual; return +m[1] === 0 ? 0 : POINTS[m[2]] === undefined ? usual : +m[1] * POINTS[m[2]]; };
+/** The sheets: `size` and `margins` are what was asked for, and what the page says in `@page` comes before that. `own`: its size, too. */
+const paperFor = (size, margins, own) => {
+  let [w, h] = size, m = [...margins];
+  for (const text of view.rules) for (const rule of text.replace(/\/\*[^]*?\*\//g, '').matchAll(/@page\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) for (const d of rule[1].replace(/@[\w-]+\s*\{[^{}]*\}/g, '').split(';')) {
+    const i = d.indexOf(':'), name = lower(strip(d.slice(0, i))), v = words(lower(d.slice(i + 1)).replace('!important', '')); if (i < 0 || !v.length) continue;
+    if (name === 'margin') { const l = v.map((x) => pointsIn(x, NaN)); if (l.length < 5 && l.every((x) => x >= 0)) m = [l[0], l[1] ?? l[0], l[2] ?? l[0], l[3] ?? l[1] ?? l[0]]; }
+    else if (name.startsWith('margin-')) { const k = ['top', 'right', 'bottom', 'left'].indexOf(name.slice(7)); if (k >= 0) m[k] = pointsIn(v[0], m[k]); }
+    else if (name === 'size') {
+      const named = v.map((x) => SHEETS[x]).find(Boolean), l = v.map((x) => pointsIn(x, NaN)).filter((x) => x > 0); let [a, b] = named ?? (l.length ? [l[0], l[1] ?? l[0]] : own ? [w, h] : [Math.min(w, h), Math.max(w, h)]);
+      if (v.includes('landscape') ? a < b : v.includes('portrait') && a > b) [a, b] = [b, a];
+      // Without `own` only one thing of it counts, as in Chrome: that the sheet lies on its side.
+      if (own) [w, h] = [a, b]; else if (a > b && w < h) [w, h] = [h, w];
+    }
+  }
+  // Margins that leave no room are none.
+  if (w - m[1] - m[3] < 72 || h - m[0] - m[2] < 72) m = [0, 0, 0, 0];
+  return [w - m[1] - m[3], h - m[0] - m[2], 0, ...m];
+};
 /** Makes the picture of a page that came as one piece. */
 const makePicture = async (j, piece) => {
   const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, v = j.view ?? {}, w0 = n(v.w, 200, 4096, WIDTH), h0 = n(v.h, 200, 4096, HEIGHT);
@@ -40,7 +62,7 @@ const makePicture = async (j, piece) => {
   for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));
   const roots = ids.trim().split(' ').map(Number), parts = roots.map((_, i) => (sheets[i] ?? []).map((p) => p.url === undefined ? p : { file: fileFor(String(p.url), 'style', p.cors, String(p.nonce)) }));
   for (let i = 0; i < roots.length; i++) { native.pDoc(roots[i]); const numbers = []; for (const p of parts[i]) await giveSheet(p, numbers, 0, [], set || 'utf-8'); native.pSheets(roots[i], numbers.join(' ')); }
-  native.pDoc(1); if (j.large || j.jpeg) native.pSize(!!j.large, !!j.jpeg);
+  native.pDoc(1); if (j.paper) native.pWindow(...paperFor(j.paper, j.margins ?? [0, 0, 0, 0], j.own === true)); if (j.large || j.jpeg) native.pSize(!!j.large, !!j.jpeg);
   for (let round = 0; round < VIEW_ROUNDS; round++) {
     const list = native.pDraw(!!j.full, j.part, mark, ...(j.area ?? [])), files = [], same = new Map();
     for (let i = 0; i < list.length; i += 5) { const kind = list[i], url = join(list[i + 2], list[i + 3] || (bases?.[roots.indexOf(list[i + 4])] ?? base)), key = kind + ' ' + url; let f = same.get(key); if (!f) same.set(key, f = fileFor(url, kind ? 'font' : 'image')); files.push([kind, list[i + 1], f, list[i + 4]]); }
@@ -55,7 +77,7 @@ const makePicture = async (j, piece) => {
 const isDrawing = (f) => f.type.startsWith('image/svg') || /^\s*<(\?xml|svg|!--|!doctype svg)/i.test(String.fromCharCode(...new Uint8Array(f.bytes, 0, Math.min(200, f.bytes.byteLength))).replace(/^\xef\xbb\xbf/, ''));
 /** What this process does when it is there for a picture only. */
 owl.draw = (head, piece) => {
-  const j = parseJson(head); view = { open: new Map(), next: null, until: native.now() + VIEW_WAIT, sheets: 0, missing: 0, over: false };
+  const j = parseJson(head); view = { open: new Map(), next: null, until: native.now() + VIEW_WAIT, sheets: 0, missing: 0, over: false, rules: j.paper ? [] : null };
   const end = (o, png) => { view.over = true; say({ do: 'answer', n: j.n, ...o }, png); };
   then.call(makePicture(j, piece), ([value, png]) => end({ value }, png), (e) => end({ error: e.message }));
 };

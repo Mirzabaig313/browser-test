@@ -122,9 +122,20 @@ const readPage = () => {
 
 /** Gives numbers to items that came since the page was read. Those that the agent knows stay as they are. */
 const addItems = () => { const old = items, had = old.length; readPage(); const known = new Set(old), now = items; items = old; for (const e of now) if (!known.has(e)) items.push(e); wasRead = true; return { had, has: items.length }; };
+/** What finds elements by a selector, for scripts. The keeper sends it with the first question that needs it: see `keeper/find.blood`. */
+let finder = null;
+/** What a question is about: an item by its number, or what a selector finds. */
+const aim = (j) => (j.on === undefined ? itemOf(j.item) : finder.one(j.on)), targetName = (j) => (j.on === undefined ? j.item : `"${cut(j.on, 100)}"`);
+/** Can the hand use it now: is it all that `state` says, has it stood still for a picture, and does nothing lie over it? `true`, or what is missing. */
+const usable = (j, was) => (rests) => {
+  const r = finder.state(j.on, j.state); if (r !== true || (j.state !== 'ready' && j.state !== 'seen')) return r; const e = finder.one(j.on); if (!isLaid(e) || !isMeasured(e.o$d)) return true;
+  const b = framesOf(e).slice(0, 5).flatMap((x) => [x.left, x.top, x.width, x.height]).join(), old = was.b; was.b = b; if (!rests && old !== b) return 'it moves';
+  bringIn(e, 'center', 'center', true); const all = pointsOf(e); if (!all.length || all.some(([x, y]) => belongs(foundAt(x, y), e))) return true;
+  return `${wordsFor(foundAt(...all[0]))} lies over it`;
+};
 const itemOf = (n) => { const e = items[n]; if (!e || !e.o$c) throw new Error('that item is no longer there: read the page again'); return e; };
 const KEYCODES = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, ' ': 32 };
-const keyOf_ = (k) => ({ key: k, code: k === ' ' ? 'Space' : /^[a-z]$/i.test(k) ? 'Key' + upper(k) : /^\d$/.test(k) ? 'Digit' + k : k, keyCode: KEYCODES[k] ?? (k.length === 1 ? upper(k).charCodeAt(0) : 0) });
+const keyOf_ = (k) => ({ key: k, code: k === ' ' ? 'Space' : /^[a-z]$/i.test(k) ? 'Key' + upper(k) : /^\d$/.test(k) ? 'Digit' + k : k, keyCode: KEYCODES[k] ?? (k.length === 1 ? upper(k).charCodeAt(0) : 0), ...hand.keys });
 /** Puts text in a field as typing does: the value is changed below what frameworks watch, then `input` tells them. */
 const typeSteps = (e, text) => {
   const steps = [() => { moveFocus(e); }];
@@ -138,17 +149,30 @@ const typeSteps = (e, text) => {
 };
 /** The setters as they are here: pages put their own over them. */
 const setters = new Map([W.HTMLInputElement, W.HTMLTextAreaElement].map((C) => [C.prototype, Object.getOwnPropertyDescriptor(C.prototype, 'value')])), fieldValue = (p) => setters.get(p);
+/** Puts letters in the place of others in a field, and the caret behind them, as a key does. */
+const typeAt = (e, from, to, s) => { const v = e.value; return [...typeSteps(e, v.slice(0, from) + s + v.slice(to)).slice(-3, -1), () => { if (from + s.length < e.value.length && e.selectionStart !== null) e.setSelectionRange(from + s.length, from + s.length); }]; };
+/** Moves the caret of a field. Held Shift leaves the other end of what is chosen where it is. */
+const moveCaret = (e, k, held) => {
+  const v = e.value, a = e.selectionStart, b = e.selectionEnd; if (a === null) return;
+  const back = e.selectionDirection === 'backward', still = back ? b : a, at = back ? a : b, line = is(e, 'textarea'), end = v.indexOf('\n', at);
+  const to = k === 'Home' ? (line && at ? v.lastIndexOf('\n', at - 1) + 1 : 0) : k === 'End' ? (line && end >= 0 ? end : v.length) : a !== b && !held ? (k === 'ArrowLeft' ? a : b) : k === 'ArrowLeft' ? Math.max(at - 1, 0) : Math.min(at + 1, v.length);
+  if (held) e.setSelectionRange(Math.min(still, to), Math.max(still, to), to < still ? 'backward' : 'forward'); else e.setSelectionRange(to, to);
+};
 const pressSteps = (k) => {
   const e = focusNow(), o = keyOf_(k), down = act(e, 'keydown', KeyboardEvent, o), steps = [down[1]];
   steps.push(() => {
     if (down[0].o$canceled) return undefined; const more = [];
+    const { ctrlKey, metaKey, altKey } = hand.keys, field = is(e, 'textarea') || (is(e, 'input') && isTextual(e));
+    if ((ctrlKey || metaKey) && lower(k) === 'a' && field) return [() => { e.select(); }]; if (ctrlKey || metaKey || altKey) return undefined;
+    if (field && ['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(k)) return [() => moveCaret(e, k, hand.keys.shiftKey)];
+    if ((k === 'Backspace' || k === 'Delete') && field) return [() => { const v = e.value, a = e.selectionStart ?? v.length, b = e.selectionEnd ?? v.length, from = a === b && k === 'Backspace' ? Math.max(a - 1, 0) : a, to = a === b && k === 'Delete' ? b + 1 : b; return v.slice(from, to) ? typeAt(e, from, to, '') : undefined; }];
     if (k === 'Enter' || k.length === 1) { const p = act(e, 'keypress', KeyboardEvent, { ...o, charCode: k === 'Enter' ? 13 : k.charCodeAt(0) }); more.push(p[1], () => {
       if (p[0].o$canceled) return undefined;
       if (k === 'Enter' && is(e, 'input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image'].includes(e.type)) { blurred(e); const f = formOf(e); if (f) { const b = fieldsOf(f).find(isSubmit); if (b) { if (!isOff(b)) return [act(b, 'click', PointerEvent, { ...pointer, isPrimary: false, detail: 0 })[1]]; } else askSubmit(f, null); } return undefined; }
       if ((k === 'Enter' || k === ' ') && (is(e, 'button', 'summary') || (k === 'Enter' && isLink(e)) || (is(e, 'input') && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(e.type)))) return [act(e, 'click', PointerEvent, { ...pointer, isPrimary: false, detail: 0 })[1]];
-      if (is(e, 'textarea') || (is(e, 'input') && isTextual(e))) return typeSteps(e, e.value + (k === 'Enter' ? '\n' : k)).slice(-3, -1); return undefined;
+      if (field) return typeAt(e, e.selectionStart ?? e.value.length, e.selectionEnd ?? e.value.length, k === 'Enter' ? '\n' : k); return undefined;
     }); }
-    if (k === 'Tab') more.push(() => { const l = allElements(docOf(e), canFocus).filter((x) => x.tabIndex >= 0); moveFocus(l[(l.indexOf(e) + 1) % l.length] ?? null); });
+    if (k === 'Tab') more.push(() => { const l = allElements(docOf(e), canFocus).filter((x) => x.tabIndex >= 0); const i = l.indexOf(e); moveFocus((hand.keys.shiftKey ? l[i > 0 ? i - 1 : l.length - 1] : l[(i + 1) % l.length]) ?? null); });
     if (k === 'Escape') more.push(() => { const d = allElements(document, (x) => !!x.o$x?.modal && hasAttr(x, 'open')).at(-1); if (d) d.requestClose(); else for (const p of allElements(document, (x) => !!x.o$x?.popover && x.popover === 'auto')) p.hidePopover(); });
     return more;
   }, act(e, 'keyup', KeyboardEvent, o)[1]);
@@ -165,11 +189,14 @@ owl.hear = (head, buffer) => {
   if (j.do !== 'text' && j.do !== 'html' && j.do !== 'picture' && j.do !== 'wait') { moreAsked(); given = j.answer ?? null; }
   const done = (no) => { if (no) { notes = []; say({ do: 'answer', n: j.n, error: no }); } else reply(); };
   try {
+    if (j.finder) finder = native.evaluate(j.finder, 'owl:find', 1, document.o$base());
     switch (j.do) {
+      case 'find': reply(finder.read(j.on, j.get ?? [], j.most ?? 0)); return;
+      case 'about': reply([document.title, location.href]); return;
       case 'text': wasRead = true; reply([tidy(document.title), readPage()]); return;
-      case 'picture': { const e = j.item === undefined ? null : itemOf(j.item), old = wasRead, value = j.marks ? addItems() : {}; say({ do: 'answer', n: j.n, value: { ...value, unread: !old } }, packPage(e, j.marks, j.paper)); return; }
+      case 'picture': { const e = j.item === undefined && j.on === undefined ? null : aim(j), old = wasRead, value = j.marks ? addItems() : {}; say({ do: 'answer', n: j.n, value: { ...value, unread: !old } }, packPage(e, j.marks, j.paper)); return; }
       case 'html': reply(document.o$html ? inside(document) : xmlOf(document, null, new Map([['xml', XML]]))); return;
-      case 'click': { const e = itemOf(j.item); wake(); if (is(e, 'option')) { choose(e, true); const s = selectOf(e); inOrder([act(s, 'input', Event, { cancelable: false })[1], act(s, 'change', Event, { cancelable: false })[1]], () => reply()); return; } withKeys(j.keys, clickSteps(e, j.item, howOf(j)), done); return; }
+      case 'click': { const e = aim(j); wake(); if (j.set !== undefined && finder.isOn(e) === j.set) { reply(); return; } if (is(e, 'option')) { choose(e, true); const s = selectOf(e); inOrder([act(s, 'input', Event, { cancelable: false })[1], act(s, 'change', Event, { cancelable: false })[1]], () => reply()); return; } withKeys(j.keys, clickSteps(e, targetName(j), howOf(j)), done); return; }
       case 'view': {
         const size = (b) => json(b ? isMeasured(b.doc) ? windowSize(b.doc) : [win.w, win.h] : win.size()), had = [null, ...boxes].filter((b) => !b || b.world && b.doc).map((b) => [b, size(b)]); wake();
         if (!win.set(j)) { reply(); return; } tally.style++; touch(); if (win.touch) haveTouch();
@@ -178,14 +205,16 @@ owl.hear = (head, buffer) => {
       }
       case 'mouse': wake(); withKeys(j.keys, mouseSteps(j), done); return;
       case 'type': {
-        const e = itemOf(j.item); wake(); if (canBeOff(e) && isOff(e)) throw new Error('this field is disabled');
+        let e = j.each && j.on === undefined && j.item === undefined ? focusNow() : aim(j); if (j.on !== undefined) e = finder.field(e); wake();
+        if (j.each) { inOrder([() => moveFocus(e), ...[...j.text].map((c) => () => pressSteps(c === '\n' ? 'Enter' : c))], () => reply()); return; }
+        if (canBeOff(e) && isOff(e)) throw new Error('this field is disabled');
         if (is(e, 'select')) { const o = optionsOf(e).find((o) => tidy(o.text) === tidy(j.text) || o.value === j.text) ?? optionsOf(e).find((o) => lower(tidy(o.text)).includes(lower(tidy(j.text)))); if (!o) throw new Error(`there is no choice "${cut(j.text, 100)}"`); inOrder([() => moveFocus(e), () => { choose(o, true); return [act(e, 'input', Event, { cancelable: false })[1], act(e, 'change', Event, { cancelable: false })[1]]; }], () => reply()); return; }
         if (!is(e, 'textarea') && !(is(e, 'input') && (isTextual(e) || ['range', 'color'].includes(e.type))) && !isEditable(e)) throw new Error('nothing can be typed there');
         inOrder([...typeSteps(e, j.text), ...(j.submit ? [() => pressSteps('Enter')] : [])], () => reply()); return;
       }
-      case 'wait': stay(); jumped_ = jumps; sought = { n: j.n, until: flat_(j.until ?? ''), gone: flat_(j.gone ?? ''), end: native.now() + j.ms, at: -1, next: 0 }; return;
+      case 'wait': stay(); jumped_ = jumps; sought = { n: j.n, sleeps: j.sleep === true, test: j.code !== undefined ? () => native.evaluate(j.code, 'owl:script', 1, document.o$base()) : j.on !== undefined ? usable(j, {}) : null, until: flat_(j.until ?? ''), gone: flat_(j.gone ?? ''), end: native.now() + j.ms, at: -1, next: 0 }; return;
       case 'stay': stay(); reply(); return;
-      case 'press': wake(); inOrder(pressSteps(j.key), () => reply()); return;
+      case 'press': { const e = j.on === undefined ? null : finder.field(aim(j)); wake(); withKeys(j.keys, [...(e ? [() => moveFocus(e)] : []), () => pressSteps(j.key)], done); return; }
       case 'script': { wake(); questions++; const text = (v) => typeof v === 'string' ? v : v === undefined ? '' : isObject(v) && !(v instanceof Node) && typeof v !== 'function' ? (() => { try { return stringify(v) ?? show(v); } catch { return show(v); } })() : show(v); const once = (f) => (v) => { if (asked_.delete(ended)) { questions--; wake(); f(v); } }, bad = once((e) => say({ do: 'answer', n: j.n, error: show(e) })), ended = () => bad('a script ran too long and was ended'); asked_.add(ended);
         try { then.call(Promise.resolve(native.evaluate(j.code, 'owl:script', 1, document.o$base())), once((v) => reply(text(v))), bad); } catch (e) { bad(e); } return; }
     }

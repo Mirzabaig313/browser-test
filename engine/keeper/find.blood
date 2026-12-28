@@ -1,0 +1,672 @@
+/// Finds elements by a selector, for scripts that use pages (`--for-scripts`): CSS, `text=`, `role=button[name="Save"]`, `label=`, `placeholder=`, `alt=`,
+/// `title=`, `testid=`, `xpath=`, joined with ` >> `, and `nth=0`, `visible=true`, `has-text=` behind them. The rules are those of Playwright, so that its
+/// scripts find the same elements.
+///
+/// This is JavaScript for the page. It goes there with the first question that needs it, so a page that is only read has nothing of it.
+namespace owl.keeper.find
+
+pub const CODE: str = r####"(() => {
+const parse = (() => {
+const unknown = (css, token = '') => new Error(`Unexpected token "${token}" while parsing css selector "${css}". Did you mean to CSS.escape it?`);
+
+/** Cuts at `>>` outside of quotes. */
+function pieces(text) {
+  const out = [];
+  let quote = '', from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (quote) { if (c === quote) quote = '' }
+    else if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '>' && text[i + 1] === '>') { out.push(text.slice(from, i)); from = i + 2; i++ }
+  }
+  return [...out, text.slice(from)].map(s => s.trim());
+}
+
+const ATTRIBUTES = ['id', 'data-testid', 'data-test-id', 'data-test'], NAMED = { placeholder: 'placeholder', alt: 'alt', title: 'title', testid: 'data-testid' };
+
+const cache = new Map();
+/** The parts of a selector given as text. Each keeps its text for messages. */
+function parse(text) {
+  if (typeof text !== 'string') throw new Error(`selector: expected string, got ${text === null ? 'null' : typeof text}`);
+  let parts = cache.get(text);
+  if (parts) return parts;
+  parts = pieces(text).map(piece);
+  // A star keeps the element of that part as the result: the same as "has the rest".
+  const star = parts.findIndex(p => p.star);
+  if (star >= 0) {
+    if (parts.findLastIndex(p => p.star) !== star) throw new Error('Only one of the selectors can capture using * modifier');
+    if (parts[star + 1]) parts = [...parts.slice(0, star + 1), { e: 'has', parts: parts.slice(star + 1), text: '' }];
+  }
+  if (cache.size > 500) cache.clear();
+  cache.set(text, parts);
+  return parts;
+}
+
+function piece(text) {
+  const m = /^(\*?)([\w:-]+)=([\s\S]*)$/.exec(text);
+  let e = 'css', body = text, star = false;
+  if (m && !/^["'\[]/.test(text)) { star = !!m[1]; e = m[2]; body = m[3].trim() }
+  else if (/^(["']).*\1$/s.test(text) && text.length > 1) e = 'text';
+  else if (/^\(*\/\//.test(text) || text.startsWith('..')) e = 'xpath';
+  const part = { ...engine(e, body, text), text, star };
+  return part;
+}
+
+function engine(e, body, text) {
+  switch (e) {
+    case 'css': return { e, css: css(body) };
+    case 'css:light': css(body); return { e: 'light', body };
+    case 'xpath': return { e, body };
+    case 'text': return { e, ...textBody(body) };
+    // By what is written on or in a field: these have no text of their own in Playwright, only functions.
+    case 'label': return { e, value: { ...textBody(body).value, own: false } };
+    case 'placeholder': case 'alt': case 'title': case 'testid': return { e: 'attr', name: NAMED[e], value: e === 'testid' ? { text: body, exact: true } : textBody(body).value };
+    case 'has-text': case 'has-not-text': return { e, value: textBody(body).value };
+    case 'internal:control': if (body !== 'enter-frame') break; return { e: 'enter' };
+    case 'nth': return { e, n: number(body) };
+    case 'visible': return { e, yes: body === 'true' };
+    case 'role': case 'internal:role': return { e: 'role', part: e !== 'role', ...role(body) };
+    case 'internal:has': case 'internal:has-not': return { e: e.slice(9), parts: parse(JSON.parse(body)) };
+  }
+  if (ATTRIBUTES.includes(e)) return { e: 'attr', name: e, value: { text: body, exact: true, bare: true } };
+  if (/^(_react|_vue|internal:|text:light|id:light|data-test)/.test(e)) throw new Error(`this engine does not have the selector engine "${e}"`);
+  throw new Error(`Unknown engine "${e}" while parsing selector ${text}`);
+}
+
+function number(s) {
+  if (!/^-?\d+$/.test(s)) throw new Error(`nth: expected a number, got "${s}"`);
+  return +s;
+}
+
+/** `text=` with lax, "exact" or /regular/ matching. */
+function textBody(body) {
+  const re = /^\/([\s\S]+)\/([a-z]*)$/.exec(body);
+  if (re) return { value: { re: [re[1], re[2]] } };
+  if (/^(["'])[\s\S]*\1$/.test(body) && body.length > 1) return { value: { text: unquote(body), exact: true, own: true } };
+  return { value: { text: body, exact: false } };
+}
+
+const unquote = s => s.slice(1, -1).replace(/\\([\s\S])/g, '$1');
+
+/** `role=button[name="x"i][pressed]` */
+function role(body) {
+  const bad = (why, at) => { return new Error('InvalidSelectorError: ' + (why ?? (at >= body.length ? `Unexpected end of selector while parsing selector \`${body}\`` : `Error while parsing selector \`${body}\` - unexpected symbol "${body[at]}" at position ${at}`))) };
+  const name = /^[\w-]*/.exec(body)[0], out = { role: name.toLowerCase(), options: {} };
+  if (!name) throw bad('Role must not be empty');
+  let at = name.length;
+  const space = () => { while (/\s/.test(body[at] ?? '')) at++ };
+  for (space(); at < body.length; space()) {
+    if (body[at] !== '[') throw bad(undefined, at);
+    at++; space();
+    const key = /^[\w-]+/.exec(body.slice(at))?.[0];
+    if (!key) throw bad(undefined, at);
+    at += key.length; space();
+    let value = true;
+    if (body[at] === '=') {
+      at++; space();
+      const rest = body.slice(at), q = /^(["'])((?:\\[\s\S]|(?!\1)[\s\S])*)\1/.exec(rest), re = /^\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\])+)\/([a-z]*)/.exec(rest), word = /^[^\]\s]+/.exec(rest);
+      if (q) { at += q[0].length; space(); let i; if (/[is]/i.test(body[at] ?? '')) { i = body[at].toLowerCase() === 'i'; at++ } value = { text: unquote(q[0]), exact: !i, whole: true } }
+      else if (re) { at += re[0].length; value = { re: [re[1], re[2]] } }
+      else if (word) { at += word[0].length; value = word[0] === 'true' ? true : word[0] === 'false' ? false : isNaN(word[0]) ? { text: word[0], exact: true, whole: true } : +word[0] }
+    }
+    space();
+    if (body[at] !== ']') throw bad(undefined, at);
+    at++;
+    const known = ['checked', 'description', 'disabled', 'expanded', 'include-hidden', 'level', 'name', 'pressed', 'selected'];
+    if (!known.includes(key)) throw new Error(`Error: Unknown attribute "${key}", must be one of ${known.map(k => `"${k}"`).join(', ')}.`);
+    if (key === 'description') throw new Error('this engine does not have the role attribute "description"');
+    out.options[key === 'include-hidden' ? 'hidden' : key] = value;
+  }
+  return out;
+}
+
+// ---- CSS. The browser checks what it knows; what goes through shadow roots or is not CSS is taken apart here.
+
+const OWN = ['has-text', 'text', 'text-is', 'text-matches', 'visible', 'has', 'is', 'where', 'not', 'nth-match', 'scope', 'light'];
+const LATER = ['right-of', 'left-of', 'above', 'below', 'near'];
+
+/** A list of selectors, each a list of steps: how it is joined to the one before, its CSS for the browser, and what we test ourselves. */
+function css(text) {
+  const list = commas(text).map(s => steps(s, text));
+  if (!text.trim()) throw unknown(text);
+  return list;
+}
+
+/** The end of a string or a bracket that begins at `i`. */
+function close(s, i, whole = s) {
+  const open = s[i], end = { '(': ')', '[': ']' }[open] ?? open;
+  for (i++; i < s.length; i++) {
+    if (s[i] === '\\') i++;
+    else if (s[i] === end) return i;
+    else if (end === open) continue;
+    else if ('"\'(['.includes(s[i])) i = close(s, i, whole);
+  }
+  throw unknown(whole);
+}
+
+function commas(s) {
+  const out = [];
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\') i++;
+    else if ('"\'(['.includes(s[i])) i = close(s, i);
+    else if (s[i] === ',') { out.push(s.slice(from, i)); from = i + 1 }
+  }
+  return [...out, s.slice(from)];
+}
+
+function steps(s, whole) {
+  const out = [];
+  let now = null, join = '';
+  const step = () => { now ??= { join: join || (out.length ? ' ' : ''), css: '', own: [] }; join = '' };
+  const end = () => { if (now) out.push(now); now = null };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (/\s/.test(c)) { end(); continue }
+    if ('>+~'.includes(c)) { end(); if (join) throw unknown(whole, c); join = c; continue }
+    step();
+    if (c === '\\') { now.css += c + (s[++i] ?? ''); continue }
+    if (c === '[') { const e = close(s, i, whole); now.css += s.slice(i, e + 1); i = e; continue }
+    if (c === ')' || c === ']' || c === '"' || c === "'" || c === '(') throw unknown(whole, c);
+    if (c !== ':' || s[i + 1] === ':') { if (c === ':') { now.css += ':'; i++ } now.css += s[i]; continue }
+    const name = /^[\w-]*/.exec(s.slice(i + 1))[0], at = i + 1 + name.length, call = s[at] === '(';
+    if (!name) throw unknown(whole, s[at] ?? '');
+    const e = call ? close(s, at, whole) : at - 1, inside = call ? s.slice(at + 1, e).trim() : '';
+    if (LATER.includes(name)) throw new Error(`this engine does not have the selector :${name}()`);
+    if (OWN.includes(name)) now.own.push(own(name, inside, call)); else now.css += s.slice(i, e + 1);
+    i = e;
+  }
+  const open = join && !now;
+  end();
+  if (open || !out.length) throw unknown(whole);
+  return out;
+}
+
+function own(name, inside, call) {
+  const strings = () => commas(inside).map(a => { a = a.trim(); if (!/^(["'])[\s\S]*\1$/.test(a) || a.length < 2) throw new Error(`"${name}" engine expects ${name === 'text-matches' ? 'text and optional flags' : 'a single string'}`); return unquote(a) });
+  if (name === 'scope') return { name };
+  if (name === 'visible') { if (inside) throw new Error('"visible" engine expects no arguments'); return { name } }
+  if (!call || !inside) throw new Error(`"${name}" engine expects non-empty selector list`);
+  if (name === 'has-text' || name === 'text' || name === 'text-is') return { name, value: { text: strings()[0], exact: name === 'text-is', own: name === 'text-is' } };
+  if (name === 'text-matches') { const [a, f = ''] = strings(); return { name, value: { re: [a, f] } } }
+  if (name === 'light') return { name, body: inside };
+  if (name === 'nth-match') { const a = commas(inside), n = +a.pop(); if (!a.length || !(n >= 1)) throw new Error('"nth-match" engine expects a one-based index as the last argument'); return { name, n, css: css(a.join(',')) } }
+  return { name, css: css(inside) };
+}
+return parse;
+})();
+
+// ---- The tree with open shadow roots
+
+const up = e => e.parentElement ?? (e.parentNode instanceof ShadowRoot ? e.parentNode.host : null);
+const roots = root => {
+  const out = [root], more = r => { for (const e of r.querySelectorAll('*')) if (e.shadowRoot) { out.push(e.shadowRoot); more(e.shadowRoot) } };
+  if (root.shadowRoot) { out.push(root.shadowRoot); more(root.shadowRoot) }
+  more(root);
+  return out;
+};
+/** All elements below, in the order of the page; what is in a shadow root comes before the children of its host. */
+const all = root => {
+  if (roots(root).length === 1) return [...root.querySelectorAll('*')];
+  const out = [], walk = r => { for (const e of r.children) { out.push(e); if (e.shadowRoot) walk(e.shadowRoot); walk(e) } };
+  if (root.shadowRoot) walk(root.shadowRoot);
+  walk(root);
+  return out;
+};
+const sorted = (list, root) => {
+  const place = new Map(all(root).map((e, i) => [e, i]));
+  return [...new Set(list)].sort((a, b) => (place.get(a) ?? -1) - (place.get(b) ?? -1));
+};
+
+// ---- Text
+
+const plain = s => s.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+const skipped = e => ['SCRIPT', 'NOSCRIPT', 'STYLE'].includes(e.nodeName) || document.head?.contains(e);
+/** The whole text of an element, and the pieces of text that are its own. */
+const textOf = (texts, root) => {
+  let t = texts.get(root);
+  if (t) return t;
+  t = { full: '', plain: '', own: [] };
+  if (!skipped(root)) {
+    if (root instanceof HTMLInputElement && (root.type === 'submit' || root.type === 'button')) t = { full: root.value, plain: plain(root.value), own: [root.value] };
+    else {
+      let now = '';
+      const end = () => { if (now) t.own.push(now); now = '' };
+      for (const c of root.childNodes) {
+        if (c.nodeType === 3) { t.full += c.nodeValue; now += c.nodeValue; continue }
+        if (c.nodeType === 8) continue;
+        end();
+        if (c.nodeType === 1) t.full += textOf(texts, c).full;
+      }
+      end();
+      if (root.shadowRoot) t.full += textOf(texts, root.shadowRoot).full;
+      t.plain = plain(t.full);
+    }
+  }
+  texts.set(root, t);
+  return t;
+};
+const tester = v => {
+  if (v.re) { const re = new RegExp(...v.re); return t => { re.lastIndex = 0; return re.test(t.full) } }
+  const text = plain(v.text);
+  if (!v.exact) { const low = text.toLowerCase(); return t => t.plain.toLowerCase().includes(low) }
+  if (v.own) return text ? t => t.own.some(o => plain(o) === text) : t => !t.own.length;
+  return t => t.plain === text;
+};
+/** Whether an element is the smallest one with this text. */
+const smallest = (texts, e, test) => {
+  if (skipped(e) || !test(textOf(texts, e))) return false;
+  for (const c of e.children) if (test(textOf(texts, c))) return false;
+  return !(e.shadowRoot && test(textOf(texts, e.shadowRoot)));
+};
+const value = (v, s) => v.re ? new RegExp(...v.re).test(s) : v.exact ? s === v.text : s.toLowerCase().includes(v.text.toLowerCase());
+
+// ---- CSS
+
+const cssMatch = (c, e, list) => list.some(steps => stepMatch(c, e, steps, steps.length - 1));
+const stepMatch = (c, e, steps, i) => {
+  const s = steps[i];
+  if (s.css && !e.matches(s.css) || !s.own.every(o => ownMatch(c, e, o))) return false;
+  if (!i && !s.join) return true;
+  // The first step of `:has(> b)` is joined to the element itself.
+  const before = x => i ? stepMatch(c, x, steps, i - 1) : x === c.scope;
+  // What is above the starting point does not count.
+  const parent = x => x === c.scope ? null : up(x);
+  if (s.join === '>') { const p = parent(e); return !!p && before(p) }
+  if (s.join === ' ') { for (let p = parent(e); p; p = parent(p)) if (before(p)) return true; return false }
+  if (e === c.scope) return false;
+  if (s.join === '+') return !!e.previousElementSibling && before(e.previousElementSibling);
+  for (let p = e.previousElementSibling; p; p = p.previousElementSibling) if (before(p)) return true;
+  return false;
+};
+const ownMatch = (c, e, o) => {
+  switch (o.name) {
+    case 'scope': return c.scope.nodeType === 9 ? e === c.scope.documentElement : e === c.scope;
+    case 'visible': return visible(e);
+    case 'has-text': return !skipped(e) && tester(o.value)(textOf(c.texts, e));
+    case 'text': case 'text-is': case 'text-matches': return smallest(c.texts, e, tester(o.value));
+    case 'is': case 'where': return cssMatch(c, e, o.css);
+    case 'not': return !cssMatch(c, e, o.css);
+    case 'light': return e.getRootNode() === document && e.matches(o.body);
+    case 'nth-match': return cssAll({ ...c }, c.scope, o.css)[o.n - 1] === e;
+    case 'has': {
+      const inside = { ...c, scope: e }, beside = o.css.some(s => '+~'.includes(s[0].join || ' ') && s[0].join !== ' ');
+      const from = beside && up(e) || e;
+      return all(from).some(x => x !== e && o.css.some(s => stepMatch(inside, x, s[0].join ? s : [{ ...s[0], join: ' ' }, ...s.slice(1)], s.length - 1)));
+    }
+  }
+};
+const cssAll = (c, root, list) => {
+  const many = roots(root), out = [];
+  c = { ...c, scope: root };
+  for (const steps of list) {
+    const css = steps.at(-1).css || '*';
+    const candidates = many.length === 1 ? root.querySelectorAll(css) : all(root).filter(e => e.matches(css));
+    const easy = steps.length === 1 && !steps[0].own.length;
+    for (const e of candidates) if (easy || stepMatch(c, e, steps, steps.length - 1)) out.push(e);
+  }
+  return list.length > 1 ? sorted(out, root) : out;
+};
+
+// ---- Roles and names, after WAI-ARIA, HTML-AAM and accname
+
+const ROLES = new Set('alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox command complementary composite contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img input insertion landmark link list listbox listitem log main marquee math meter menu menubar menuitem menuitemcheckbox menuitemradio navigation none note option paragraph presentation progressbar radio radiogroup range region roletype row rowgroup rowheader scrollbar search searchbox section sectionhead select separator slider spinbutton status strong structure subscript superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem widget window mark'.split(' ').filter(r => !['command', 'composite', 'input', 'landmark', 'range', 'roletype', 'section', 'sectionhead', 'select', 'structure', 'widget', 'window'].includes(r)));
+const GLOBAL = ['atomic', 'busy', 'controls', 'current', 'describedby', 'details', 'dropeffect', 'flowto', 'grabbed', 'hidden', 'keyshortcuts', 'label', 'labelledby', 'live', 'owns', 'relevant', 'roledescription'];
+const UNNAMED = ['caption', 'code', 'deletion', 'emphasis', 'generic', 'insertion', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript'];
+/** Has it a property that every element may have? A name does not count where the role allows none. */
+const global = (e, r) => GLOBAL.some(a => e.hasAttribute('aria-' + a) && !(UNNAMED.includes(r) && (a === 'label' || a === 'labelledby')) && !(r === 'generic' && a === 'roledescription'));
+const named = e => e.hasAttribute('aria-label') || e.hasAttribute('aria-labelledby');
+const focusable = e => !nativeOff(e) && (['BUTTON', 'DETAILS', 'SELECT', 'TEXTAREA'].includes(e.nodeName) || (e.nodeName === 'A' || e.nodeName === 'AREA') && e.hasAttribute('href') || e.nodeName === 'INPUT' && e.type !== 'hidden' || e.hasAttribute('tabindex') && !isNaN(+e.getAttribute('tabindex')));
+const inSection = e => { for (let p = up(e); p; p = up(p)) if (['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION'].includes(p.nodeName) || ['article', 'complementary', 'main', 'navigation', 'region'].includes(p.getAttribute('role'))) return true; return false };
+const gridLike = e => ['grid', 'treegrid'].includes(role(e.closest('table')));
+const SIMPLE = {
+  ARTICLE: 'article', ASIDE: 'complementary', BLOCKQUOTE: 'blockquote', BUTTON: 'button', CAPTION: 'caption', CODE: 'code', DATALIST: 'listbox', DD: 'definition', DEL: 'deletion', DETAILS: 'group', DFN: 'term', DIALOG: 'dialog', DT: 'term', EM: 'emphasis', FIELDSET: 'group', FIGURE: 'figure',
+  H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading', HR: 'separator', HTML: 'document', INS: 'insertion', LI: 'listitem', MAIN: 'main', MARK: 'mark', MATH: 'math', MENU: 'list', METER: 'meter', NAV: 'navigation', OL: 'list', OPTGROUP: 'group', OPTION: 'option', OUTPUT: 'status', P: 'paragraph', PROGRESS: 'progressbar',
+  SEARCH: 'search', STRONG: 'strong', SUB: 'subscript', SUP: 'superscript', SVG: 'img', TABLE: 'table', TBODY: 'rowgroup', TFOOT: 'rowgroup', THEAD: 'rowgroup', TEXTAREA: 'textbox', TIME: 'time', TR: 'row', UL: 'list',
+};
+const implicit = e => {
+  const n = e.nodeName.toUpperCase();
+  switch (n) {
+    case 'A': case 'AREA': return e.hasAttribute('href') ? 'link' : '';
+    case 'HEADER': return inSection(e) ? '' : 'banner';
+    case 'FOOTER': return inSection(e) ? '' : 'contentinfo';
+    case 'FORM': return named(e) ? 'form' : '';
+    case 'SECTION': return named(e) ? 'region' : '';
+    case 'IMG': return e.getAttribute('alt') === '' && !e.getAttribute('title') && !global(e) && !focusable(e) ? 'presentation' : 'img';
+    case 'SELECT': return e.multiple || e.size > 1 ? 'listbox' : 'combobox';
+    case 'TD': return gridLike(e) ? 'gridcell' : 'cell';
+    case 'TH': {
+      const s = e.getAttribute('scope');
+      if (s === 'col' || s === 'colgroup') return 'columnheader';
+      if (s === 'row' || s === 'rowgroup') return 'rowheader';
+      // Without a scope: a head for its row when there is data beside it.
+      const row = e.parentElement;
+      return !row || [...row.children].every(c => c.nodeName === 'TH') || !e.previousElementSibling && !e.nextElementSibling ? 'columnheader' : 'rowheader';
+    }
+    case 'INPUT': {
+      const t = e.type;
+      if (['email', 'tel', 'text', 'url', 'search'].includes(t)) {
+        const list = e.getAttribute('list') && e.getRootNode().getElementById?.(e.getAttribute('list'));
+        return list?.nodeName === 'DATALIST' ? 'combobox' : t === 'search' ? 'searchbox' : 'textbox';
+      }
+      return { hidden: '', button: 'button', submit: 'button', reset: 'button', image: 'button', file: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton' }[t] ?? 'textbox';
+    }
+  }
+  return SIMPLE[n] ?? '';
+};
+const PARENTS = { LI: ['UL', 'OL', 'MENU'], DD: ['DL', 'DIV'], DT: ['DL', 'DIV'], TBODY: ['TABLE'], THEAD: ['TABLE'], TFOOT: ['TABLE'], TR: ['TBODY', 'THEAD', 'TFOOT', 'TABLE'], TD: ['TR'], TH: ['TR'] };
+const role = e => {
+  if (!e) return '';
+  // In capitals it is no role, as in Playwright. The standard and browsers allow them.
+  const own = (e.getAttribute('role') ?? '').split(' ').map(r => r.trim()).find(r => ROLES.has(r));
+  if (own && own !== 'none' && own !== 'presentation') return own;
+  const r = implicit(e);
+  if (own && !global(e, r) && !focusable(e)) return own;
+  // The parts of a list or table that is only there for its looks are, too.
+  if (r && !own) for (let c = e; PARENTS[c.nodeName] && up(c) && PARENTS[c.nodeName].includes(up(c).nodeName); c = up(c)) {
+    const p = (up(c).getAttribute('role') ?? '').trim();
+    if ((p === 'none' || p === 'presentation') && !global(up(c), p) && !focusable(up(c))) return p;
+  }
+  return r;
+};
+
+const style = (e, part) => e.ownerDocument.defaultView?.getComputedStyle(e, part);
+/** Hidden for assistive technology: not shown, or marked as hidden. */
+const ariaHidden = (memo, e) => {
+  if (memo.has(e)) return memo.get(e);
+  let h = false;
+  if (['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE'].includes(e.nodeName)) h = true;
+  else {
+    const s = style(e);
+    // An element without a box of its own is there when something in it is.
+    if (s?.display === 'contents' && e.nodeName !== 'SLOT') h = ![...e.childNodes].some(c => c.nodeType === 1 ? !ariaHidden(memo, c) : c.nodeType === 3 && drawn(c));
+    else if (s?.visibility !== 'visible' && e.nodeName !== 'SLOT') h = true;
+    else if (e.nodeName !== 'OPTION' && e.nodeName !== 'OPTGROUP' && shut(e)) h = true;
+    else h = away(memo, e);
+  }
+  memo.set(e, h);
+  return h;
+};
+const drawn = t => { const r = document.createRange(); r.selectNode(t); const b = r.getBoundingClientRect(); return b.width > 0 && b.height > 0 };
+const shut = e => { const d = e.parentElement; for (let c = e, p = d; p; c = p, p = p.parentElement) if (p.nodeName === 'DETAILS' && !p.open && !(c.nodeName === 'SUMMARY' && c === p.querySelector(':scope > summary'))) return true; return false };
+const away = (memo, e) => {
+  const m = memo.away ??= new Map();
+  if (m.has(e)) return m.get(e);
+  // A child of a shadow host that no slot takes is not shown.
+  let h = !!e.parentElement?.shadowRoot && !e.assignedSlot;
+  h ||= style(e)?.display === 'none' || e.getAttribute('aria-hidden')?.toLowerCase() === 'true';
+  if (!h) { const p = e.assignedSlot ?? up(e); if (p) h = away(memo, p) }
+  m.set(e, h);
+  return h;
+};
+
+const ids = (e, attribute) => {
+  const root = e.getRootNode(), out = [];
+  for (const id of (e.getAttribute(attribute) ?? '').split(' ').filter(Boolean)) { const x = root.querySelector?.('#' + CSS.escape(id)); if (x && !out.includes(x)) out.push(x) }
+  return out;
+};
+const FROM_CONTENT = new Set(['button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem']);
+const NO_NAME = new Set(['caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'paragraph', 'presentation', 'none', 'strong', 'subscript', 'superscript', 'term', 'time', 'suggestion']);
+const flat = s => s.replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
+const name = (memo, e, hidden) => {
+  const names = hidden ? memo.all ??= new Map() : memo.names ??= new Map();
+  if (names.has(e)) return names.get(e);
+  const n = NO_NAME.has(role(e)) ? '' : flat(part(memo, e, { seen: new Set(), top: true, bare: hidden }));
+  names.set(e, n);
+  return n;
+};
+/** The name of an element, or what it adds to the name of another. `via`: 'ref' for aria-labelledby, 'label' for <label>, 'inside' for content. */
+const part = (memo, e, c) => {
+  if (c.seen.has(e)) return '';
+  // What is hidden counts only when something points at it, and then with all that is in it.
+  const pointed = c.via === 'ref' || c.via === 'label' || c.bare;
+  if (!c.top && ariaHidden(memo, e) && !(pointed && (c.bare || c.via !== 'inside'))) { c.seen.add(e); return '' }
+  const bare = c.bare || (c.via === 'ref' || c.via === 'label') && ariaHidden(memo, e);
+  const r = role(e), n = e.nodeName.toUpperCase();
+  if (c.via !== 'ref' && !c.reffed) {
+    const refs = ids(e, 'aria-labelledby');
+    if (refs.length) { const t = refs.map(x => part(memo, x, { seen: c.seen, via: 'ref', reffed: true })).join(' '); if (t) return t }
+  }
+  // A field inside a label gives its value.
+  if (c.inLabel && !c.top && (c.via === 'inside')) {
+    if (r === 'textbox' || r === 'searchbox') { c.seen.add(e); return 'value' in e ? e.value : e.textContent ?? '' }
+    if (r === 'combobox' || r === 'listbox') { c.seen.add(e); const o = n === 'SELECT' ? [...e.selectedOptions] : [...e.querySelectorAll('[role=option][aria-selected=true]')]; if (n === 'SELECT' && !o.length && e.options.length) o.push(e.options[0]); return !o.length && n === 'INPUT' ? e.value : o.map(x => part(memo, x, { ...c, via: 'inside' })).join(' ') }
+    if (['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter'].includes(r)) { c.seen.add(e); return e.getAttribute('aria-valuetext') ?? e.getAttribute('aria-valuenow') ?? e.getAttribute('value') ?? '' }
+    if (r === 'menu') { c.seen.add(e); return '' }
+  }
+  const label = (e.getAttribute('aria-label') ?? '').trim();
+  if (label) { c.seen.add(e); return label }
+  if (r !== 'presentation' && r !== 'none') {
+    const t = native(memo, e, n, c);
+    if (t !== undefined) { c.seen.add(e); return t }
+  }
+  if (FROM_CONTENT.has(r) || !c.top || n === 'SUMMARY' && c.top) {
+    c.seen.add(e);
+    const t = content(memo, e, { ...c, top: false, via: 'inside', bare, inLabel: true, seen: c.seen });
+    if (c.top ? flat(t) : t) return t;
+  }
+  if (r !== 'presentation' && r !== 'none' || n === 'IFRAME') { c.seen.add(e); const t = e.getAttribute('title') ?? ''; if (t.trim()) return t }
+  c.seen.add(e);
+  return '';
+};
+const labels = (memo, e, c) => [...e.labels ?? []].map(l => part(memo, l, { seen: new Set([e]), via: 'label', inLabel: true })).filter(Boolean).join(' ');
+const native = (memo, e, n, c) => {
+  const title = e.getAttribute('title') ?? '';
+  if (n === 'INPUT' && ['button', 'submit', 'reset'].includes(e.type)) { const v = e.value || ''; if (v.trim()) return v; return e.type === 'submit' ? 'Submit' : e.type === 'reset' ? 'Reset' : title }
+  if (n === 'INPUT' && e.type === 'file') return labels(memo, e, c) || 'Choose File';
+  if (n === 'INPUT' && e.type === 'image') { const l = labels(memo, e, c); if (l) return l; const a = e.getAttribute('alt') ?? ''; return a.trim() ? a : title.trim() ? title : 'Submit' }
+  if (n === 'BUTTON') { const l = labels(memo, e, c); return c.top && l ? l : undefined }
+  if (n === 'OUTPUT') { const l = labels(memo, e, c); return l || title }
+  if (['TEXTAREA', 'SELECT', 'INPUT'].includes(n)) {
+    const l = labels(memo, e, c);
+    if (l) return l;
+    const hint = n === 'TEXTAREA' || n === 'INPUT' && ['text', 'password', 'search', 'tel', 'email', 'url', 'number'].includes(e.type), p = e.getAttribute('placeholder') ?? '';
+    return hint && !title ? p : title;
+  }
+  if (n === 'METER' || n === 'PROGRESS') return labels(memo, e, c) || title;
+  const child = { FIELDSET: 'LEGEND', FIGURE: 'FIGCAPTION', TABLE: 'CAPTION' }[n];
+  if (child) { for (const x of e.children) if (x.nodeName === child) return part(memo, x, { seen: c.seen, via: 'label', inLabel: true }); return n === 'TABLE' && e.getAttribute('summary') ? e.getAttribute('summary') : title }
+  if (n === 'IMG' || n === 'AREA') { const a = e.getAttribute('alt') ?? ''; return a.trim() ? a : title }
+  if (n === 'SVG' || e.ownerSVGElement) for (const x of e.children) if (x.nodeName.toUpperCase() === 'TITLE' && x.ownerSVGElement) return part(memo, x, { seen: new Set(), via: 'inside', inLabel: true, bare: true });
+  if (e.ownerSVGElement && n === 'A') { const t = e.getAttribute('xlink:title') ?? ''; if (t.trim()) return t }
+};
+const generated = (e, which) => {
+  const s = style(e, which), t = s?.content;
+  if (!t || t === 'none' || t === 'normal' || s.display === 'none' || s.visibility === 'hidden') return '';
+  // Texts and attributes only, or it says nothing. What stands after a slash is what is read aloud.
+  let list = t.match(/"(?:[^"\\]|\\.)*"|attr\([^)]*\)|\/|[^\s"/]+/g) ?? [];
+  list = list.slice(list.indexOf('/') + 1);
+  if (list.some(x => x[0] !== '"' && !x.startsWith('attr('))) return '';
+  const out = list.map(x => x[0] === '"' ? x.slice(1, -1).replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_, h, k) => h ? String.fromCodePoint(parseInt(h, 16)) : k) : e.getAttribute(x.slice(5, -1).trim()) ?? '').join('');
+  return (s.display || 'inline') !== 'inline' ? ` ${out} ` : out;
+};
+const content = (memo, e, c) => {
+  const out = [generated(e, '::before')], own = ids(e, 'aria-owns');
+  const add = x => {
+    if (x.nodeType === 3) return out.push(x.textContent ?? '');
+    if (x.nodeType !== 1) return;
+    const block = (style(x)?.display ?? 'inline') !== 'inline' || x.nodeName === 'BR', t = part(memo, x, c);
+    out.push(block ? ` ${t} ` : t);
+  };
+  const slotted = e.nodeName === 'SLOT' ? e.assignedNodes() : [];
+  if (slotted.length) slotted.forEach(add);
+  else {
+    for (const x of e.childNodes) if (!x.assignedSlot && !own.includes(x)) add(x);
+    if (e.shadowRoot) for (const x of e.shadowRoot.childNodes) add(x);
+    own.forEach(add);
+  }
+  out.push(generated(e, '::after'));
+  return out.join('');
+};
+
+// ---- States
+
+const yes = (e, a) => { const v = e.getAttribute(a); return v === null ? undefined : v.toLowerCase() === 'true' };
+const CHECK = new Set(['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem']);
+const SELECT = new Set(['gridcell', 'option', 'row', 'tab', 'rowheader', 'columnheader', 'treeitem']);
+const EXPAND = new Set(['application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem', 'row', 'rowheader', 'tab', 'treeitem', 'columnheader', 'menuitemcheckbox', 'menuitemradio', 'switch']);
+const LEVEL = new Set(['heading', 'listitem', 'row', 'treeitem']);
+const OFF = new Set(['application', 'button', 'composite', 'gridcell', 'group', 'input', 'link', 'menuitem', 'scrollbar', 'separator', 'tab', 'checkbox', 'columnheader', 'combobox', 'grid', 'listbox', 'menu', 'menubar', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'searchbox', 'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem']);
+const READONLY = new Set(['checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox', 'columnheader', 'rowheader', 'searchbox', 'switch', 'treegrid']);
+const checked = e => {
+  if (e.nodeName === 'INPUT' && ['checkbox', 'radio'].includes(e.type)) return e.type === 'checkbox' && e.indeterminate ? 'mixed' : e.checked;
+  if (!CHECK.has(role(e))) return 'error';
+  const v = e.getAttribute('aria-checked');
+  return v === 'true' ? true : v === 'mixed' && role(e) !== 'radio' ? 'mixed' : false;
+};
+const selected = e => e.nodeName === 'OPTION' ? e.selected : SELECT.has(role(e)) && yes(e, 'aria-selected') === true;
+const pressed = e => { const v = role(e) === 'button' && e.getAttribute('aria-pressed'); return v === 'true' ? true : v === 'mixed' ? 'mixed' : false };
+const expanded = e => e.nodeName === 'DETAILS' ? e.open : EXPAND.has(role(e)) && e.hasAttribute('aria-expanded') ? yes(e, 'aria-expanded') : undefined;
+const level = e => /^H[1-6]$/.test(e.nodeName) ? +e.nodeName[1] : LEVEL.has(role(e)) && Number.isInteger(+e.getAttribute('aria-level')) ? Math.max(0, +e.getAttribute('aria-level')) : 0;
+const nativeOff = e => {
+  if (!['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP'].includes(e.nodeName)) return false;
+  if (e.hasAttribute('disabled') || e.nodeName === 'OPTION' && e.closest('optgroup[disabled]')) return true;
+  const set = e.closest('fieldset[disabled]');
+  // The first legend of a disabled group stays usable.
+  if (set) { const legend = set.querySelector(':scope > legend'); if (!legend?.contains(e)) return true; return !!set.parentElement?.closest('fieldset[disabled]') }
+  return false;
+};
+const off = (e, below = false) => {
+  if (!e) return false;
+  if (nativeOff(e)) return true;
+  const v = (below || OFF.has(role(e))) && e.getAttribute('aria-disabled')?.toLowerCase();
+  return v === 'true' ? true : v === 'false' ? false : off(up(e), true);
+};
+
+const seen = e => {
+  const s = style(e);
+  if (!s) return true;
+  if (!e.checkVisibility() || s.visibility !== 'visible') return false;
+  return true;
+};
+const visible = e => {
+  const s = style(e);
+  if (!s) return true;
+  if (s.display === 'contents') {
+    for (const c of e.childNodes) {
+      if (c.nodeType === 1 && visible(c)) return true;
+      if (c.nodeType === 3) { const r = document.createRange(); r.selectNode(c); const b = r.getBoundingClientRect(); if (b.width > 0 && b.height > 0) return true }
+    }
+    return false;
+  }
+  if (!seen(e)) return false;
+  const b = e.getBoundingClientRect();
+  return b.width > 0 && b.height > 0;
+};
+
+// ---- Finding
+
+const NEEDS = { checked: CHECK, pressed: new Set(['button']), expanded: EXPAND, level: LEVEL, selected: SELECT };
+const byRole = (c, root, p) => {
+  for (const k of ['checked', 'pressed', 'expanded', 'level', 'selected']) if (p.text && p.options[k] !== undefined && !NEEDS[k].has(p.role)) throw new Error(`"${k}" attribute is only supported for roles: ${[...NEEDS[k]].sort().map(r => `"${r}"`).join(', ')}`);
+  const o = p.options, memo = c.memo;
+  return all(root).filter(e => {
+    if (role(e) !== p.role || !o.hidden && ariaHidden(memo, e)) return false;
+    if (o.checked !== undefined && checked(e) !== o.checked || o.pressed !== undefined && pressed(e) !== o.pressed || o.selected !== undefined && selected(e) !== o.selected) return false;
+    if (o.expanded !== undefined && expanded(e) !== o.expanded || o.level !== undefined && level(e) !== o.level || o.disabled !== undefined && off(e) !== o.disabled) return false;
+    if (o.name === undefined) return true;
+    const n = name(memo, e, !!o.hidden);
+    return o.name.re ? new RegExp(...o.name.re).test(n) : o.name.exact ? n === (o.name.whole ? o.name.text : flat(o.name.text)) : p.part ? n.toLowerCase().includes(flat(o.name.text).toLowerCase()) : n.toLowerCase() === flat(o.name.text).toLowerCase();
+  });
+};
+const labelled = (c, e, test) => {
+  const refs = ids(e, 'aria-labelledby');
+  if (e.hasAttribute('aria-labelledby') && refs.length) return refs.some(x => test(textOf(c.texts, x)));
+  const own = e.getAttribute('aria-label');
+  if (own !== null && own.trim()) return test({ full: own, plain: plain(own), own: [own] });
+  if (e.nodeName === 'INPUT' ? e.type !== 'hidden' : ['BUTTON', 'METER', 'OUTPUT', 'PROGRESS', 'SELECT', 'TEXTAREA'].includes(e.nodeName)) return [...e.labels ?? []].some(l => test(textOf(c.texts, l)));
+  return false;
+};
+const xpath = (root, body) => {
+  const out = [], r = document.evaluate(body.startsWith('/') && root.nodeType !== 9 ? '.' + body : body, root, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
+  for (let n; (n = r.iterateNext());) if (n.nodeType === 1) out.push(n);
+  return out;
+};
+const query = (parts, root, c = { texts: new Map(), memo: new Map() }) => {
+  let now = [root];
+  for (const p of parts) {
+    switch (p.e) {
+      case 'enter': now = now.map(e => e.contentDocument).filter(Boolean); continue;
+      case 'nth': { const x = now[p.n < 0 ? now.length + p.n : p.n]; now = x ? [x] : []; continue }
+      case 'visible': now = now.filter(e => visible(e) === p.yes); continue;
+      case 'has': now = now.filter(e => query(p.parts, e, c).length); continue;
+      case 'has-not': now = now.filter(e => !query(p.parts, e, c).length); continue;
+      case 'has-text': { const t = tester(p.value); now = now.filter(e => t(textOf(c.texts, e))); continue }
+      case 'has-not-text': { const t = tester(p.value); now = now.filter(e => !t(textOf(c.texts, e))); continue }
+      case 'and': { const other = new Set(query(p.parts, root, c)); now = now.filter(e => other.has(e)); continue }
+      case 'or': now = sorted([...now, ...query(p.parts, root, c)], root); continue;
+    }
+    const out = new Set();
+    for (const r of now) for (const e of start(c, r, p)) out.add(e);
+    now = [...out];
+  }
+  return now;
+};
+const start = (c, root, p) => {
+  switch (p.e) {
+    case 'css': return cssAll(c, root, p.css);
+    case 'light': return root.querySelectorAll(p.body);
+    case 'xpath': return xpath(root, p.body);
+    case 'text': case 'by-text': { const t = tester(p.value); if (p.value.own && !p.value.text) return all(root).filter(e => !skipped(e) && t(textOf(c.texts, e))); return all(root).filter(e => smallest(c.texts, e, t)) }
+    case 'label': { const t = tester(p.value); return all(root).filter(e => labelled(c, e, t)) }
+    case 'attr': return all(root).filter(e => e.hasAttribute(p.name) && value(p.value, e.getAttribute(p.name)));
+    case 'role': return byRole(c, root, p);
+  }
+};
+
+/** The field that a label belongs to, or the button around something. */
+const field = e => e.matches('input, textarea, select') || e.isContentEditable ? e : e.closest('label')?.control ?? e;
+const button = e => e.matches('input, textarea, select') || e.isContentEditable ? e : e.closest('button, [role=button], a, [role=link]') ?? e;
+const readonly = e => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.nodeName)) return e.hasAttribute('readonly');
+  if (READONLY.has(role(e))) return e.getAttribute('aria-readonly') === 'true';
+  if (e.isContentEditable) return false;
+  throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
+};
+
+// ---- What the engine asks
+
+const fits = on => query(parse(on), document);
+const few = s => s.length > 100 ? s.slice(0, 99) + '\u2026' : s;
+/** Two that fit are a mistake: the wrong one would be used without a word. */
+const only = on => { const l = fits(on); if (l.length > 1) throw new Error(`strict mode violation: ${few(on)} resolved to ${l.length} elements. Say which one, as with >> nth=0`); return l[0] ?? null };
+const FORMS = ['INPUT', 'TEXTAREA', 'SELECT'];
+const READ = {
+  text: e => e.textContent, inner: e => e.innerText ?? e.textContent, html: e => e.innerHTML, tag: e => e.localName,
+  value: e => { e = field(e); return FORMS.includes(e.nodeName) ? e.value : null },
+  visible, enabled: e => !off(button(e)), editable: e => { e = field(e); try { return !readonly(e) && !off(e) } catch { return false } },
+  checked: e => { const c = checked(field(e)); return c === 'error' ? null : c === true },
+  box: e => {
+    if (!visible(e)) return null;
+    const b = e.getBoundingClientRect();
+    let { x, y } = b;
+    for (let d = e.ownerDocument.defaultView?.frameElement; d; d = d.ownerDocument.defaultView?.frameElement) { const r = d.getBoundingClientRect(); x += r.x + d.clientLeft; y += r.y + d.clientTop }
+    return { x, y, width: b.width, height: b.height };
+  },
+};
+return {
+  one(on) { const e = only(on); if (!e) throw new Error(`nothing fits ${few(on)}`); return e },
+  all: fits, field, isOn: e => checked(field(e)) === true,
+  /** `true`, or what is missing for it. */
+  state(on, state) {
+    if (state === 'attached') return fits(on).length > 0 || 'nothing fits it';
+    if (state === 'detached') return !fits(on).length || 'it is still there';
+    if (state === 'hidden') { const e = fits(on)[0]; return !e || !visible(e) || 'it is still visible' }
+    if (state === 'visible') { const e = fits(on)[0]; return !e ? 'nothing fits it' : visible(e) || 'it is there, but not visible' }
+    let e = only(on);
+    if (!e) return 'nothing fits it';
+    if (state === 'there') return true;
+    if (!visible(e)) return 'it is there, but not visible';
+    if (state === 'seen') return true;
+    if (off(state === 'editable' ? field(e) : button(e))) return 'it is disabled';
+    if (state === 'editable') { e = field(e); if (e.hasAttribute('readonly')) return 'it is read-only' }
+    return true;
+  },
+  /** How many fit, and of the first ones what is asked for: a word of `READ`, or @ and the name of an attribute. */
+  read(on, what, most) {
+    const l = most ? fits(on) : [only(on)].filter(Boolean);
+    return { count: l.length, found: what.length ? l.slice(0, most || 1).map(e => Object.fromEntries(what.map(w => [w, w[0] === '@' ? e.getAttribute(w.slice(1)) : READ[w](e) ?? null]))) : [] };
+  },
+};
+})()"####
