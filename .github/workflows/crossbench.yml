@@ -1,0 +1,62 @@
+# Is our runner of browserbench.org right? crossbench is the runner of Chromium's own developers (https://chromium.googlesource.com/crossbench). It knows Chrome,
+# Edge, Firefox and Safari, but none of the light browsers. So here both run the same test with the same Chrome on the same computer, in turns.
+name: crossbench
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How often each of the two runs
+        default: '3'
+        type: choice
+        options: ['1', '2', '3']
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: speedometer, folder: Speedometer, name: speedometer_3.1 }
+          - { test: jetstream, folder: JetStream, name: jetstream_3.0 }
+    steps:
+      - name: Stop unless the repository is public
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: crossbench at one fixed commit
+        run: |
+          python3 -m venv ../cb && ../cb/bin/pip install -q "git+https://chromium.googlesource.com/crossbench@7e6c3655d978b93befd06ab22c517a99044ea5ca"
+          google-chrome --version
+          node fetch.mjs playwright three
+      - name: In turns
+        env:
+          TEST: ${{ matrix.test }}
+          FOLDER: ${{ matrix.folder }}
+          NAME: ${{ matrix.name }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          mkdir -p results
+          node -e 'import("./browserbench/run.mjs").then(async r => r.get((await import("./browserbench/tests.mjs")).TESTS[process.env.TEST], "../browserbench.org"))'
+          for i in $(seq "$ROUNDS"); do
+            node browserbench/run.mjs --test "$TEST" --browser chrome --from ../browserbench.org --out "results/ours-$i.jsonl"
+            ../cb/bin/cb "$NAME" --browser=/usr/bin/google-chrome --headless --env-validation=warn --network="../browserbench.org/$FOLDER" --out-dir="results/crossbench-$i" > "results/crossbench-$i.txt" 2>&1 || { tail -40 "results/crossbench-$i.txt"; exit 1; }
+            grep -iE "score" "results/crossbench-$i.txt" | tail -5
+          done
+          find results -name '*.csv' | head; for f in $(find results -name "$NAME*.csv" | sort); do echo "$f"; head -c 1500 "$f"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: crossbench-${{ matrix.test }}
+          path: results
+          retention-days: 90

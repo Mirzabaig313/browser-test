@@ -1,6 +1,6 @@
 // The engine in engine/ of this repository, made by the people who made this benchmark. It waits for the result itself, in one start of the program.
 // --real-time: usually it moves the clock of a page on instead of waiting for timers. Here that would make a wrong result, so it is off.
-// Without the compiler for scripts, as on a person's computer: see METHODS.md. The limits are those of the test; the others have none of their own.
+// Without the compiler for scripts, as on a person's computer: see METHODS.md. The time is that of the test, the memory the most that Blood Browser can be given too.
 import { createInterface } from 'node:readline';
 
 export default {
@@ -8,7 +8,7 @@ export default {
   start: async o => ({
     page: async () => ({
       play: (url, code, limit) => new Promise((yes, no) => {
-        const c = o.start(o.where('owl-engine'), [url, '--real-time', '--size', '1280x720', '--seconds', `${limit}`, '--script-seconds', `${limit}`, '--memory', '4000', '--script', code], { JSC_useJIT: '0' }, 'pipe'), out = [];
+        const c = o.start(o.where('owl-engine'), [url, '--real-time', '--size', '1280x720', '--seconds', `${limit}`, '--script-seconds', `${limit}`, '--memory', '1536', '--script', code], { JSC_useJIT: '0' }, 'pipe'), out = [];
         createInterface({ input: c.stdout }).on('line', l => out.push(l));
         c.on('error', no);
         c.on('close', () => {
