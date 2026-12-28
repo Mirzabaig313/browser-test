@@ -1,0 +1,23 @@
+[package]
+name = "owl-box"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Closes the page process in on Linux, and unpacks the data of its script engine"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# Exact versions: a new one is a decision, not an accident.
+[dependencies]
+libc = "=0.2.192"
+# Pure Rust, MIT.
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"

@@ -1,0 +1,32 @@
+#!/bin/bash
+# linux/build.sh TARGET   what the page process needs on Linux besides Blood, into linux/lib: JavaScriptCore with its ICU, our file beside it, and the closed box.
+# JavaScriptCore is taken ready made from the builds of the Bun project (github.com/oven-sh/WebKit), in one exact version by its checksum. It is LGPL.
+set -euo pipefail
+cd "$(dirname "$0")"; mkdir -p "$1" lib; T=$(cd "$1" && pwd)
+[ "$(uname -m)" = x86_64 ] || { echo "the page process is only built for x86-64 on Linux so far"; exit 1; }
+version=autobuild-8e45fbef9987e03ebeee8522700658be707492d2; name=bun-webkit-linux-amd64-hardened
+sum=70190c7ab070be3d151250166e5f99f2f1be619d1a57f138bfbb2a37daf62c26; W="$T/${sum:0:16}"
+if [ ! -f "$W/ready" ]; then
+  rm -rf "$W"; mkdir -p "$W"
+  curl -fsSL --retry 4 -o "$W/it.tar.gz" "https://github.com/oven-sh/WebKit/releases/download/$version/$name.tar.gz"
+  echo "$sum  $W/it.tar.gz" | sha256sum -c -
+  tar xzf "$W/it.tar.gz" -C "$W" --strip-components=1 bun-webkit/include bun-webkit/lib; rm "$W/it.tar.gz"; touch "$W/ready"
+fi
+for a in JavaScriptCore WTF bmalloc icui18n icuuc icudata; do cp -lf "$W/lib/lib$a.a" lib/ 2> /dev/null || cp -f "$W/lib/lib$a.a" lib/; done   # Blood takes no symbolic links
+# This part of ICU does not say that it needs no stack that can be run, and then the whole program would get one.
+mark=$(ar t lib/libicudata.a | grep '_dat\.o$'); rm -rf "$T/mark"; mkdir "$T/mark"
+(cd "$T/mark" && ar x "$W/lib/libicudata.a" && objcopy --add-section .note.GNU-stack=/dev/null "$mark" && ar rcs libicudata.a ./*.o)
+rm lib/libicudata.a; mv "$T/mark/libicudata.a" lib/; rm -r "$T/mark"
+# The allocator it is built for: mimalloc (MIT), version 3.7.3. Git checks what it gets against the number.
+M="$T/mimalloc"; commit=b6d7aea7fb5715860553ed358d8beccab6de7902
+if [ "$(git -C "$M" rev-parse HEAD 2> /dev/null)" != $commit ]; then
+  rm -rf "$M"; git init -q "$M"; git -C "$M" fetch -q --depth 1 https://github.com/microsoft/mimalloc $commit; git -C "$M" checkout -q $commit
+fi
+"${CC:-clang-19}" -std=c11 -O2 -fPIC -march=haswell -DNDEBUG -DMI_STATIC_LIB -ftls-model=local-exec -fno-builtin-malloc -I"$M/include" -c "$M/src/static.c" -o "$T/mimalloc.o"
+# Its headers need clang 19 or newer.
+for part in script alone; do "${CXX:-clang++-19}" -std=c++23 -O2 -fPIC -fno-exceptions -fno-rtti -fno-strict-aliasing -ffunction-sections -march=haswell -Wno-everything \
+  -DNDEBUG -DSTATICALLY_LINKED_WITH_JavaScriptCore=1 -DSTATICALLY_LINKED_WITH_WTF=1 -DSTATICALLY_LINKED_WITH_BMALLOC=1 -DU_STATIC_IMPLEMENTATION \
+  -I"$W/include" -I"$W/include/JavaScriptCore" -I"$W/include/wtf" -I"$M/include" -c $part.cpp -o "$T/$part.o"; done
+rm -f lib/libowl_*.a; ar rcs lib/libowl_script.a "$T/script.o"; ar rcs lib/libowl_alone.a "$T/alone.o" "$T/mimalloc.o"
+cargo build --release --locked --manifest-path ../../box/Cargo.toml --target-dir "$T/box"
+cp "$T/box/release/libowl_box.a" lib/
