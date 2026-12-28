@@ -7,9 +7,8 @@ import { createServer } from 'node:http';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { where } from '../fetch.mjs';
 import { deadline, round, sleep } from '../lib/tools.mjs';
-import { computer, helpers, open, versions } from '../run.mjs';
+import { computer, helpers, open, versions, where } from '../run.mjs';
 import { play, TESTS } from './tests.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
