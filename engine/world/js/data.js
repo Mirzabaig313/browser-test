@@ -2,6 +2,8 @@
 
 const bytesOf = (x) => x instanceof ArrayBuffer || x instanceof SharedArrayBuffer_ ? new Uint8Array(x.detached ? 0 : x) : ArrayBuffer.isView(x) ? x.buffer.detached ? new Uint8Array(0) : new Uint8Array(x.buffer, x.byteOffset, x.byteLength) : null;
 const SharedArrayBuffer_ = W.SharedArrayBuffer ?? class {};
+// Shared memory is there for modules of WebAssembly that ask for it, used by one thread. Its class is for pages apart from all others, which we do not have yet.
+delete W.SharedArrayBuffer;
 const utf8 = (s) => new Uint8Array(native.encode(s));
 const textFrom = (b, label = 'utf-8') => b.byteLength ? native.decode(b, label, false, false, 0, false) : '';
 /** Text whose first bytes say more about its encoding than `label` does. */

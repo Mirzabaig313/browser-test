@@ -21,7 +21,7 @@ FILES = {
     "/order": (HTML, """<script src=log.js></script><script>l('inline')</script><script defer src=b.js></script><script src=a.js></script>
 <script type=module>l('module')</script><script>document.addEventListener('DOMContentLoaded',()=>l('ready'));addEventListener('load',()=>{l('load');out.textContent=all.join(' ')});l('last')</script><p id=out>"""),
     "/modules": (HTML, """<script type=importmap>{"imports":{"three":"/three.js"}}</script><p id=out>
-<script type=module>import { all } from './m.js'; const z = await import('./lazy.js'); let bad = 'none'; try { await import('./broken.js') } catch (e) { bad = e.name } out.textContent = [...all, z.name, bad].join(' ');</script>"""),
+<script type=module>import { all } from './m.js'; const z = await import('./lazy.js'); let bad = 'none'; try { await import('./broken.js') } catch (e) { bad = e.name } const made = await new Function('return import("three")')(); out.textContent = [...all, z.name, bad, typeof made].join(' ');</script>"""),
     "/write": (HTML, "<p>one<script>document.write('<b>two</b><scr'+'ipt>document.write(\"<i>three</i>\")</scr'+'ipt> four')</script> five"),
     "/form": (HTML, """<form action=/sent method=post><label>Name <input name=who></label><select name=kind aria-label=Kind><option>x<option selected>y</select><button name=go value=1>Send</button></form>
 <p id=out></p><script>const l=[];for(const t of 'focus keydown beforeinput input keyup change blur'.split(' '))document.querySelector('input').addEventListener(t,(e)=>{l.push(t);out.textContent=l.join(' ').slice(0,200)});</script>"""),
@@ -146,7 +146,7 @@ TESTS = {
     "written": has("a in true b two c d file late next"), "drawing": has("text"), "reactions": has("detached, in 1, out 1, moved 1"),
     "body": has("load", "hash", "message 1", "error true"), "refresh": has("Get"), "refresh1": has("Get"), "refresh0": has("stays"), "forged": forged, "broken-language": pressed,
     "ahead": ahead, "bbox": has("5,5,10,10 5,5,10,10 0,0,0,0"), "headwrite": has("H:title,script,meta B:u,text,link,rest,script ki1"),
-    "order": has("inline a last b module ready load"), "modules": has("2 3 m.js lazy SyntaxError"), "write": has("onetwothree four five"), "form": form, "endless": has("after"),
+    "order": has("inline a last b module ready load"), "modules": has("2 3 m.js lazy SyntaxError object"), "write": has("onetwothree four five"), "form": form, "endless": has("after"),
     "promises": lambda a, t: [] if a.ask("open", url=BASE + "/later").count("Get") else ["another page after it"], "greedy": lambda a, t: has("more than it may")(a, t) + has("Get")(a, a.ask("open", url=BASE + "/later")),
     "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "animated": animated, "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),
     "scopes": has("undefined undefined undefined undefined undefined function function"), "crowd": has("the timer came"), "typed": has("json true 32 2 TypeError TypeError TypeError true"), "streams": has("abcd|ef|true|in parts|one two|TypeError"), "old": has("?a=%E4&b=%80 ?a=%C3%A4"),

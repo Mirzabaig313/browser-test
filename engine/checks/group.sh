@@ -17,7 +17,7 @@ beside() { for x in "${many[@]}"; do wait "${x%%:*}" || code=1; cat "$X/${x#*:}.
 many=()
 case $group in
   page) g pages 300 python3 -I $W/pages.py "$K"; [ ! -f $W/read.py ] || g read 300 python3 -I $W/read.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; [ ! -f $W/scripts.py ] || g scripts 300 python3 -I $W/scripts.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/later.py ] || g later 300 python3 -I $W/later.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
-        g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
+        [ ! -f $W/wasm.py ] || g wasm 60 python3 -I $W/wasm.py "$R"; g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
         [ "$(uname)" != Linux ] || { g cost 120 python3 -I page/checks/cost.py "$K" https://github.com/ https://en.wikipedia.org/wiki/Web_browser; cat "$X/cost.txt"; }
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
   look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g pdf 200 python3 -I $W/pdf.py "$K" "$X/pdf"; g hand 300 python3 -I $W/hand.py "$K"; [ ! -f $W/canvas.py ] || g canvas 300 python3 -I $W/canvas.py "$K" ;;
@@ -62,8 +62,8 @@ case $group in
         g web 2300 python3 -I world/checks/websites.py "$K" "$CHROME" "$X/web.json" --from "${more%-*}" --to "${more#*-}" ${LIGHTPANDA:+--beside "$LIGHTPANDA"}; cat "$X/web.txt" ;;
   public) n=${more%%:*}; o=${more#"$n"}; case $more in *[!a-z0-9,:=-]*|"") echo "public:NUMBERS or public:NUMBERS:pictures=90"; exit 2 ;; esac
         a=(); for x in ${o//:/ }; do a+=("--${x%%=*}"); [ "$x" = "${x#*=}" ] || a+=("${x#*=}"); done
-        # public:three-0-19: examples of three.js that nobody has chosen, from its repository.
-        case $n in three-*) n=${n#three-}; F=$(mktemp -d); git -c advice.detachedHead=false clone -q --depth 1 --branch r188 --filter=blob:none --sparse https://github.com/mrdoob/three.js "$F/t" && git -C "$F/t" sparse-checkout set build examples || exit 1; a+=(--three "$F/t") ;; esac
+        # public:three-0-19: examples of three.js that nobody has chosen, from its repository; three-gpu-0-19 or three-gl-0-19: of one kind.
+        case $n in three-*) n=${n#three-}; case $n in gl-*|gpu-*) a+=(--kind "${n%%-*}"); n=${n#*-} ;; esac; F=$(mktemp -d); git -c advice.detachedHead=false clone -q --depth 1 --branch r188 --filter=blob:none --sparse https://github.com/mrdoob/three.js "$F/t" && git -C "$F/t" sparse-checkout set build examples || exit 1; a+=(--three "$F/t") ;; esac
         [ "$(uname)" != Linux ] || { sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers >> "$X/apt.txt" 2>&1; VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp*.json | head -1); export VK_ICD_FILENAMES; }
         g run 2300 python3 stage/checks/public/run.py "$R" "$X/public" "$n" --chrome "$CHROME" "${a[@]}"; g compare 300 node stage/checks/public/look.mjs "$X/public"; cat "$X/run.txt" "$X/compare.txt"
         log show --last 40m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;

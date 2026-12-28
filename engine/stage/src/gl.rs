@@ -292,10 +292,17 @@ impl Gl {
                 lib, find, error: either(c"eglGetError", c"EGL_GetError")?, display: null_mut(), contexts: vec![], current: usize::MAX, functions: [vec![], vec![]], lists: [vec![], vec![]],
                 others: Default::default(), fences: HashMap::new(), last_fence: 0, points: 1 << 27, marks: vec![], paced: None, asleep: false, unmade: vec![], ran: None, watched: None,
             };
-            let open: extern "C" fn(i32, *mut c_void, *const i32) -> *mut c_void = std::mem::transmute(g.function("eglGetPlatformDisplayEXT")?);
             // ANGLE's platform, on Metal or on Vulkan without a screen.
-            let how: &[i32] = if cfg!(target_os = "macos") { &[0x3203, 0x3489, NONE] } else { &[0x3203, 0x3450, 0x348F, 0x34A5, NONE] };
-            g.display = open(0x3202, null_mut(), how.as_ptr());
+            g.display = if cfg!(target_os = "macos") {
+                let open: extern "C" fn(i32, *mut c_void, *const i32) -> *mut c_void = std::mem::transmute(g.function("eglGetPlatformDisplayEXT")?);
+                open(0x3202, null_mut(), [0x3203, 0x3489, NONE].as_ptr())
+            } else {
+                let open: extern "C" fn(i32, *mut c_void, *const isize) -> *mut c_void = std::mem::transmute(g.function("eglGetPlatformDisplay")?);
+                // Over Vulkan it leaves clip distances out as soon as there are shaders for geometry, which WebGL does not have.
+                // ANGLE reads this list again later, so it stays.
+                let more = Box::leak(Box::new([c"supportsClipCullDistanceInGSAndTS".as_ptr(), null()]));
+                open(0x3202, null_mut(), [0x3203, 0x3450, 0x348F, 0x34A5, 0x3466, more.as_ptr() as isize, NONE as isize].as_ptr())
+            };
             let start: extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32 = std::mem::transmute(g.function("eglInitialize")?);
             if g.display.is_null() || start(g.display, null_mut(), null_mut()) == 0 {
                 return Err("ANGLE did not start".into());

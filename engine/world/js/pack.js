@@ -44,6 +44,7 @@ const pack = (x, list, away) => {
     if (tag === 'ImageData' && typeof ImageData === 'function' && x instanceof ImageData) { const c = add(x, ['image', null, x.width, x.colorSpace]); c[1] = put(x.data); return at; }
     // A picture is copied where it lies.
     if (drawn(x)) { add(x, loadStage().away(x, false)); return at; }
+    if (tag === 'SharedArrayBuffer' || tag === 'WebAssembly.Memory') fail('DataCloneError', 'shared memory is only for one thread here');
     if (x instanceof MessagePort || x instanceof Node || x instanceof EventTarget || x instanceof Event || own.call(x, 'o$e') || x instanceof WeakMap || x instanceof WeakSet || x instanceof WeakRef || x instanceof Promise || tag === 'Generator' || Object.keys(x).some((k) => k.startsWith('o$'))) fail('DataCloneError', `${tag} cannot be copied`);
     const c = add(x, ['object', null]); c[1] = fields(x); return at;
   };

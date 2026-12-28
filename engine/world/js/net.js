@@ -421,5 +421,13 @@ define(W, '__owl_import', { value: (base, name, options) => {
     then.call(askingFor({ nonce }, from, () => native.module(`import * as m from ${stringify(url)}; __owl_have(${id}, m);`, `owl:import-${id}`, base)), undefined, (e) => { found.delete(id); p.no(lostWhy(e)); });
   } catch (e) { p.no(e); } return p.promise;
 } });
+// `import(` in code that a script makes with `Function` and its kin: names of an import map are known there too. A direct `eval` has to stay the real one.
+for (const f of [function () {}, function* () {}, async () => {}, async function* () {}]) {
+  const p = Object.getPrototypeOf(f), C = p.constructor, { name } = C, F = { [name]: function (...a) {
+    if (a.length) { let b = str(a.pop()); if (/\bimport\s*\(/.test(b)) b = native.source(utf8(b), 'utf-8', host ? location.href : document.baseURI); a = [...a.map(str), b]; }
+    return Reflect.construct(C, a, new.target === undefined || new.target === F ? C : new.target); } }[name];
+  define(F, 'prototype', { value: p, writable: false }); define(F, 'length', { value: 1, configurable: true }); define(p, 'constructor', { value: F, writable: name === 'Function', configurable: true });
+  if (name === 'Function') define(W, 'Function', { value: F, writable: true, configurable: true });
+}
 define(W, '__owl_have', { value: (id, m) => { const p = found.get(id); found.delete(id); if (p) p.yes(m); } });
 define(W, '__owl_meta', { value: (url) => { url = url.replace(/#owl-script-\d+$/, ''); let m = metas.get(url); if (!m) { m = Object.create(null); m.url = url; const resolve = (s) => { try { return native.resolve(str(s), url); } catch (e) { throw new TypeError(e.message); } }; m.resolve = resolve; metas.set(url, m); } return m; } });

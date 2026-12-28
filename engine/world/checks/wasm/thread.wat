@@ -1,0 +1,5 @@
+(module (import "js" "memory" (memory 1 4 shared))
+  (func (export "add") (param i32) (loop $l (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1))) (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))))
+  (func (export "wait") (param i64) (result i32) (memory.atomic.wait32 (i32.const 4) (i32.const 0) (local.get 0)))
+  (func (export "wake") (result i32) (i32.atomic.store (i32.const 4) (i32.const 1)) (memory.atomic.notify (i32.const 4) (i32.const 10)))
+  (func (export "read") (result i32) (i32.atomic.load (i32.const 0))))

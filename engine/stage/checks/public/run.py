@@ -8,6 +8,7 @@ KEEPER: the folder with owl-keeper, owl-world and libowl_stage.dylib. PAGES: num
 --pictures N: no picture follows after N, in both, to tell movement from a fault.
 --show SELECTOR: this element is brought into the window first.
 Ours and Chrome take turns in who opens a page first; --other-first: the other way round.
+--kind gl or gpu: with --three only the examples with WebGL or WebGPU, counted for themselves.
 --three FOLDER: not pages.json, but the examples of three.js from this copy of its repository, served by this program: see `examples`.
 OUT gets ours/N.json and N.png, chrome/N.json and N.png. `look.mjs OUT` compares, writes table.json and makes sheets to look at: whether a scene
 is there is for eyes to say, not for this program. One page after the other, so that no website has more of it than of one visitor.
@@ -37,6 +38,11 @@ if "--chrome" in args:
     i = args.index("--chrome")
     chrome = args[i + 1]
     del args[i:i + 2]
+kind = ""
+if "--kind" in args:
+    i = args.index("--kind")
+    kind = args[i + 1]
+    del args[i:i + 2]
 three = None
 if "--three" in args:
     i = args.index("--three")
@@ -60,7 +66,7 @@ def examples(folder):
     step = next(s for s in range(int(len(l) * .618), 2 * len(l)) if math.gcd(s, len(l)) == 1)
     names = [l[k * step % len(l)] for k in range(len(l))]
     print(len(l), "examples", flush=True)
-    return [{"n": k, "kind": "three-gpu" if n.startswith("webgpu") else "three-gl", "name": n, "url": f"http://127.0.0.1:{s.server_port}/examples/{n}.html"} for k, n in enumerate(names)]
+    return [{"n": k, "kind": "three-gpu" if n.startswith("webgpu") else "three-gl", "name": n, "url": f"http://127.0.0.1:{s.server_port}/examples/{n}.html"} for k, n in enumerate(n for n in names if n.startswith("web" + kind))]
 
 
 if three:
@@ -68,6 +74,11 @@ if three:
     json.dump(pages, open(os.path.join(os.makedirs(out, exist_ok=True) or out, "pages.json"), "w"), indent=0)
 numbers = []
 for part in (args[2] if len(args) > 2 else "0-39").split(","):
+    # With --three also by its name, chosen by hand then.
+    if not part[0].isdigit():
+        pages.append({"n": len(pages), "kind": "three", "name": part, "url": pages[0]["url"].rsplit("/", 1)[0] + f"/{part}.html"})
+        json.dump(pages, open(out + "/pages.json", "w"), indent=0)
+        part = str(len(pages) - 1)
     a, _, b = part.partition("-")
     numbers += range(int(a), int(b or a) + 1)
 for d in ("ours", "chrome"):

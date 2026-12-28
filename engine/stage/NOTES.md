@@ -283,6 +283,19 @@ do its work. `mapAsync` of a page is not covered. Tests that need a real card ar
 **What the JIT would change.** Scripts that compute something for each of many points in each picture. Point cloud of PlayCanvas: `open` takes 4.2 s without, 1.8 s with it. `webgpu_lod_transition` of three.js: 50 to 60 ms for a picture without,
 18 ms with it, Chrome 17 ms. Both can be used without. In the second about 29 % of the time of the main thread is spent waiting for the other thread in `destroy`, for the canvas texture of the last picture. That is ours, and open.
 
+**Examples of three.js with WebGPU** (`--kind gpu`, numbers 0 to 79 of 225, chosen by the rule in run.py, r188, Apple M4, 28 December 2026, beside Chrome with its card). The scene of 74 is the one Chrome shows,
+judged by eye; 17 of those that differed were tried again with the same number of pictures: movement, or texts and panels of the page, are the cause in 16. In `compute_particles_rain` the drops fall in other places; why is not proved. The other six:
+
+| Example | What happens | Cause |
+|---|---|---|
+| `tsl_editor` | its picture stayed black | `import()` in code made with `Function` did not know the import map; repaired, not tried again on a Mac yet |
+| `struct_drawindirect` | draws nothing | It asks for more instances in an indirect draw than its buffers have. The WebGPU library draws nothing then, Chrome draws. The check cannot be switched off alone: it also guards indices. |
+| `impostors` | black | needs more than the 500 MB of graphics memory a page may have (Chrome: 1.45 GB for all) |
+| `generator_city`, `postprocessing_ssr_stochastic`, `meshlets_instanced` | the page is ended | more than the 1012 MB a page may have in all (Chrome: 1.2, 2.4 and 1.7 GB); the first also makes shaders for longer than 5 s |
+
+Modules of WebAssembly in real pages, each with the picture of Chrome: Draco, Basis and KTX2, meshopt, Rapier, Ammo, Jolt. Without the JIT the physics is slow: 50 pictures of a heap of bodies take 12 (Rapier) and 18 s
+(Jolt), in Chrome 3 and 2 s.
+
 ## Licences
 
 `owl-stage` itself is under MIT or Apache-2.0, as you like, as the rest of the engine. Everything it is built from may be used with it: MIT, Apache-2.0, or a choice with one of them (wgpu, naga, image, png, gif, zune-jpeg, serde, half, objc2 …);

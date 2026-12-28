@@ -202,6 +202,9 @@ fn tune() needs { owl.world.frame.Sys } {
     // Each call of a function of ours lets go of its lock, and a collection beside the script then goes on for so long that much of what is
     // made in the meantime is kept: some MB more on big pages, and no time won.
     let _ = owl.world.frame.Sys.setenv(c"JSC_useConcurrentGC", c"0", 0)
+    // Modules of WebAssembly that were made for several threads also run in one, but only with shared memory. Scripts do not get its class, see data.js.
+    // The engine on Linux has it from the start.
+    if !std.os.linux() { let _ = owl.world.frame.Sys.setenv(c"JSC_useSharedArrayBuffer", c"1", 0) }
     // It collects again when the heap is this much larger, not 1.2 times: a tenth less time, 15 MB more on the heaviest page, nothing on others.
     let _ = owl.world.frame.Sys.setenv(c"JSC_miniVMHeapGrowthFactor", c"1.4", 0)
 }

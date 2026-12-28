@@ -91,11 +91,22 @@ Empty page: 11.7 MB, 25 ms (Lightpanda 18.5 MB, 2 ms). React application with 20
 - JavaScriptCore cannot stop a loop of WebAssembly that calls nothing. When a worker does not end within 3 s, the page is ended and says so.
 - A thread stays for the next worker, because what the runtime of Blood keeps for each thread (48 KB) does not come back: 1,000 workers one after the other take 16 MB in all.
 - The clock of the page jumps over waiting only when all workers rest, and takes their timers along. When the page is finished, workers get no timers either.
-- `hardwareConcurrency` still says 1 in workers. No `SharedArrayBuffer`, so no threads of WebAssembly.
+- `hardwareConcurrency` still says 1 in workers. No `SharedArrayBuffer`, so no threads of WebAssembly, see below.
 - `checks/threads.py` has pages that mean harm: workers made and dropped in a loop, endless ones, endless and huge messages, workers that start workers.
 - A worker from a `data:` address belongs to no website. That is decided in JavaScript, so it is right for ordinary pages but no wall.
 - `WebAssembly.compile` and `instantiate` compile at once, as a task: JavaScriptCore would tell the end of its own compiling to the run loop of the main thread, which does not run here.
-- No `OffscreenCanvas` in workers.
+- `OffscreenCanvas` in workers draws with WebGL and WebGPU.
+
+## WebAssembly
+
+Interpreted, like the scripts. `checks/wasm.py` runs small modules of our own (`checks/wasm/*.wat`), and with the program of Chrome the same ones there.
+
+- There, and run: loading while it streams, exceptions of both kinds, tail calls, 64 bit numbers and memories, several memories, SIMD and relaxed SIMD, references and tables, struct and array (GC), waiting for a promise (JSPI).
+- **Missing: threads.** Memory cannot be shared between a page and its workers. JavaScriptCore of a Mac has no public way for it; on Linux it could be built. `crossOriginIsolated` is always false and `SharedArrayBuffer` is not there, also
+  when the server asks for them with its headers, so programs with two ways take the one without threads. Tried with ONNX Runtime on Linux: its only module declares shared memory and runs with one thread.
+- A module that declares shared memory runs in one thread, as in Chrome (`JSC_useSharedArrayBuffer`). Such a memory cannot be sent with `postMessage`.
+- `import()` in code made with `Function` knows the import map. In a direct `eval` it does not on a Mac: a function of ours in its place would no longer see what is around it.
+- The sum of 16384 products on an Apple M4, best of 7: as a script 0.71 ms, as WebAssembly 0.14 ms, with SIMD 0.04 ms. Chrome, which compiles: 0.10, 0.011 and 0.003 ms.
 
 ## Frames
 
