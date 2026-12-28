@@ -32,6 +32,8 @@ const svgClass = (name) => {
     define(C.prototype, key, { get: Object.getOwnPropertyDescriptor({ get [key]() { const all = more(this).svg ??= {}; return all[key] ??= make(this, key === 'in1' ? 'in' : key, usual); } }, key).get, set: undefined, configurable: true, enumerable: true });
   }
   if (tools.more[name]) mix(C, tools.more[name]);
+  // Its rules count in the whole page, like those of the element of HTML.
+  if (name === 'Style') C.prototype.o$hook = STYLE;
   expose(C, full, svgIsLate(full)); return C;
 };
 /** For the first element of a name. Names that SVG does not have are plain elements of it. */
@@ -292,7 +294,8 @@ const svgTools = () => {
         getExtentOfChar(i) { const a = letterAt(this, i); return new DOMRect(a.x, a.r.y, a.w, a.r.height); }, getRotationOfChar(i) { letterAt(this, i); return 0; },
         getCharNumAtPosition(p = {}) { const r = this.getBBox(), n = lettersOf(this).length; return n && p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y <= r.y + r.height ? Math.floor((p.x - r.x) * n / r.width) : -1; },
       },
-      Style: { get type() { return attr(this, 'type') ?? 'text/css'; }, set type(v) { setAttr(this, 'type', str(v)); }, get media() { return attr(this, 'media') ?? 'all'; }, set media(v) { setAttr(this, 'media', str(v)); } },
+      Style: { get type() { return attr(this, 'type') ?? 'text/css'; }, set type(v) { setAttr(this, 'type', str(v)); }, get media() { return attr(this, 'media') ?? 'all'; }, set media(v) { setAttr(this, 'media', str(v)); },
+        get sheet() { return this.o$x?.sheet ?? null; }, get disabled() { return !!this.sheet?.disabled; }, set disabled(v) { if (this.sheet) this.sheet.disabled = v; } },
       Animation: { get targetElement() { const h = hrefOf(this); return h?.[0] === '#' ? byId(this.o$d, h.slice(1)) : this.parentElement; }, getStartTime() { return 0; }, getCurrentTime() { return 0; }, getSimpleDuration() { fail('NotSupportedError', 'animations of SMIL do not run'); }, beginElement() {}, beginElementAt() {}, endElement() {}, endElementAt() {} },
     },
   };

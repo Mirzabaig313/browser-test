@@ -1206,11 +1206,13 @@ fn Page.share(p: Page, n: u32, least: f32, most: f32, or: f32) -> f32 {
 
 /// The sign beside an item of a list.
 fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { looks.letters.Letters } {
-    let t = p.text_of(x.look)
-    let pen = p.pen(p.s.looks[x.look.to_u64()].text)
-    let up = pen.m.up
     let inside = x.kind == .Mark
-    let base = if inside { x.h } else if x.line != NO_LINE { x.line } else { e.b[0] + e.p[0] + up }
+    // `::marker` may have letters and a color of its own.
+    let own = p.s.looks[x.look.to_u64()].marker
+    let look = if inside || own == 0 { x.look } else { own }
+    let t = p.text_of(look)
+    let up = p.pen(p.s.looks[look.to_u64()].text).m.up
+    let base = if inside { x.h } else if x.line != NO_LINE { x.line } else { e.b[0] + e.p[0] + p.pen(p.s.looks[x.look.to_u64()].text).m.up }
     let (left, right) = (e.b[3] + e.p[3], x.w - e.b[1] - e.p[1])
     let third = std.f32.floor(up * 2.0 / 3.0)
     let size = dot_size(up)

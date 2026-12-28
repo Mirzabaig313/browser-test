@@ -236,6 +236,8 @@ const FULL_COLOR = /^(rgb\(\d+, \d+, \d+\)|rgba\(\d+, \d+, \d+, [\d.]+\))$/;
 /** `computed` takes no short forms apart and knows few ways to write a colour. Where that matters, the engine that lays out is asked. */
 const isUnsure = (e, k, v) => {
   if (k === 'transform' && v && v !== 'none') return true;
+  // Attributes say these too.
+  if (e.o$u === SVG && /^(fill|stroke)/.test(k)) return true;
   if (/color$/.test(k) && v && !FULL_COLOR.test(v)) return true;
   const w = wholeOf(k); if (!w) return false;
   if (w === 'border') { const p = k.split('-'); return !!(saidOf(e, 'border') || saidOf(e, `border-${p[1]}`) || saidOf(e, `border-${p.at(-1)}`)); }

@@ -382,6 +382,8 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         }
         if text[at] == ' ' {
             let w = pen.space
+            // The last space of an element that keeps its lines: what is around both sides decides.
+            let may = t.wraps || at + 1 == end && between
             if pen.kerns && level % 2 == 0 {
                 let a = at
                 while a > x.a.to_u64() && at - a < 4 && (a == at || text[a] & 0xC0 == 0x80) { a -= 1 }
@@ -399,7 +401,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
                 let k = p.tail_at.to_u64()
                 if by != 0.0 && k < p.toks.len() && p.toks[k].kind == WORD && p.joined(p.toks.len()) == k + 1 { p.toks[k].w += by } else { w += by }
             }
-            p.toks.push(Tok { kind: if t.keep_spaces { SPACE } else { BLANK }, look: x.look, level, w: w + t.letter + t.word, breaks: t.wraps, hangs: t.keep_spaces && t.wraps && !t.break_spaces })
+            p.toks.push(Tok { kind: if t.keep_spaces { SPACE } else { BLANK }, look: x.look, level, w: w + t.letter + t.word, breaks: may, hangs: t.keep_spaces && t.wraps && !t.break_spaces })
             at += 1
             continue
         }

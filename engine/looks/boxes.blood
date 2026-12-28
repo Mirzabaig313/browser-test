@@ -528,10 +528,12 @@ fn Page.fill(mut p: Page, n: u32, look: u32, b: u32) needs { looks.letters.Lette
     if p.s.owns[own].item {
         if p.sign(n, look) is .Some(sign) {
             if p.s.texts[p.s.looks[look.to_u64()].text.to_u64()].list_inside {
+                let of = p.s.looks[look.to_u64()].marker
+                if of == 0 { of = look }
                 match sign {
-                    .Text(x) => { let own = p.t.atoms.text(x).to_vec(); f.run.put(own.view_of(), look, p.text_of(look)) }
+                    .Text(x) => { let own = p.t.atoms.text(x).to_vec(); f.run.put(own.view_of(), of, p.text_of(of)) }
                     .Picture(_) => {}
-                    _ => p.sign_in_line(look, sign, mut f)
+                    _ => p.sign_in_line(of, sign, mut f)
                 }
             } else { p.signs.push(sign); p.boxes[b.to_u64()].sign = (p.signs.len() - 1).to_u32() }
         }

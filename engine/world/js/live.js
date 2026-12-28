@@ -105,7 +105,7 @@ const withLive = (given_) => {
   const dragStarts = () => {
     const g = grip; if (!g || Math.abs(hand.x - g.x) + Math.abs(hand.y - g.y) < 4) return undefined; grip = null; if (!g.e.o$c) return undefined; const data = new DataTransfer(); data.o$may = 'uninitialized'; let start;
     const to = isLink(g.e) ? g.e.href : is(g.e, 'img') ? g.e.src : ''; if (to) { data.setData('text/uri-list', to); data.setData('text/plain', to); }
-    return [tell(g.e, 'dragstart', DragEvent, { dataTransfer: data }, (e) => { start = e; }), () => { if (!start || start.o$canceled) return undefined; cargo = { e: g.e, data, over: null, takes: false }; tellNow('drag', {}); return [tell(g.e, 'pointercancel', PointerEvent, { button: 0, cancelable: false })]; }];
+    return [tell(g.e, 'dragstart', DragEvent, { dataTransfer: data }, (e) => { start = e; }), () => { if (!start || start.o$canceled) return undefined; cargo = { e: g.e, data, over: null, takes: false }; tellNow('drag', {}); return [tell(g.e, 'pointercancel', PointerEvent, { button: 0, cancelable: false }), dragOver]; }];
   };
   const dragOver = () => {
     const c = cargo, t = foundAt(hand.x, hand.y), was = c.over, may = c.data.o$may, steps = [dragTell(c.e, 'drag', {})]; let said;

@@ -601,7 +601,7 @@ fn Sheets.at_rule(mut s: Sheets, up: Option<(u32, u32)>, layer: u32, ask: u32, m
             }
             s.sels.within = old
         }
-        11 => if (try s.d.families(mut a)).ok() is .Some(v) { if s.d.r.tok.kind == .Open { s.d.r.next(); s.feature_values(as_text(v), mut a); return } }
+        11 => if (try s.d.families(mut a)).ok() is .Some(v) { if s.d.r.tok.kind == .Open { s.d.r.next(); let low = looks.atoms.small(a.text(as_text(v))); s.feature_values(a.add(low.view_of()), mut a); return } }
         _ => {}
     }
     while !s.d.r.is_end() && !s.d.r.is_sign(';') && !(s.d.r.tok.kind == .Open && s.d.r.tok.c == '{') { if s.d.r.tok.kind == .Close && s.d.r.tok.c == '}' { return }; s.d.r.skip() }
@@ -663,7 +663,7 @@ fn Sheets.font_face(mut s: Sheets, mut a: looks.atoms.Atoms) {
         s.d.r.next()
         if !s.d.r.sign(':') { s.d.r.end_line(); continue }
         match n {
-            0 => if (try s.d.families(mut a)).ok() is .Some(v) { f.family = as_text(v) }
+            0 => if (try s.d.families(mut a)).ok() is .Some(v) { let low = looks.atoms.small(a.text(as_text(v))); f.family = a.add(low.view_of()) }
             1 => f.italic = !s.d.r.is_word("normal")
             2 => {
                 f.open = false

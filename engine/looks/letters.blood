@@ -572,7 +572,9 @@ fn Fonts.chain(mut f: Fonts, a: looks.atoms.Atoms, family: u32, weight: f32, ita
     let key = (family | tongue.to_u32() << 28, std.f32.to_bits(weight) << 1 | (if italic { 1 } else { 0 }))
     if f.chains.lookup(key) is .Some(n) { return n }
     let at = f.chain_faces.len()
-    let names = a.text(family)
+    // Names of fonts are the same however they are capitalised.
+    let small = looks.atoms.small(a.text(family))
+    let names = small.view_of()
     let linux = f.on_linux()
     let (i, from, kind) = (0u64, 0u64, 255u8)
     while i <= names.len {

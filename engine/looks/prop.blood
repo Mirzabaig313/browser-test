@@ -567,22 +567,29 @@ fn Desk.shadow(mut d: Desk, p: Prop) fails { Wrong } {
 
 // Letters.
 
-/// The names of fonts in small letters with commas between them, as one atom.
+/// Fonts that every system has under these words. Only they lose their capitals.
+const USUAL: str = "serif sans-serif monospace cursive fantasy system-ui math"
+
+/// The names of fonts as they are written, with commas between them, as one atom.
 fn Desk.families(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
     let all: Vec<u8> = []
     loop {
         if all.len() != 0 { all.push(',') }
         if d.r.tok.kind == .Text {
-            for c in d.r.text() { if c != ',' { all.push(looks.atoms.low(c)) } }
+            for c in d.r.text() { if c != ',' { all.push(c) } }
             d.r.next()
         } else {
             if d.r.tok.kind != .Ident { fail Wrong {} }
-            let first = true
+            let (from, words) = (all.len(), 0u32)
             while d.r.tok.kind == .Ident {
-                if !first { all.push(' ') }
-                first = false
-                for c in d.r.text() { all.push(looks.atoms.low(c)) }
+                if words != 0 { all.push(' ') }
+                words += 1
+                all.push_bytes(d.r.text())
                 d.r.next()
+            }
+            if words == 1 {
+                let low = looks.atoms.small(all[from..])
+                if looks.atoms.pick(USUAL, low.view_of()) is .Some(_) { all.truncate(from); all.push_bytes(low.view_of()) }
             }
         }
         if all.len() > 4000 { fail Wrong {} }

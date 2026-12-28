@@ -28,6 +28,8 @@ With one: the page as text with numbered links, buttons and fields.
 --no-local         refuses addresses on this computer and in the local network
 --real-time        waits for timers instead of moving the clock of the page
 --for-scripts      other tools, for programs that use pages by selectors, listen to requests and change them. Not for agents
+                   A script from another website that you write into an empty page can reach addresses on this computer and in
+                   the local network; --no-local forbids it
 --with-3d          every page may use the graphics card from its start. Without it a page that wants 3D is opened a second time
 --no-3d            no page gets the graphics card
 --block-ads        sends no requests for advertising and trackers. Off without this; the page is never refused itself

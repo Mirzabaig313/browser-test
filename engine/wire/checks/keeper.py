@@ -42,7 +42,7 @@ if sys.argv[1:2] == ["--page"]:
 
 PROGRAM, ONLY, PART = sys.argv[1], sys.argv[2:], ""
 # Each part fits into two minutes, and all three can run at once. A new check goes into the lightest one.
-PARTS = ["simple told streams early files ads taken frames policy heads", "holes", "slow again fault moved"]
+PARTS = ["simple told streams early files ads taken frames policy heads", "holes", "slow again fault moved sides"]
 if ONLY[:1] == ["--part"]:
     PART = ONLY[1]; n, of = map(int, PART.split("/"))
     if of != len(PARTS) or not 1 <= n <= of: sys.exit(f"there are {len(PARTS)} parts")
@@ -538,6 +538,56 @@ def t_frames():
     r, _, _ = told([{**frame(i + 1, "/f/plain", **{"in": i}), "pause": .25} for i in range(10)], 10); check("frames: at most 8 deep", [ok(r, i) for i in range(1, 11)] == [True] * 8 + [False] * 2, r)
     r, _, _ = told([{**frame(1, "/method", method="POST", kind="text/plain", body="a=1"), "pause": .3}, frame(2, "/method", method="POST", kind="application/json", body="{}"), frame(3, "/method?d", method="DELETE")], 3)
     check("frames: a form leads into one", r[1]["body"] == "POST a=1 text/plain" and r[2]["body"].endswith("application/x-www-form-urlencoded") and r[3]["body"].startswith("GET"), r)
+def t_sides():
+    """Who may reach this computer: a page of it, and the empty page that a script fills. No document of a stranger inside of them, or opened or led to by them."""
+    far = socket.create_server(("::1", 0), family=socket.AF_INET6); port = far.getsockname()[1]; F = f"http://far.test:{port}"; came = []
+    # Everything that a stranger can try. Each try has a name of its own: /side/WHO-HOW.
+    tries = lambda who: f"<p>{who}<img src='{A}/side/{who}-img'><iframe src='{A}/side/{who}-frame'></iframe><script>const n='{A}/side/{who}-';fetch(n+'fetch',{{mode:'no-cors'}}).catch(()=>0);try{{new WebSocket(n.replace('http','ws')+'socket')}}catch{{}}new Image().src=n+'image';window.open(n+'window');setTimeout(()=>{{try{{top.location=n+'lead'}}catch{{location=n+'self'}}}},200)</script>"
+    def serve():
+        while True:
+            try: c, _ = far.accept()
+            except OSError: return
+            f = c.makefile("rb"); line = f.readline().decode()
+            while f.readline().strip(): pass
+            path = line.split(" ")[1] if line else "/"; came.append(path); b = (f"fetch('{A}/side/script-fetch',{{mode:'no-cors'}}).catch(()=>0);new Image().src='{A}/side/script-img'" if path == "/script.js" else tries(path[1:])).encode(); to = f"Location: {A}/side{path}\r\n" if path.startswith("/turn") else ""
+            c.sendall(f"HTTP/1.1 {302 if to else 200} x\r\nContent-Type: {JS if path == "/script.js" else HTML}\r\n{to}Connection: close\r\nContent-Length: {len(b)}\r\n\r\n".encode() + b); f.close(); c.close()
+    threading.Thread(target=serve, daemon=True).start(); before = dict(ENV); ENV.update(OWL_WIRE_TEST_HOSTS=f"a.test=127.0.0.1,far.test=::1", OWL_WIRE_TEST_PUBLIC=f"[::1]:{port}")
+    class Library(Agent):
+        def ask(self, name, **a):
+            self.n += 1; self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": name, "arguments": a}}) + "\n"); self.p.stdin.flush()
+            while True:
+                x = json.loads(self.p.stdout.readline())
+                if x.get("id") == self.n: return x["result"]["content"][0]["text"] if "result" in x else x["error"]["message"]
+                if x["method"] == "owl/live": self.said.append(x["params"])
+        def live(self, tab, do, **a): return self.ask("live", do=do, **({"tab": tab} if tab else {}), **{"with": a})
+        def tab(self): self.said = []; t = json.loads(self.live(None, "tab", user="u"))["tab"]; self.live(t, "set", setup={}); return t
+        def work(self, tab):
+            # It comes back when a page is there, which has not run by then.
+            for _ in range(5): self.live(tab, "run", ms=400)
+        def go(self, tab, url, **a): self.live(tab, "open", url=url, **a); self.work(tab)
+        def write(self, tab, html): self.live(tab, "ask", ask={"op": "eval", "doc": 1, "code": f"document.open();document.write({json.dumps(html)});document.close();0"}); self.work(tab)
+        def windows(self): return [json.loads(x["said"])["url"] for x in self.said if "said" in x and '"window"' in x["said"]]
+    side = lambda: sorted({s[2].split("/side/")[1] for s in seen if "/side/" in s[2]}); inside = f"<iframe src='{F}/inner'></iframe>"; mine = f"<img src='{A}/side/mine-img'><script>fetch('{A}/side/mine-fetch',{{mode:'no-cors'}}).catch(()=>0)</script>"
+    PAGES["/around"] = ("<p>near" + inside + mine, [])
+    g = Library("--for-scripts")
+    t = g.tab(); g.go(t, "about:blank"); g.write(t, inside + mine); check("sides: an empty page reaches this computer, a stranger in a frame of it does not", side() == ["mine-fetch", "mine-img"] and not g.windows(), side(), g.windows()); check("sides: nor is that one opened", not came, came)
+    seen.clear(); t = g.tab(); g.go(t, A + "/around"); check("sides: the same with a page of this computer", side() == ["mine-fetch", "mine-img"] and not g.windows() and not came, side(), g.windows(), came)
+    # The stranger as a page: opened, led to from an empty page, and in the window of an empty page.
+    for how in ("opened", "led", "window"):
+        seen.clear(); came.clear(); t = g.tab()
+        if how == "opened": g.go(t, F + "/opened")
+        else:
+            g.go(t, "about:blank"); g.live(t, "ask", ask={"op": "eval", "doc": 1, "code": f"{'location=' if how == 'led' else 'window.open('}'{F}/{how}'{'' if how == 'led' else ')'};0"}); g.work(t)
+            if how == "window": w = g.windows(); old, t = t, g.tab(); check("sides: a window is told of", w == [F + "/window"], w); g.go(t, F + "/window", **{"from": old})
+        check(f"sides: a stranger who was {how} reaches nothing here", came[:1] == ["/" + how] and not side(), came, side())
+        # What it opens comes from it, also when somebody opens it for the page.
+        w = [x for x in g.windows() if "/side/" in x]; check(f"sides: {how}: its window is told of", w == [f"{A}/side/{how}-window"], w); new = g.tab(); g.go(new, f"{A}/side/{how}-window", **{"from": t}); check(f"sides: {how}: nor does its window", not side(), side())
+    # A stranger who sends an empty page on.
+    seen.clear(); t = g.tab(); g.go(t, "about:blank"); g.write(t, f"<img src='{F}/turn-img'><script>fetch('{F}/turn-fetch',{{mode:'no-cors'}}).catch(()=>0);setTimeout(()=>location='{F}/turn-lead',300)</script>"); check("sides: an address of a stranger leads nowhere here", not side() and {"/turn-img", "/turn-fetch", "/turn-lead"} <= set(came), side(), came)
+    # What keeper/README.md says of a script of a stranger that somebody writes into an empty page.
+    script = f"<script src='{F}/script.js'></script>"; seen.clear(); came.clear(); t = g.tab(); g.go(t, "about:blank"); g.write(t, script); check("sides: a script of a stranger has the right of the empty page it is written into", came == ["/script.js"] and side() == ["script-fetch", "script-img"], side(), came); g.end()
+    seen.clear(); g = Library("--for-scripts", "--no-local"); t = g.tab(); g.go(t, "about:blank"); g.write(t, mine); check("sides: nothing with --no-local", not side(), side()); came.clear(); t = g.tab(); g.go(t, "about:blank"); g.write(t, script); check("sides: nor does the script of a stranger", came == ["/script.js"] and not side(), side(), came); g.end(); far.close(); ENV.clear(); ENV.update(before)
+
 def t_policy():
     CSP = lambda t: [("Content-Security-Policy", t)]
     # What comes from the network is held against the policy here, whatever the page process says.

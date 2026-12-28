@@ -48,9 +48,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode(); path = self.path.split("?")[0]; SENT.append((self.command, self.path, body, self.headers.get("x-more")))
-        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/seen": SEEN, "/drawn": DRAWN, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/links": LINKS, "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
+        p = {"/list": LIST, "/pic.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>" + " " * 9000, "/pics": "<img src=/pic.svg><img src=/no.png><script>onload = () => document.images[0].offsetWidth</script>", "/late": LATE, "/moves": MOVES, "/seen": SEEN, "/drawn": DRAWN, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/links": LINKS, "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
         if path in GIVEN: p = None if path == "/missing" else "file bytes"
-        b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", KIND.get(path, "text/plain" if path == "/data" or path in GIVEN else "text/html"))
+        b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", KIND.get(path, "image/svg+xml" if path.endswith(".svg") else "text/plain" if path == "/data" or path in GIVEN else "text/html"))
         if GIVEN.get(path): self.send_header("Content-Disposition", GIVEN[path])
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     do_POST = do_PUT = do_GET
@@ -98,6 +98,16 @@ class Engine:
             live(tab, "run", ms=100)
             for x in self.lines:
                 if x["what"] == "live" and "saw " in x.get("said", ""): self.call("close", tab=tab); return re.search(r"saw ([\w., |]*)", x["said"])[1]
+    def by_hand(self, code, moves=()):
+        """An empty page as a library has it: runs `code` there, moves the mouse, and gives what the page wrote."""
+        live = lambda tab, do, **a: json.loads(self.call("live", tab=tab, do=do, **{"with": a})); ask = lambda **a: live(tab, "ask", ask=a)
+        tab = live(None, "tab", user="two")["tab"]; live(tab, "set", setup={}); self.lines.clear(); live(tab, "open", url="about:blank"); live(tab, "run", ms=100)
+        ask(op="eval", doc=1, code=code)
+        for type, x, y in moves: ask(op="mouse", type=type, x=x, y=y, button="left", count=1, mods=0)
+        for _ in range(30):
+            live(tab, "run", ms=100)
+            for x in self.lines:
+                if x["what"] == "live" and "saw " in x.get("said", ""): self.call("close", tab=tab); return re.search(r"saw ([\w., |]*)", x["said"])[1]
     def script(self, code): t = self.call("script", code=f"return JSON.stringify(await(async()=>{{{code}}})())"); return json.loads(t) if t else None
     def with_it(self, on, code, many=None): return json.loads(self.call('script', on=on, many=many, code=f'return JSON.stringify({code})'))
     def wait(self, on, state, **a): self.call("wait", on=on, state=state, **a)
@@ -130,6 +140,10 @@ class Engine:
             if x["what"] == "request": by[x["n"]] = x; out["requests"].append((x["method"], x["url"][len(BASE):], x["kind"]))
             if x["what"] == "done" and "text" in x: out["bodies"].append(x["text"])
         out["statuses"] = sorted((x["url"][len(BASE):], x["status"]) for x in self.lines if x["what"] == "answer"); return out
+    def ends(self, path):
+        """The requests of a page, and what is told of them at last."""
+        self.listen(); self.open(path); self.sleep(500); by = {x["n"]: x["url"][len(BASE):] for x in self.lines if x["what"] == "request"}
+        return sorted((u, [x["what"] for x in self.lines if x["what"] in ("done", "failed") and x["n"] == n]) for n, u in by.items())
     def end(self): self.p.stdin.close(); self.p.wait(20)
 
 class Play:
@@ -291,6 +305,14 @@ if part("drawn"):
     says("where they lie", lambda: b.script("const f=(m)=>[m.a,m.d,m.e,m.f];return [f(r.getCTM()),f(r.getScreenCTM()),f(g.transform.baseVal.getItem(0).matrix)]"), [[2, 2, 20, 40], [2, 2, 20, 40], [1, 1, 10, 20]])
     says("along a line", lambda: b.script("const q=p.getPointAtLength(50);return [p.getTotalLength(),q.x,q.y,o.points.numberOfItems,c.isPointInFill(new DOMPoint(5,5)),c.isPointInFill(new DOMPoint(11,5))]"), [70, 30, 20, 3, True, False])
 if part("life"): says("what comes into sight and goes", lambda: b.in_life("/seen"), "tfalse0,ufalse0 | ttrue1 | utrue1 | tfalse0,ufalse0")
+if part("life"): says("each request has an end", lambda: b.ends("/pics"), lambda g: isinstance(g, list) and [u for u, _ in g] == ["/no.png", "/pic.svg", "/pics"] and all(len(e) == 1 for _, e in g))
+DRAGS = """document.body.innerHTML = '<style>body{margin:0}div{height:50px;width:50px}</style><div id=a draggable=true></div><div id=z></div>'; const l = []; for (const n of ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend', 'mouseup'])
+document.addEventListener(n, (e) => { const s = n + ' ' + e.target.id; if (l.at(-1) !== s) l.push(s); if (n === 'dragstart') e.dataTransfer.setData('text/plain', 'cargo'); if (n === 'dragover' && e.target.id === 'z') e.preventDefault(); if (n === 'drop') l.push(e.dataTransfer.getData('text/plain')); if (n === 'dragend') console.log('saw ' + l.join()); }); 0"""
+# The same in Chrome through Owl Headless: checks/library-cases.mjs there, "drag".
+if part("life"): says("the mouse drags", lambda: b.by_hand(DRAGS, [("down", 20, 20), ("move", 20, 40), ("move", 20, 70), ("up", 20, 70)]), "dragstart a,dragenter a,dragover a,dragenter z,dragover z,drop z,cargo,dragend a")
+if part("life"): says("an empty page has files of this computer", lambda: b.by_hand(f"const i = new Image(); i.onload = () => console.log('saw ' + i.naturalWidth); i.onerror = () => console.log('saw nothing'); i.src = '{BASE}/pic.svg'; document.body.append(i); 0"), "30")
+if part("life"): says("fonts keep their capitals, and lines end between elements that keep theirs", lambda: (b.open("/list"), b.content("<style>@font-face{font-family:'Own ONE';src:local('x')}div{width:120px;font:10px/20px Georgia,'PingFang SC',Sans-Serif}b{white-space:nowrap}b::after{content:'  -  '}</style><div><b>aaaa bbbb cccc</b><b>dddd eeee ffff</b><b>gggg hhhh iiii</b></div>"), b.script("const d=document.querySelector('div');return [getComputedStyle(d).fontFamily,d.offsetHeight,d.scrollWidth]"))[2], ['Georgia, "PingFang SC", sans-serif', 60, 120])
+if part("life"): says("rules in a drawing count, also when a script writes it", lambda: (b.open("/list"), b.content("<p class=k>a</p><svg><style>.k{color:#123456;fill:#abcdef}</style><rect class=k /></svg><div id=in></div>"), b.script("const by=(k)=>getComputedStyle(document.querySelector(k));document.getElementById('in').innerHTML='<svg id=m><style>#m .n{fill:#010203}</style><g class=n></g><circle fill=#fff stroke=none></circle></svg>';const l=[by('.k').color,by('rect').fill,by('.n').fill,document.styleSheets.length];document.querySelector('#m style').remove();return [...l,by('.n').fill,by('circle').fill,by('circle').stroke]"))[2], ["rgb(18, 52, 86)", "rgb(171, 205, 239)", "rgb(1, 2, 3)", 2, "rgb(0, 0, 0)", "rgb(255, 255, 255)", "none"])
 if part("tongue"):
     b.page_as(language="de-DE", zone="Asia/Tokyo"); b.open("/list")
     says("the language", lambda: b.script("return [navigator.language,navigator.languages.join(),(1234.5).toLocaleString(),new Intl.NumberFormat().format(0.5),new Intl.DateTimeFormat().resolvedOptions().locale,new Date(0).toLocaleDateString()]"), ["de-DE", "de-DE", "1.234,5", "0,5", "de-DE", "1.1.1970"])

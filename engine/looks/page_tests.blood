@@ -799,3 +799,21 @@ test "a card that is turned with all that stands in it" {
         assert place(mut r, 0) == "-200 -100 400 200"
     }
 }
+
+test "the sign of an item has the color that `::marker` gives it" {
+    provide { looks.letters.Letters } {
+        for sheet in ["li::marker{color:#0f0}", "ul{list-style-position:inside}li::marker{color:#0f0}", "li{list-style:decimal}li::marker{color:#0f0}", "li{color:#0f0}"] {
+            let p = page("ul{margin:0;padding:0 0 0 50px;color:#00f;font-size:30px;list-style:disc}$sheet", [(0, "ul", "", ""), (1, "li", "", "a")])
+            p.refresh()
+            let l = looks.lay.Draw {}
+            p.draw(mut l, 100, 50, 0.0, 0.0)
+            let points: Vec<u32> = Vec.filled(5000, 0)
+            let b = looks.band.Brush {}
+            let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+            let green = 0u32
+            // The lowest place is red, then green, then blue.
+            for c in points { let (r, g, u) = (c & 255u32, c >> 8 & 255u32, c >> 16 & 255u32); if g > 200 && r < 90 && u < 90 { green += 1 } }
+            assert "$sheet ${green > 5}" == "$sheet true"
+        }
+    }
+}
