@@ -242,7 +242,7 @@ def main():
                 new = [x for x in a.pages() if x not in page]
                 if new:
                     time.sleep(.3)
-                    os.kill(new[0], signal.SIGSEGV)
+                    os.kill(new[0], signal.SIGSEGV if os.environ.get("CI") else signal.SIGTERM)  # a real crash opens a window on the Mac of a person
                     return
                 time.sleep(.01)
         t0 = threading.Thread(target=end_it)

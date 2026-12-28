@@ -394,18 +394,20 @@ def t_again():
 def t_fault():
     # The page process fails: once more with GET, and the agent hears of it. Never twice, never a form.
     import signal
+    # A real crash makes macOS show a window ("Python quit unexpectedly"). Only GitHub's computers get one; elsewhere signals that end a program quietly. The keeper asks only whether it was number 9.
+    CRASH, ABORT = (signal.SIGSEGV, signal.SIGABRT) if os.environ.get("CI") else (signal.SIGTERM, signal.SIGALRM)
     def run(orders, *steps):
         PAGES["/orders"] = (json.dumps({"hear": 0, "say": [], **orders}), []); seen.clear(); a = Agent("--program", FAKE); r = [a.open(A + "/orders")] + [a.ask(n, **k) for n, k in steps]; a.end(); return r, len(asked("a.test", part="/orders"))
     n, line = [0], "(owl-engine: the page process failed, so the page was opened again)\n"
     def once(): n[0] += 1; return DIR + f"/once{n[0]}"
-    for how, name in ((signal.SIGSEGV, "a signal"), (signal.SIGABRT, "an abort"), (103, "an exit code")):
+    for how, name in ((CRASH, "a signal"), (ABORT, "an abort"), (103, "an exit code")):
         r, times = run({"die": how, "once": once(), "text": ["fine", "body"]}, ("read", {})); check(f"fault: opened again after {name}", r[0].startswith("fine\n" + A + "/orders\n" + line) and times == 2, r, times); check("fault: said once", "fine" in r[1] and line not in r[1], r)
-    r, times = run({"die": signal.SIGSEGV}); check("fault: no third time", "failed again" not in r[0] and "tried once" in r[0] and times == 2, r, times)
+    r, times = run({"die": CRASH}); check("fault: no third time", "failed again" not in r[0] and "tried once" in r[0] and times == 2, r, times)
     # What the page sent itself is not sent twice either: counted at the website.
     for m, want in (("POST", 1), ("DELETE", 1), ("GET", 2)):
-        r, times = run({"say": [{"do": "fetch", "id": 1, "url": A + "/method?sent", "method": m, "mode": "cors", "pause": .3}], "die": signal.SIGSEGV}); k = len(asked("a.test", m, "/method?sent"))
+        r, times = run({"say": [{"do": "fetch", "id": 1, "url": A + "/method?sent", "method": m, "mode": "cors", "pause": .3}], "die": CRASH}); k = len(asked("a.test", m, "/method?sent"))
         check(f"fault: {m} came {want} times", k == want and times == want and ("sent twice" in r[0]) == (want == 1), r, k, times)
-    r, times = run({"say": [{"do": "socket", "id": 1, "url": A.replace("http", "ws") + "/ws?fault", "pause": .3}, {"do": "say", "id": 1, "size": 5, "pause": .1}], "die": signal.SIGSEGV}); check("fault: not after a message on a WebSocket", times == 1 and "WebSocket" in r[0], r, times)
+    r, times = run({"say": [{"do": "socket", "id": 1, "url": A.replace("http", "ws") + "/ws?fault", "pause": .3}, {"do": "say", "id": 1, "size": 5, "pause": .1}], "die": CRASH}); check("fault: not after a message on a WebSocket", times == 1 and "WebSocket" in r[0], r, times)
     r, times = run({"die": signal.SIGKILL}); check("fault: not when it was ended", "ended" in r[0] and times == 1, r, times)
     r, times = run({"die": 100}); check("fault: not when it went by itself", "ended" in r[0] and times == 1, r, times)
     r, times = run({"say": [{"do": "log", "size": 95_000_000}]}); check("fault: not when it said too much", "ended" in r[0] and times == 1, r, times)
@@ -414,8 +416,8 @@ def t_fault():
     check("own: not after a redirect to others", "error" in r[1] and "error" in r[2] and not asked("b.test"), r); check("own: with the last address", r[3].get("url") == A + "/file" and r[4].get("status") == 200, r)
     # A page leads to one that fails: with GET again, with a form not.
     for kind, want in (({}, 2), ({"kind": "application/x-www-form-urlencoded", "size": 3}, 1)):
-        PAGES["/bad"] = (json.dumps({"hear": 0, "say": [], "die": signal.SIGSEGV}), []); r, _ = run({"say": [{"do": "move", "url": A + "/bad", **kind}]}); k = len(asked("a.test", part="/bad")); check(f"fault: after a move, asked {want} times", k == want and "failed" in r[0] and ("form" in r[0]) == (want == 1), r, k)
-    r, times = run({"later": signal.SIGSEGV, "text": ["fine", "body"]}, ("click", {"item": 0}), ("read", {})); check("fault: after calm the page is not opened again", r[0].startswith("fine") and "has to be opened again" in r[1] and "no page is open" in r[2] and times == 1, r, times)
+        PAGES["/bad"] = (json.dumps({"hear": 0, "say": [], "die": CRASH}), []); r, _ = run({"say": [{"do": "move", "url": A + "/bad", **kind}]}); k = len(asked("a.test", part="/bad")); check(f"fault: after a move, asked {want} times", k == want and "failed" in r[0] and ("form" in r[0]) == (want == 1), r, k)
+    r, times = run({"later": CRASH, "text": ["fine", "body"]}, ("click", {"item": 0}), ("read", {})); check("fault: after calm the page is not opened again", r[0].startswith("fine") and "has to be opened again" in r[1] and "no page is open" in r[2] and times == 1, r, times)
 def t_moved():
     # A name that leads to a stranger ([::1], which counts as public here) and then to this computer, or the other way round.
     import socket
