@@ -55,7 +55,12 @@ pub fn read_head(head: [u8]) -> Vec<Line> {
         let colon = std.bytes.find_byte(head, at, end, ':')
         if colon < end {
             let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(head[at..colon]))
-            let raw = std.bytes.trim_ascii(head[colon + 1..end])
+            // Only spaces and tabs: other control characters belong to the value.
+            let from = colon + 1
+            let to = end
+            while from < to && (head[from] == ' ' || head[from] == '\t') { from += 1 }
+            while to > from && (head[to - 1] == ' ' || head[to - 1] == '\t' || head[to - 1] == '\r') { to -= 1 }
+            let raw = head[from..to]
             let is_text = match name { "location" | "set-cookie" | "content-security-policy" | "link" => true, _ => false }
             let value = if is_text || std.bytes.find_non_ascii(raw, 0, raw.len()) == raw.len() { std.text.from_utf8_lossy(raw) } else {
                 let s = ""
@@ -105,10 +110,22 @@ pub fn looked_through(name: str, value: str) -> bool fails { Refused } {
     if low.starts_with("proxy-") || low.starts_with("sec-") { return false }
     let bytes: [u8] = value
     let fine = is_name(name)
-    // From 0xC4 on it is a letter that is no byte.
-    for b in bytes { if (b < ' ' && b != '\t') || b == 127 || b >= 0xC4 { fine = false } }
+    // From 0xC4 on it is a letter that is no byte. These three would end the header, all other control characters are sent as in browsers.
+    for b in bytes { if b == 0 || b == '\r' || b == '\n' || b >= 0xC4 { fine = false } }
     if !fine { fail Refused { text: "a header has letters that are not sent" } }
     true
+}
+/// The name and the password in an address as servers want them.
+pub fn basic(at: owl.keeper.place.Place) -> Line {
+    let who = plain(at.u.username().to_owned())
+    who.push_byte(':')
+    who.push_bytes(plain(at.u.password().to_owned()))
+    Line { name: "Authorization", value: "Basic ${std.enc.base64_str(who, .Standard)}" }
+}
+/// Does the website ask for a name and a password in this way?
+pub fn wants_basic(head: Vec<Line>) -> bool {
+    for v in all(head, "www-authenticate") { for w in v.split(",") { let low = std.text.ascii_lower_str(w.trim()); if low == "basic" || low.starts_with("basic ") { return true } } }
+    false
 }
 pub fn is_bad_method(m: str) -> bool { match std.text.ascii_lower_str(m) { "connect" | "trace" | "track" => true, _ => false } }
 

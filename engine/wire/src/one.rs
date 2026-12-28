@@ -17,6 +17,7 @@ use ureq_proto::client::header_raw;
 use crate::dial::Line;
 use crate::doors;
 use crate::fetch::{Failure, Job, MAX_HEAD, Why, is_end};
+use crate::odd;
 use crate::slow::What;
 
 /// Longest silence while a body arrives, or while nothing of a form can be sent. Never shorter than the time for the
@@ -33,18 +34,48 @@ thread_local! {
     static DIALLED: Cell<bool> = const { Cell::new(false) };
     /// The first line of the answer, which ureq throws away but for the number.
     static FIRST: RefCell<FirstLine> = const { RefCell::new(FirstLine::new()) };
+    /// Set while the head of a request goes out that has control characters.
+    static ODD: RefCell<Option<OddHead>> = const { RefCell::new(None) };
 }
 
 fn job() -> Option<Arc<Job>> {
     JOB.with_borrow(Clone::clone)
 }
 
-/// Takes the words after the number out of `HTTP/1.1 404 Not Found`, whatever pieces it comes in. Answers from 100 to 199 come before the real one.
+/// The head of a request on its way out: what was hidden from ureq is shown again.
+#[derive(Default)]
+struct OddHead {
+    show: odd::Show,
+    /// The last four bytes that ureq gave. The head ends with an empty line.
+    last: [u8; 4],
+}
+
+impl OddHead {
+    /// `true`: the head is over, and all that follows is the body.
+    fn take(&mut self, out: &[u8], to: &mut Vec<u8>) -> bool {
+        for (i, &b) in out.iter().enumerate() {
+            to.extend(self.show.one(b));
+            self.last = [self.last[1], self.last[2], self.last[3], b];
+            if self.last == *b"\r\n\r\n" {
+                to.extend_from_slice(&out[i + 1..]);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Reads along with the head of an answer. Takes the words after the number out of `HTTP/1.1 404 Not Found`, whatever pieces it comes in. Answers from 100 to 199 come before the real one.
 struct FirstLine {
     line: Vec<u8>,
     /// In the headers of an answer that is not the real one yet.
     skips: bool,
+    /// The first line is there.
     done: bool,
+    /// Nothing is in the line that comes now.
+    empty: bool,
+    /// The whole head is there.
+    headed: bool,
 }
 
 impl FirstLine {
@@ -52,14 +83,27 @@ impl FirstLine {
     const MOST: usize = 1024;
 
     const fn new() -> FirstLine {
-        FirstLine { line: Vec::new(), skips: false, done: false }
+        FirstLine { line: Vec::new(), skips: false, done: false, empty: true, headed: false }
     }
 
-    fn take(&mut self, came: &[u8]) {
-        for &b in came {
-            if self.done {
+    /// Gives what ureq gets: the same with control characters in the headers hidden.
+    fn take(&mut self, came: &[u8], to: &mut Vec<u8>) {
+        for (i, &b) in came.iter().enumerate() {
+            if self.headed {
+                to.extend_from_slice(&came[i..]);
                 return;
             }
+            if self.done {
+                match b {
+                    b'\n' if self.empty => self.headed = true,
+                    b'\n' => self.empty = true,
+                    b'\r' => {}
+                    _ => self.empty = false,
+                }
+                odd::hide_one(b, to);
+                continue;
+            }
+            to.push(b);
             if b != b'\n' {
                 if self.line.len() < FirstLine::MOST {
                     self.line.push(b);
@@ -75,10 +119,18 @@ impl FirstLine {
                 self.skips = true;
             } else if !self.line.is_empty() {
                 self.done = true;
-                return;
+                continue;
             }
             self.line.clear();
         }
+    }
+
+    /// The connection has ended after a whole line of the headers, and without the empty one behind them. Browsers take that for the end of the
+    /// headers. `true` only once.
+    fn ends_early(&mut self) -> bool {
+        let is = self.done && self.empty && !self.headed;
+        self.headed |= is;
+        is
     }
 
     /// Each byte is one letter, as `fetch` wants it.
@@ -163,7 +215,17 @@ impl Transport for Wire {
         if let Some(j) = job() {
             j.saw(What::Sent);
         }
-        let out = &self.buffers.output()[..amount];
+        let mut out = &self.buffers.output()[..amount];
+        let mut shown = Vec::new();
+        ODD.with_borrow_mut(|o| {
+            if let Some(h) = o {
+                let over = h.take(out, &mut shown);
+                out = &shown;
+                if over {
+                    *o = None;
+                }
+            }
+        });
         match &mut self.line {
             Line::Plain(s) => s.write_all(out),
             Line::Safe(tls, s) => rustls::Stream::new(tls.as_mut(), s).write_all(out),
@@ -174,17 +236,33 @@ impl Transport for Wire {
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
         let _ = self.line.socket().set_read_timeout(time(&timeout));
         let to = self.buffers.input_append_buf();
-        let n = loop {
+        let headed = FIRST.with_borrow(|f| f.headed);
+        // Hidden bytes take twice the room.
+        let mut room = [0; 8192];
+        let most = if headed { 0 } else { room.len().min(to.len() / 2) };
+        let mut n = loop {
+            let into = if headed { &mut *to } else { &mut room[..most] };
             let got = match &mut self.line {
-                Line::Plain(s) => s.read(to),
-                Line::Safe(tls, s) => rustls::Stream::new(tls.as_mut(), s).read(to),
+                Line::Plain(s) => s.read(into),
+                Line::Safe(tls, s) => rustls::Stream::new(tls.as_mut(), s).read(into),
             };
             match got {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 other => break other.map_err(|e| lost(e, &timeout))?,
             }
         };
-        FIRST.with_borrow_mut(|f| f.take(&to[..n]));
+        if !headed {
+            let mut all = Vec::with_capacity(n);
+            FIRST.with_borrow_mut(|f| {
+                f.take(&room[..n], &mut all);
+                // With TLS this can be somebody who cuts it off, so there it stays a fault.
+                if n == 0 && most > 2 && matches!(self.line, Line::Plain(_)) && f.ends_early() {
+                    all.extend(b"\r\n");
+                }
+            });
+            to[..all.len()].copy_from_slice(&all);
+            n = all.len();
+        }
         if n > 0 && let Some(j) = job() {
             j.saw(What::Line);
         }
@@ -254,6 +332,8 @@ pub fn talk(job: &Arc<Job>, body: Option<&Bytes>) -> Result<bool, Failure> {
     let _after = Forget;
     DIALLED.set(false);
     FIRST.set(FirstLine::new());
+    let is_odd = job.ask().head.iter().any(|(_, v)| v.as_bytes().contains(&0xff));
+    ODD.set(is_odd.then(OddHead::default));
     let total = job.left().max(Duration::from_millis(1));
     let silence = SILENCE.max(total);
     // These limits only end this thread. The ones that count are in `Job`.
@@ -270,7 +350,7 @@ pub fn talk(job: &Arc<Job>, body: Option<&Bytes>) -> Result<bool, Failure> {
     };
     let (parts, body) = answer.into_parts();
     let mut body = body.into_reader();
-    if !job.begin(parts.status, &FIRST.with_borrow(FirstLine::words), &parts.headers) {
+    if !job.begin(parts.status, &FIRST.with_borrow(FirstLine::words), &parts.headers, true) {
         // Reading a little keeps the connection.
         let _ = io::copy(&mut body.take(65_536), &mut io::sink());
         return Ok(true);
@@ -294,6 +374,7 @@ struct Forget;
 impl Drop for Forget {
     fn drop(&mut self) {
         JOB.set(None);
+        ODD.set(None);
     }
 }
 
@@ -313,7 +394,8 @@ fn explain(e: Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::FirstLine;
+    use super::{FirstLine, OddHead};
+    use crate::odd;
 
     #[test]
     fn the_first_line() {
@@ -331,12 +413,42 @@ mod tests {
         ] {
             for size in [1, 2, 7, 10_000] {
                 let mut f = FirstLine::new();
-                all.as_bytes().chunks(size).for_each(|c| f.take(c));
+                all.as_bytes().chunks(size).for_each(|c| f.take(c, &mut Vec::new()));
                 assert_eq!(f.words(), want, "{size}");
             }
         }
         let mut f = FirstLine::new();
-        f.take(b"HTTP/1.1 200 \xe9\xff\r\n");
+        f.take(b"HTTP/1.1 200 \xe9\xff\r\n", &mut Vec::new());
         assert_eq!(f.words(), "\u{e9}\u{ff}");
+    }
+
+    #[test]
+    fn only_the_head_is_changed() {
+        let head = b"HTTP/1.1 103 x\r\nA: b\r\n\r\nHTTP/1.1 200 OK\r\nA: \x0b\x0c\xff\r\nB: c\r\n\r\n";
+        let all = [&head[..], b"\x0b\xff\n\n\x01"].concat();
+        for size in [1, 2, 7, 10_000] {
+            let (mut f, mut out) = (FirstLine::new(), Vec::new());
+            all.chunks(size).for_each(|c| f.take(c, &mut out));
+            assert!(f.headed && out.ends_with(b"\r\n\r\n\x0b\xff\n\n\x01"));
+            assert_eq!(odd::show(&out[..out.len() - 5]), head);
+        }
+        // Sending: the same the other way round.
+        let hidden = [b"GET / HTTP/1.1\r\nA: ", &odd::hide(b"\x01\xff\x7f").unwrap()[..], b"\r\n\r\n\xff\x41"].concat();
+        for size in [1, 3, 10_000] {
+            let (mut h, mut out, mut over) = (OddHead::default(), Vec::new(), false);
+            for c in hidden.chunks(size) {
+                if over { out.extend_from_slice(c) } else { over = h.take(c, &mut out) }
+            }
+            assert_eq!(out, b"GET / HTTP/1.1\r\nA: \x01\xff\x7f\r\n\r\n\xff\x41");
+        }
+    }
+
+    #[test]
+    fn a_head_may_end_with_the_connection() {
+        for (all, want) in [("HTTP/1.0 200 N\nCONTENT-LENGTH:  0\n", true), ("HTTP/1.0 200 N\n", true), ("HTTP/1.0 200 N\nA: b", false), ("HTTP/1.0 200 N", false), ("", false), ("HTTP/1.1 100 x\n\n", false), ("HTTP/1.0 200 N\nA: b\n\n", false)] {
+            let mut f = FirstLine::new();
+            f.take(all.as_bytes(), &mut Vec::new());
+            assert_eq!((f.ends_early(), f.ends_early()), (want, false), "{all}");
+        }
     }
 }

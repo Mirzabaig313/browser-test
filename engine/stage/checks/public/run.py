@@ -3,7 +3,7 @@
 
     run.py KEEPER OUT [PAGES] [--chrome CHROME] [--free] [--pictures N] [--show SELECTOR] [--other-first] [-- options for the keeper]
 
-KEEPER: the folder with owl-keeper, owl-world and libowl_stage.dylib. PAGES: numbers of pages.json such as 0-39 or 1,3,5; none: all.
+KEEPER: the folder with owl-keeper, owl-world and libowl_stage.dylib. PAGES: numbers of pages.json such as 0-39 or 1,3,5; none: 0-39, never the unseen ones by accident.
 --free: without the fixed clock, for pages that show nothing with it. The pages were chosen by a rule before anybody opened them, see README.md.
 --pictures N: no picture follows after N, in both, to tell movement from a fault.
 --show SELECTOR: this element is brought into the window first.
@@ -39,7 +39,7 @@ if "--chrome" in args:
 keeper, out = args[0], args[1]
 pages = json.load(open(HERE + "/pages.json"))
 numbers = []
-for part in (args[2] if len(args) > 2 else f"0-{len(pages) - 1}").split(","):
+for part in (args[2] if len(args) > 2 else "0-39").split(","):
     a, _, b = part.partition("-")
     numbers += range(int(a), int(b or a) + 1)
 for d in ("ours", "chrome"):

@@ -56,6 +56,10 @@ test "headers there and back" {
     assert owl.keeper.rules.looked_through("x-a", "é") catch { _ => false }
     assert !(owl.keeper.rules.looked_through("Sec-Fetch-Site", "x") catch { _ => true })
     assert owl.keeper.rules.looked_through("x-a", "1\r\nb: c") catch { _ => true }
+    assert owl.keeper.rules.looked_through("x-a", "\u{1}b\u{c}\u{7f}") catch { _ => false }
+    assert owl.keeper.rules.looked_through("x-a", "1\u{0}") catch { _ => true }
+    assert owl.keeper.rules.wants_basic(owl.keeper.rules.read_head(b"WWW-Authenticate: Digest a=b, Basic realm=\"x\"\n"))
+    assert !owl.keeper.rules.wants_basic(owl.keeper.rules.read_head(b"WWW-Authenticate: Basically\nX: Basic\n"))
     assert !(owl.keeper.rules.looked_through("x-a", "Ā") catch { _ => false })
 }
 

@@ -42,7 +42,7 @@ if sys.argv[1:2] == ["--page"]:
 
 PROGRAM, ONLY, PART = sys.argv[1], sys.argv[2:], ""
 # Each part fits into two minutes, and all three can run at once. A new check goes into the lightest one.
-PARTS = ["simple told streams early files ads taken frames policy", "holes", "slow again fault moved"]
+PARTS = ["simple told streams early files ads taken frames policy heads", "holes", "slow again fault moved"]
 if ONLY[:1] == ["--part"]:
     PART = ONLY[1]; n, of = map(int, PART.split("/"))
     if of != len(PARTS) or not 1 <= n <= of: sys.exit(f"there are {len(PARTS)} parts")
@@ -453,6 +453,43 @@ def told(say, hear, head=()):
     return {j["id"]: {**j, "body": b} for j, b in r if "id" in j}, next(j for j, _ in r if j.get("do") == "open"), open(LOG).read()
 def frame(i, u, **k): return {"do": "frame", "id": i, "url": u if u.startswith(("http", "about", "blob", "data", "file")) else A + u, "method": "GET", **k}
 def get(i, u, **k): return {"do": "fetch", "id": i, "url": u if u.startswith("http") else A + u, "method": "GET", "mode": "cors", **k}
+def t_heads():
+    """Heads of answers that end with the connection, control characters in values, and a name with a password in an address."""
+    got = []; l = socket.create_server(("127.0.0.1", 0)); at = f"http://a.test:{l.getsockname()[1]}"
+    def serve():
+        while True:
+            try: s, _ = l.accept()
+            except OSError: return
+            b = b""; s.settimeout(3)
+            try:
+                while b"\r\n\r\n" not in b:
+                    x = s.recv(65536)
+                    if not x: break
+                    b += x
+                path = b.split(b" ")[1] if b" " in b else b""; got.append(b); auth = b"authorization: basic " in b.lower()
+                if path == b"/orders": o = PAGES["/orders"][0].encode(); s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(o) + o)
+                elif path == b"/bare": s.sendall(b"HTTP/1.0 200 NANANA\nCONTENT-LENGTH:  0\nContent-length: 0\nheya: \nheya: \x0b\x0c\nheya: 1\xff\n")
+                elif path == b"/half": s.sendall(b"HTTP/1.0 200 NANANA\nContent-length: 0\nX-A: b")
+                elif path.startswith(b"/login"): s.sendall(b"HTTP/1.1 %s\r\nContent-Length: 2\r\n\r\nok" % (b"200 OK" if auth and path != b"/login-never" else b"401 No\r\nWWW-Authenticate: Basic realm=x"))
+                elif path in (b"/leads", b"/away"): s.sendall(b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=x\r\nContent-Length: 0\r\n\r\n" if not auth else b"HTTP/1.1 302 x\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % (b"/login-after" if path == b"/leads" else at.replace("a.test", "b.test").encode() + b"/login-away"))
+                else: s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            except OSError: pass
+            s.close()
+    threading.Thread(target=serve, daemon=True).start()
+    def told(*say):
+        PAGES["/orders"] = (json.dumps({"hear": len(say), "say": list(say), "opened": True}), []); got.clear(); a = Agent("--program", FAKE); a.open(at + "/orders"); r = json.loads(a.ask("script", code="1")); a.end()
+        return {j["id"]: {**j, "body": b} for j, b in r if "id" in j}
+    ask = lambda i, p, **k: {"do": "fetch", "id": i, "url": at + p, "method": "GET", "mode": "cors", **k}; named = lambda i, p, who="me:s%40t": ask(i, p) | {"url": (at + p).replace("http://", f"http://{who}@")}; sent = lambda p: [b for b in got if b.split(b" ")[1] == p]
+    r = told(ask(1, "/bare"), ask(2, "/half")); h = {}
+    for k, v in r[1].get("head", []): h.setdefault(k, []).append(v)
+    check("heads: one may end with the connection", r[1].get("status") == 200 and h.get("content-length") == ["0", "0"] and h.get("heya") == ["", "\x0b\x0c", "1\xff"], r); check("heads: but not in the middle of a line", "error" in r[2], r[2])
+    odd = "a\x01\x0b\x7f\xffb"; r = told(ask(1, "/x", head=[["X-Odd", odd]]), ask(2, "/y", head=[["X-Odd", "a\r\nX-B: c"]]), ask(3, "/z", head=[["X-Odd", "a\0"]]))
+    check("heads: control characters are sent", "error" not in r[1] and any(b"X-Odd: " + odd.encode("latin-1") + b"\r\n" in b for b in sent(b"/x")), r[1], sent(b"/x")); check("heads: but none that ends a header", "error" in r[2] and "error" in r[3] and not sent(b"/y") and not sent(b"/z"), r)
+    r = told(named(1, "/login"), named(2, "/login-never"), named(3, "/leads"), ask(4, "/login-plain"), named(5, "/free"), named(6, "/away")); auth = lambda p: [re.findall(rb"(?i)authorization: (.*?)\r\n", b) for b in sent(p)]; me = [b"Basic bWU6c0B0"]
+    check("login: once more with the name, when it is wanted", r[1].get("status") == 200 and auth(b"/login") == [[], me], r[1], auth(b"/login")); check("login: only once", r[2].get("status") == 401 and auth(b"/login-never") == [[], me], r[2], auth(b"/login-never"))
+    check("login: a relative address keeps the name", auth(b"/leads") == [[], me] and auth(b"/login-after") == [[], me], r[3], auth(b"/login-after")); check("login: never to another website", auth(b"/away") == [[], me] and auth(b"/login-away") == [[]] and not any(b"Host: b.test" in b and b"uthorization" in b for b in got), r[6], auth(b"/login-away")); check("login: nothing without a name, or when nobody asks", r[4].get("status") == 401 and auth(b"/login-plain") == [[]] and auth(b"/free") == [[]], r[4], auth(b"/free"))
+    check("login: the page does not see it in the address", not any("me:" in str(x.get("url")) or "@" in str(x.get("url")) for x in r.values()), r); l.close()
+
 def t_frames():
     ok = lambda r, i: "frame" in r.get(i, {}); shut = lambda r, i: r.get(i) == {"do": "got", "id": i, "closed": True, "body": ""}
     for n, h in (("plain", []), ("deny", [("X-Frame-Options", "DENY")]), ("same", [("X-Frame-Options", "SAMEORIGIN")]), ("none", [("Content-Security-Policy", "frame-ancestors 'none'")]), ("self", [("Content-Security-Policy", "frame-ancestors 'self'"), ("X-Frame-Options", "DENY")]),

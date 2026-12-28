@@ -12,7 +12,7 @@ g() { # NAME SECONDS COMMAND…
   [ $r = 0 ] || grep -E '^ *(BAD|FAIL)|^ *bad  |Error:|error' "$X/$n.txt" | head -25 | cut -c1-400
 }
 case $group in
-  page) g pages 300 python3 -I $W/pages.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
+  page) g pages 300 python3 -I $W/pages.py "$K"; [ ! -f $W/read.py ] || g read 300 python3 -I $W/read.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
         g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
   look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K" ;;
@@ -24,9 +24,11 @@ case $group in
         # What needs a real graphics card is only built here: stage/checks/cards.sh runs it on a Mac that has one.
         g cards 900 bash -c "cargo test --release --no-run --message-format=json --manifest-path stage/Cargo.toml > '$X/cards.json' && python3 -I stage/checks/cards.py '$X/cards.json' '$X/cards'"; rm -f "$X/cards.json"; echo "not counted here: the tests of stage that need a real graphics card (small_pages, attachments_without_memory, scenes)"
         perl -e 'alarm shift; exec @ARGV' 300 bash stage/checks/cards.sh "$X/cards" > "$X/cards-virtual.txt" 2>&1; echo "how they do on this card, only to know it:"; grep -E '^test |did not do' "$X/cards-virtual.txt" | head ;;
-  hostile) g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # what a page could do that has broken out of JavaScript; only this program shows its functions
+  hostile) command -v blood > /dev/null || { bash checks/blood.sh; PATH="$HOME/.blood/bin:$PATH"; }
+        g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # what a page could do that has broken out of JavaScript; only this program shows its functions
         for p in "0 180" "180 360" "360 540" "540 720"; do g "hostile-${p% *}" 900 python3 -I $W/hostile.py "$X/../owl-world-t" world/js $p; done ;;
-  speed) g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # where the time of an agent's work goes; the one for tests tells what the scripts were doing
+  speed) command -v blood > /dev/null || { bash checks/blood.sh; PATH="$HOME/.blood/bin:$PATH"; }
+        g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # where the time of an agent's work goes; the one for tests tells what the scripts were doing
         g speed 1200 python3 -I $W/speed.py "$K" --marks --sample "$X/../owl-world-t"; cat "$X/speed.txt" ;;
   sites) case $more in *[!a-z0-9.]*|"") echo "sites:small or sites:FILE.txt"; exit 2 ;; esac
         g letters 400 sh looks/build.sh; echo "paths of this computer in the library: $(strings looks/letters/lib/libowl_letters.a | grep -c "$HOME")"

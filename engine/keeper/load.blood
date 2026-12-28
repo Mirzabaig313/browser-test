@@ -151,6 +151,8 @@ pub struct Load {
     redirected: bool = false
     /// Once a request has been on another website, it is one between websites, also when it comes back.
     crossed: bool = false
+    /// The website wants a name and a password, and the address has them. They are sent only then, only to this address, and once.
+    login: bool = false
     // Of this hop.
     url: str = ""
     same: bool = false
@@ -436,6 +438,7 @@ priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wi
     }
     if !has_language { head.push(line("Accept-Language", "en,*;q=0.5")) }
     if !has_accept { head.push(line("Accept", match l.ask.kind { .Document => "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", .Image => IMAGES, .Style => "text/css,*/*;q=0.1", _ => "*/*" })) }
+    if l.login { head.push(owl.keeper.rules.basic(l.ask.at)); own = true }
     head.append_cloned(l.ask.head)
     let changes = l.ask.method != "GET" && l.ask.method != "HEAD"
     if l.ask.from is .Some(_) {
@@ -510,6 +513,13 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
         let who = (owl.keeper.rules.first(head, "cross-origin-resource-policy") ?? "").trim()
         if who == "same-origin" || (who == "same-site" && !l.near) { return .Failed("$origin keeps this to itself") }
     }
+    if status == 401 && kind == .Cors && l.same && l.cookies && !l.login && !l.from_cache && l.ask.at.has_name() && owl.keeper.rules.wants_basic(head) && owl.keeper.rules.first(l.ask.head, "authorization") is .None {
+        l.login = true
+        owl.keeper.wire.Flow.end(l.job)
+        l.job = 0
+        l.at = .Hop
+        return .Next
+    }
     let leads = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
     if leads && l.ask.follow == .Error { return .Failed("the address leads elsewhere, which was not wanted") }
     if leads && l.ask.follow == .Manual { l.got = Got { url: l.ask.at.href(), hidden: "opaqueredirect", local: l.local }; return .Hidden }
@@ -534,6 +544,7 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
         l.home = false
         l.ask.at = next
         l.redirected = true
+        l.login = false
         owl.keeper.wire.Flow.end(l.job)
         l.job = 0
         l.at = .Hop
@@ -543,7 +554,7 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
     l.keeps = !l.from_cache && status == 200 && l.key is .Some(_) && owl.keeper.cache.wants(head, l.ask.cache)
     // A page may learn from a script of another website what it does, but not where its address led to. What a sheet names counts from there, and
     // no script sees it.
-    let shown = if (kind == .Script || kind == .Image) && l.redirected && (!l.same || l.crossed) { l.first.clone() } else { l.ask.at.href() }
+    let shown = if (kind == .Script || kind == .Image) && l.redirected && (!l.same || l.crossed) { l.first.clone() } else if kind == .Cors && l.ask.at.has_name() { l.ask.at.whole() } else { l.ask.at.href() }
     l.got = Got { status, reason: if l.from_cache { .None } else { .Some(std.text.from_utf8_lossy(owl.keeper.wire.part(l.job, 4))) }, url: shown, head, local: l.local, redirected: l.redirected, cors: !l.same, include: l.ask.include }
     .Headers
 }

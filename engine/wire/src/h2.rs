@@ -259,7 +259,7 @@ impl Open {
                     let (parts, body) = r.into_parts();
                     self.answer = None;
                     *useful += 1000;
-                    if !self.job.begin(parts.status, "", &parts.headers) {
+                    if !self.job.begin(parts.status, "", &parts.headers, false) {
                         return Next::Done;
                     }
                     self.body = Some(body);

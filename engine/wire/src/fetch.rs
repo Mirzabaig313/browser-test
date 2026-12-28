@@ -157,6 +157,7 @@ pub struct Ask {
     pub uri: Uri,
     pub method: Method,
     /// Names as they were written.
+    /// Their values with control characters hidden, see `odd.rs`.
     pub head: Vec<(String, HeaderValue)>,
 }
 
@@ -179,8 +180,8 @@ fn look_through(w: &Wanted) -> Option<(Place, Ask)> {
         let at = line.windows(2).position(|p| p == b": ")?;
         let name = std::str::from_utf8(&line[..at]).ok()?;
         HeaderName::from_bytes(name.as_bytes()).ok()?;
-        // Refuses control characters, so no value can become a header of its own.
-        head.push((name.to_string(), HeaderValue::from_bytes(&line[at + 2..]).ok()?));
+        // Refuses what ends a line, so no value can become a header of its own.
+        head.push((name.to_string(), HeaderValue::from_bytes(&crate::odd::hide(&line[at + 2..])?).ok()?));
     }
     Some((Place { host, port, tls, side: w.side, user: crate::user() }, Ask { uri, method, head }))
 }
@@ -192,7 +193,8 @@ impl Ask {
         for (k, v) in &self.head {
             let low = k.to_ascii_lowercase();
             if !matches!(low.as_str(), "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "host" | "content-length") {
-                r = r.header(low, v.clone());
+                // The library for HTTP/2 takes no control characters, so a request with them is not sent there.
+                r = r.header(low, crate::odd::show(v.as_bytes()));
             }
         }
         if let Some(n) = body {
@@ -453,12 +455,14 @@ impl Job {
     }
 
     /// The headers are there. `false`: the body is not wanted.
-    pub fn begin(&self, status: StatusCode, words: &str, all: &HeaderMap) -> bool {
+    /// `hidden`: control characters in the values are, see `odd.rs`.
+    pub fn begin(&self, status: StatusCode, words: &str, all: &HeaderMap, hidden: bool) -> bool {
         self.note("head", status.as_str());
         self.saw(What::Byte);
         let mut head = Vec::new();
         for (name, value) in all {
-            for piece in [name.as_str().as_bytes(), b": ", value.as_bytes(), b"\n"] {
+            let shown = if hidden { crate::odd::show(value.as_bytes()) } else { value.as_bytes().to_vec() };
+            for piece in [name.as_str().as_bytes(), b": ", &shown, b"\n"] {
                 head.extend_from_slice(piece);
             }
         }

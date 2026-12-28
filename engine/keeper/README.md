@@ -124,6 +124,10 @@ The folder is opened once at the start: when something else lies in its place la
 only what is a sheet by its type, 10 MB each, 20 MB together, and only for the page itself. It is told whether one came and its text, not why one did not, no headers,
 and not where another website led it. Never pictures or fonts.
 
+**A name and a password in an address** (`fetch` and XHR of a page) are sent once, after a 401 that asks for `Basic`, only to the website of the page itself and never to where it leads on to another one. They are not remembered.
+
+**Odd headers.** All control characters in a value but NUL, CR and LF come and go as in browsers (`wire/src/odd.rs`), over HTTP/1.1. The headers of an answer may end with the connection, without TLS and after a whole line.
+
 **Policies of pages (CSP)** are held against every request here, also after each redirect (`policy.blood`): `script-src`, `worker-src`, `connect-src`,
 `frame-src` with what stands in for them, and `frame-ancestors`, `X-Frame-Options` and `sandbox` for a document in a frame. They count from the header and
 from a `meta` in the head, there from where it stands. A policy that is too long to be read allows nothing. The policy of a page holds for its workers. The page

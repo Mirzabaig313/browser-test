@@ -814,12 +814,7 @@ priv fn connect(mut p: Page, mut s: owl.keeper.load.Shared, id: u64, j: std.json
         }
     }
     let head: Vec<owl.keeper.rules.Line> = [owl.keeper.rules.Line { name: "User-Agent", value: s.agent() }, owl.keeper.rules.Line { name: "Origin", value: p.at.origin.clone() }]
-    if at.has_name() {
-        let who = owl.keeper.rules.plain(at.u.username().to_owned())
-        who.push_byte(':')
-        who.push_bytes(owl.keeper.rules.plain(at.u.password().to_owned()))
-        head.push(owl.keeper.rules.Line { name: "Authorization", value: "Basic ${std.enc.base64_str(who, .Standard)}" })
-    }
+    if at.has_name() { head.push(owl.keeper.rules.basic(at)) }
     // As in `load`: what is only for one side goes nowhere else. Here the side is not known before, unless there is something for one of them.
     let now = owl.keeper.load.seconds()
     let side = if !p.local || s.no_local { owl.keeper.load.FAR } else if at.u.host == p.at.u.host { owl.keeper.load.NEAR } else { 0 }

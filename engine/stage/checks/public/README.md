@@ -15,4 +15,6 @@ PlayCanvas. What needs a camera, a microphone or a headset is left out by its na
 * Chrome needs a graphics card too: look at `card` in its results. Without one the comparison says little.
 * Numbers of different machines do not belong beside each other.
 * `--pictures 90` stops both after the same number of pictures: what then still differs is not movement. It counts from the first picture that draws.
+* Ours and Chrome take turns in who opens a page first: the second one finds the files closer by. `--other-first` turns it round; for times run both ways, several times.
+* `--free` is without the fixed clock, for pages that show nothing with it. `--show SELECTOR` scrolls both to one element first.
 * Pages change. A result is only good for its day.

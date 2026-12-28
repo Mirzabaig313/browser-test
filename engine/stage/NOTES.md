@@ -223,7 +223,16 @@ the first canvas in a frame 1 to 6 MB more. Frames of another website have no sc
 40 public 3D pages chosen by a rule, beside Chrome with its graphics card, on an Apple M4, 28 December 2026. First look, before any repair: all 40 open; on 25 the scene is there (three.js 23 of 24, Babylon.js 0 of 6, PlayCanvas 1 of 4,
 other websites 1 of 6); 24 passed (what that means is in the README there). 8 ended at a limit: 7 at the size of files, 1 at the time to open. Middle of the most memory: 207 MB, Chrome 509.
 Repaired after it: `getGamepads`, `ImageData` in workers, light that is added on a canvas with cover (`../looks`), `offsetWidth` with `transform`, and pages whose animation never let them rest (`../world`).
-There is no new count after these repairs yet.
+Second count after these repairs, same day: 30 of 40 passed, the scene is there on 32, all open; middle of the most memory 197 MB, Chrome 599. The 10 others: 7 end at the size of files, one draws SVG with `foreignObject`
+on a canvas, and on two (MapLibre, plotly) the page around the scene lies differently.
+
+**Time until a page rests.** Five three.js and PlayCanvas pages, six times each, Chrome first in three of them: middle 3.3 s, Chrome 2.4 s. (3.9 and 1.9 s in the count above are of one round in which Chrome mostly came second and found the files
+closer by.) Of a page of 2.5 s the page process works about 0.5 s (aurora 1.0 to 1.4 s, there the missing JIT shows); the rest is waiting for the network. With all files on this Mac the same pages rest after 1.0 to 2.3 s, Chrome after about 1.2 s.
+In `webgpu_tsl_earth` with files from here: 0.3 s building of shaders by Metal, 0.15 s pictures, 0.66 s waiting. What was ours: pictures asked for before the first canvas was there were loaded one after the other, with the page standing still.
+They now load at the same time on every page that has the card (`join/pictures.py`, `/early`).
+
+**A card that does nothing.** The virtual card of a computer at GitHub gave pictures of zeros and no error. So behind each picture that is read back the card also copies four known bytes; if they are missing, the error says that the card did not
+do its work. `mapAsync` of a page is not covered. Tests that need a real card are `ignored` in cargo and run with `checks/cards.sh`.
 
 **What the JIT would change.** Scripts that compute something for each of many points in each picture. Point cloud of PlayCanvas: `open` takes 4.2 s without, 1.8 s with it. `webgpu_lod_transition` of three.js: 50 to 60 ms for a picture without,
 18 ms with it, Chrome 17 ms. Both can be used without. In the second about 29 % of the time of the main thread is spent waiting for the other thread in `destroy`, for the canvas texture of the last picture. That is ours, and open.
