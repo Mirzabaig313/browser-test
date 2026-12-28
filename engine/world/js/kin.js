@@ -21,7 +21,7 @@ const classesNow = () => {
   return all;
 };
 /** What a world gives to the others. */
-const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, customRegistry, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
+const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, customRegistry, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, runHere, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
 /** A node or an event of another world is one here, too: our own code asks with `instanceof`. */
 const crossClasses = () => {
   const plain = Function.prototype[Symbol.hasInstance], { classes } = kin ? me : clan.main;

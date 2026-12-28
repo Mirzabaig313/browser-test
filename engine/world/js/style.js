@@ -6,7 +6,7 @@
 
 const win = kin ? kin.win : (() => {
   let at = -1, size = [1280, 800];
-  const v = { w0: 1280, h0: 800, scale: 1, touch: false, dark: false, still: true,
+  const v = { w0: 1280, h0: 800, scale: 1, touch: false, dark: false, still: true, media: '', language: '', plain: false,
     get w() { return v.size()[0]; }, get h() { return v.size()[1]; },
     // A telephone lays a page out as wide as `<meta name=viewport>` says, and without one as for a desktop.
     size() {
@@ -17,8 +17,8 @@ const win = kin ? kin.win : (() => {
     },
     /** What the keeper says: is it another one? All numbers are checked here, too. */
     set(j) {
-      if (!j) return false; const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, old = json([v.w0, v.h0, v.scale, v.touch, v.dark, v.still]);
-      v.w0 = n(j.w, 200, 4096, 1280); v.h0 = n(j.h, 200, 4096, 800); v.scale = n(j.scale, 1, 4, 1); v.touch = j.touch === true; v.dark = j.dark === true; v.still = j.still === true; at = -1; return old !== json([v.w0, v.h0, v.scale, v.touch, v.dark, v.still]);
+      if (!j) return false; const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, all = () => json([v.w0, v.h0, v.scale, v.touch, v.dark, v.still, v.media]), old = all();
+      v.w0 = n(j.w, 200, 4096, 1280); v.h0 = n(j.h, 200, 4096, 800); v.scale = n(j.scale, 1, 4, 1); v.touch = j.touch === true; v.dark = j.dark === true; v.still = j.still === true; at = -1; v.media = j.media ?? ''; return old !== all();
     } };
   return v;
 })();
@@ -382,7 +382,7 @@ const matchesMedia = (s) => lower(s).split(',').some((q) => {
   const [ww, wh] = onPaper ? onPaper : kin && isMeasured() ? windowSize(document) : win.size(), px = (v) => { const n = parseFloat(v); return /r?em$/.test(v) ? n * 16 : n; };
   const dots = (v) => { const n = parseFloat(v); return /dpi$/.test(v) ? n / 96 : /dpcm$/.test(v) ? n * 2.54 / 96 : n; };
   const one = (t) => {
-    t = strip(t); if (/^not\s/.test(t)) return !one(t.slice(4)); if (!t.startsWith('(')) return t === 'all' || t === (onPaper ? 'print' : 'screen');
+    t = strip(t); if (/^not\s/.test(t)) return !one(t.slice(4)); if (!t.startsWith('(')) return t === 'all' || t === (win.media || (onPaper ? 'print' : 'screen'));
     t = strip(t.slice(1, -1)); if (t.startsWith('(') || t.startsWith('not ')) return all(t);
     const r = /^(?:([\d.]+\w*)\s*(<=?|>=?)\s*)?(width|height|aspect-ratio)\s*(?:(<=?|>=?|=)\s*([\d.]+\w*))?$/.exec(t);
     if (r && (r[2] || r[4])) { const v = r[3] === 'width' ? ww : r[3] === 'height' ? wh : ww / wh, c = (a, o, b) => o === '<' ? a < b : o === '<=' ? a <= b : o === '>' ? a > b : o === '>=' ? a >= b : a === b; return (!r[2] || c(px(r[1]), r[2], v)) && (!r[4] || c(v, r[4], px(r[5]))); }

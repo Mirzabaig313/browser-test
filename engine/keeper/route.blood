@@ -148,7 +148,13 @@ pub struct Wrong { pub text: str }
 priv fn said(c: std.json.Cursor, key: str) -> Option<str> fails { Wrong } { c.opt_str(key) catch { _ => fail Wrong { text: "$key: a text is needed" } } }
 /// Reads an order: `do` is stop, answer, send or ask; `status`, `head` (an object), `text` or `base64`, `method` and `to`, another address.
 pub fn read_order(c: std.json.Cursor) -> Order fails { Wrong } {
-    let o = Order { what: match said(c, "do")? ?? "" { "stop" => .Stop, "answer" => .Answer, "send" => .Send, "ask" => .Ask, _ => fail Wrong { text: "do: use stop, answer, send or ask" } } }
+    let o = read_change(c)?
+    o.what = match said(c, "do")? ?? "" { "stop" => .Stop, "answer" => .Answer, "send" => .Send, "ask" => .Ask, _ => fail Wrong { text: "do: use stop, answer, send or ask" } }
+    o
+}
+/// The same without `do`: what a request or an answer is changed to.
+pub fn read_change(c: std.json.Cursor) -> Order fails { Wrong } {
+    let o = Order { what: .Send }
     if (c.opt_u64("status") catch { _ => fail Wrong { text: "status: a number is needed" } }) is .Some(n) { if n < 200 || n > 599 { fail Wrong { text: "status is from 200 to 599" } }; o.status = n.to_u16() }
     if (c.get_field("head") catch { _ => .None }) is .Some(h) {
         let all: Vec<owl.keeper.rules.Line> = []

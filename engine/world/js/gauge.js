@@ -126,7 +126,7 @@ const layPage = (p) => {
     native.gAsk(0, numberOf(p.box.e), 0, 0); const [w, h, x, y, other] = native.gFit(p.root); if (w === undefined || !gauge.pages.get(p.box.e.o$d)?.size) { p.size = null; return; }
     p.size = [w, h]; p.at = [x, y];
     if (other) readAgain(p);
-  } else { p.size = win.size(); if (native.gWindow(...p.size, win.scale, win.dark, win.touch, win.still)) readAgain(p); }
+  } else { p.size = win.size(); if (native.gWindow(...p.size, win.scale, win.dark, win.touch, win.still, win.media === 'print')) readAgain(p); }
   if (p.styles !== tally.style) measureSheets(p);
   const top = p.doc.documentElement; if (top) { native.gAsk(0, numberOf(top), 0, 0); if (learnSizes(p)) native.gAsk(0, numberOf(top), 0, 0); }
 };

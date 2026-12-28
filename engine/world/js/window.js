@@ -11,7 +11,7 @@ const setPlace = (url) => { document.o$url = url; touch(); if (!kin) say({ do: '
 const goTo = (url, post, how) => {
   if (kin) { goBox(kin.box, url, post, how); return; }
   if (leaving) return;
-  if (/^javascript:/i.test(url)) { if (tally.policed && refusesText(document, 'script-src-elem', url, null, true)) return; later(() => { let code = url.slice(11); try { code = decodeURIComponent(code); } catch { /* As it is. */ } try { native.run(code, location.href, 1, document.o$base()); } catch (e) { report(e); } }); return; }
+  if (/^javascript:/i.test(url)) { if (win.plain) return; if (tally.policed && refusesText(document, 'script-src-elem', url, null, true)) return; later(() => { let code = url.slice(11); try { code = decodeURIComponent(code); } catch { /* As it is. */ } try { native.run(code, location.href, 1, document.o$base()); } catch (e) { report(e); } }); return; }
   const old = document.o$url, plain = (u) => u.replace(/#.*$/, '');
   if (!post && how !== 'reload' && url.includes('#') && plain(url) === plain(old)) {
     if (url !== old || how === 'replace') { if (how === 'replace') places[spot] = { url, state: null }; else { places.length = ++spot; places.push({ url, state: null }); } setPlace(url); later(() => { fire(W, 'popstate', { state: null }, PopStateEvent); if (url !== old) fire(W, 'hashchange', { oldURL: old, newURL: url }, HashChangeEvent); }); }
@@ -79,15 +79,26 @@ const loadStores = (s) => { if (!s) return; const d = parseJson(s); for (const [
 class Navigator {
   constructor() { illegal(); }
   get userAgent() { return agentName; } get appCodeName() { return 'Mozilla'; } get appName() { return 'Netscape'; } get appVersion() { return agentName; } get product() { return 'Gecko'; } get productSub() { return '20030107'; } get vendor() { return ''; } get vendorSub() { return ''; } get platform() { return ''; }
-  get language() { return 'en'; } get languages() { return languages; } get onLine() { return true; } get cookieEnabled() { return true; } get hardwareConcurrency() { return 1; } get maxTouchPoints() { return win.touch ? 5 : 0; } get webdriver() { return true; } get pdfViewerEnabled() { return false; } get doNotTrack() { return null; } get plugins() { return none; } get mimeTypes() { return none; }
+  get language() { return languages[0]; } get languages() { return languages; } get onLine() { return true; } get cookieEnabled() { return true; } get hardwareConcurrency() { return 1; } get maxTouchPoints() { return win.touch ? 5 : 0; } get webdriver() { return true; } get pdfViewerEnabled() { return false; } get doNotTrack() { return null; } get plugins() { return none; } get mimeTypes() { return none; }
   javaEnabled() { return false; }
   // No gamepad is there, and none can come.
   getGamepads() { return []; }
   sendBeacon(url, data) { need(arguments, 1, 'sendBeacon'); const u = join(usv(url), document.o$base()); if (!u || !/^https?:/.test(u)) throw new TypeError(`"${url}" is no address`); const b = data === undefined || data === null ? null : bodyFrom(data); const id = send({ url: u, method: 'POST', mode: 'no-cors', keep: true, credentials: 'include', head: b?.type ? [['content-type', b.type]] : [] }, b?.bytes, () => {}); running.get(id).aside = true; return true; }
 }
-let agentName = kin ? kin.agentName : ''; const languages = Object.freeze(['en']), none = Object.freeze([]);
+let agentName = kin ? kin.agentName : ''; let languages = Object.freeze(['en']); const none = Object.freeze([]);
 expose(Navigator);
 const navigator = bare(Navigator);
+/** The page is read in this language: what formats for people takes it when a script names none. */
+const speak = (l) => {
+  languages = Object.freeze([l]); const has = (a, i) => { const b = [...a]; if (b[i] === undefined) b[i] = l; return b; }, put = (o, k, value) => define(o, k, { value, writable: true, enumerable: false, configurable: true });
+  for (const k of ['Collator', 'DateTimeFormat', 'DisplayNames', 'DurationFormat', 'ListFormat', 'NumberFormat', 'PluralRules', 'RelativeTimeFormat', 'Segmenter']) {
+    const C = Intl[k]; if (!C) continue; const P = new Proxy(C, { construct: (t, a, n) => Reflect.construct(t, has(a, 0), n === P ? t : n), apply: (t, that, a) => Reflect.apply(t, that, has(a, 0)) }); put(Intl, k, P); put(C.prototype, 'constructor', P);
+  }
+  for (const [o, i, names] of [[Date.prototype, 0, ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']], [Number.prototype, 0, ['toLocaleString']], [BigInt.prototype, 0, ['toLocaleString']], [String.prototype, 0, ['toLocaleUpperCase', 'toLocaleLowerCase']], [String.prototype, 1, ['localeCompare']]]) {
+    for (const k of names) { const f = o[k]; put(o, k, { [k](...a) { return Reflect.apply(f, this, has(a, i)); } }[k]); }
+  }
+};
+if (kin && win.language) speak(win.language);
 const screen = bare(expose(class Screen { constructor() { illegal(); } get width() { return win.w0; } get height() { return win.h0; } get availWidth() { return win.w0; } get availHeight() { return win.h0; } get availTop() { return 0; } get availLeft() { return 0; } get colorDepth() { return 24; } get pixelDepth() { return 24; } get orientation() { return { type: win.h0 > win.w0 ? 'portrait-primary' : 'landscape-primary', angle: 0, addEventListener() {}, removeEventListener() {} }; } }, 'Screen'));
 
 // ---- What can be seen. Without a layout, all that is not hidden counts as in sight, so that pages load what they would load when read.

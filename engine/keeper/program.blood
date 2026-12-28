@@ -360,6 +360,10 @@ pub fn look_of(a: Option<std.json.Cursor>, v: owl.keeper.view.View, usual: owl.k
     if (c.opt_str("view") catch { _ => .None }) is .Some(n) { is = true; if !to.become(n, usual) { fail owl.keeper.Failed { text: "there is no view ${quoted(owl.keeper.rules.cut(one_line(n), 40))}: ${owl.keeper.view.known()}" } } }
     if (c.opt_bool("dark") catch { _ => .None }) is .Some(x) { is = true; to.dark = x }
     if (c.opt_bool("still") catch { _ => .None }) is .Some(x) { is = true; to.still = x }
+    if (c.opt_str("media") catch { _ => .None }) is .Some(x) { is = true; if x != "" && x != "print" && x != "screen" { fail owl.keeper.Failed { text: "media: use print or screen, or an empty text" } }; to.media = x }
+    if (c.opt_str("language") catch { _ => .None }) is .Some(x) { is = true; if x.len() > 35 || std.bytes.of_str(x).any({ b => !std.text.is_ascii_alpha(b) && !(b >= '0' && b <= '9') && b != '-' }) { fail owl.keeper.Failed { text: "language: this is none, use one such as de-DE" } }; to.language = x }
+    if (c.opt_str("zone") catch { _ => .None }) is .Some(x) { is = true; if x.len() > 60 || x.starts_with("/") || std.bytes.of_str(x).any({ b => !std.text.is_ascii_alpha(b) && !(b >= '0' && b <= '9') && b != '-' && b != '+' && b != '/' && b != '_' }) { fail owl.keeper.Failed { text: "zone: this is none, use one such as Europe/Berlin" } }; to.zone = x }
+    if (c.opt_bool("scripts") catch { _ => .None }) is .Some(x) { is = true; to.plain = !x }
     if is { .Some(to) } else { .None }
 }
 /// A call that may be about the tabs. All else is done in the active one.

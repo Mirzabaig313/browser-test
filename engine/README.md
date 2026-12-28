@@ -167,8 +167,6 @@ MIT or Apache-2.0, as you like, as the public repository of Owl Headless. Made b
 
 **One file is an exception:** `suffixes.blood` is made from Mozilla's Public Suffix List and stays under the Mozilla Public License 2.0 ([LICENSE-MPL-2.0](LICENSE-MPL-2.0)). So is the text that `checks/suffixes.py` writes at its head.
 
-**And one is derived in part from another project:** the lists and rules for roles, names and states in `keeper/find.blood` come from [Playwright](https://github.com/microsoft/playwright), Copyright (c) Microsoft Corporation, under the Apache License 2.0 ([LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)), and were changed. Playwright's own notice: "This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer), available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE)."
-
 What it uses keeps its own licences: the crates in the table above, and these packages of Blood, which get no access outside the program:
 
 | Package | Version | Licence | Purpose |

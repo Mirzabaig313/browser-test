@@ -7,14 +7,14 @@ namespace owl.keeper.scripts
 
 /// Every tool takes `tab`, too: the tab that it is about, which is the active one then.
 pub const TOOLS: str = r##"{"tools":[
-{"name":"open","description":"Opens an address and waits until the page is at rest. Gives url, title, status, head and tab.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"new_tab":{"type":"boolean"},"user":{"type":"string","description":"A name: cookies and stores of its own"},"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"}},"required":["url"]}},
+{"name":"open","description":"Opens an address and waits until the page is at rest. Gives url, title, status, head and tab.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"new_tab":{"type":"boolean"},"user":{"type":"string","description":"A name: cookies and stores of its own"},"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"},"media":{"type":"string","description":"print or screen; empty: as usual"},"language":{"type":"string","description":"Such as de-DE, from the next page on"},"zone":{"type":"string","description":"Time zone, such as Europe/Berlin, from the next page on"},"scripts":{"type":"boolean","description":"false: the page's own do not run, from the next page on"}},"required":["url"]}},
 {"name":"find","description":"Says how many elements a selector finds, and gives of the first one, or of the first many, what get names.","inputSchema":{"type":"object","properties":{"on":{"type":"string","description":"A selector: CSS, text=, role=button[name=\"Save\"], label=, placeholder=, alt=, title=, testid=, xpath=, joined with >>, and nth=0"},"get":{"type":"string","description":"With spaces between: text inner html tag value visible enabled editable checked box, or @ and the name of an attribute"},"many":{"type":"integer","minimum":1,"maximum":10000,"description":"Does not wait, and several may fit. Without it one must fit, and it is waited for"},"time":{"type":"integer","minimum":0,"maximum":600000,"description":"Milliseconds at most (30000)"}},"required":["on"]}},
 {"name":"wait","description":"Waits for an element, for a script that gives something true, for so many milliseconds, or without all of these until the page is at rest.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"state":{"type":"string","description":"visible (as without it), hidden, attached, detached, ready for a click, editable"},"code":{"type":"string"},"ms":{"type":"integer","minimum":0,"maximum":600000},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
 {"name":"click","description":"Waits until the element is visible, stands still, is enabled and nothing lies over it, and clicks it.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"set":{"type":"boolean","description":"Only when the box is not checked, or not unchecked, already"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["on"]}},
 {"name":"type","description":"Puts text in a field, or picks a choice. With each: key by key, behind what is there; then on can be left out.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"text":{"type":"string"},"each":{"type":"boolean"},"submit":{"type":"boolean"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["text"]}},
 {"name":"press","description":"Presses a key, such as Enter, or Control+a.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"key":{"type":"string"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["key"]}},
 {"name":"mouse","description":"Moves the mouse to an element or a place of the window, and on by dx and dy.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"drag":{"type":"boolean"},"click":{"type":"boolean"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string"},"wheel":{"type":"integer"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
-{"name":"script","description":"Runs JavaScript in the page and gives what it returns, as text.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"answer":{"type":"string"}},"required":["code"]}},
+{"name":"script","description":"Runs JavaScript in the page and gives what it returns, as text. With on, e is that element, and with many the list of all that fit.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"on":{"type":"string"},"many":{"type":"boolean"},"time":{"type":"integer","minimum":0,"maximum":600000},"answer":{"type":"string"}},"required":["code"]}},
 {"name":"content","description":"Puts HTML in the place of the page.","inputSchema":{"type":"object","properties":{"html":{"type":"string"}},"required":["html"]}},
 {"name":"route","description":"What is done with requests from now on; the newest rule that fits counts. Without do: takes the rule for this url away, or all of them.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"** is anything, * anything without /, {a,b} one of these"},"kinds":{"type":"string","description":"With spaces between: document script stylesheet image fetch"},"only":{"type":"string","description":"A method"},"times":{"type":"integer","minimum":1},"do":{"type":"string","description":"stop, answer, send (with changes), or ask: owl/decide says it for each one"},"status":{"type":"integer"},"head":{"type":"object"},"text":{"type":"string"},"base64":{"type":"string"},"method":{"type":"string"},"to":{"type":"string"}},"required":[]}},
 {"name":"listen","description":"What comes as lines of its own from now on, in all tabs.","inputSchema":{"type":"object","properties":{"requests":{"type":"boolean"},"console":{"type":"boolean"},"bodies":{"type":"string","description":"Patterns as for route, with spaces between: answers that are wanted whole"}},"required":[]}},
@@ -22,9 +22,11 @@ pub const TOOLS: str = r##"{"tools":[
 {"name":"before","description":"Sets a script that runs in every page before the page's own.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
 {"name":"state","description":"Gives the cookies and the localStorage of the user of the tab, after it has taken in those that are given. For pages that load from now on.","inputSchema":{"type":"object","properties":{"cookies":{"type":"array"},"origins":{"type":"array"},"clear":{"type":"boolean","description":"First takes all away"}},"required":[]}},
 {"name":"pdf","description":"Gives the page as PDF. Lengths are like 1cm, 0.5in, 20px or 36pt.","inputSchema":{"type":"object","properties":{"paper":{"type":"string","description":"A4 (as without it), Letter, Legal, Tabloid, Ledger, A0 to A6, or a width and a height"},"margins":{"type":"string","description":"One for all sides, or above, right, below and left"},"landscape":{"type":"boolean"},"own":{"type":"boolean","description":"The size that the page names in @page counts"}},"required":[]}},
+{"name":"upload","description":"Chooses files for a field that takes files. An empty list takes them away.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"files":{"type":"array","description":"Each with name, type and base64"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["on","files"]}},
+{"name":"request","description":"Sends a request of its own, with the cookies of the user, and gives status, url, head and base64.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string"},"head":{"type":"object"},"text":{"type":"string"},"base64":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["url"]}},
 {"name":"tabs","description":"Lists the tabs.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"close","description":"Closes the tab.","inputSchema":{"type":"object","properties":{},"required":[]}},
-{"name":"look","description":"Shows the tab in another way.","inputSchema":{"type":"object","properties":{"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"}},"required":[]}},
+{"name":"look","description":"Shows the tab in another way.","inputSchema":{"type":"object","properties":{"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"},"media":{"type":"string","description":"print or screen; empty: as usual"},"language":{"type":"string","description":"Such as de-DE, from the next page on"},"zone":{"type":"string","description":"Time zone, such as Europe/Berlin, from the next page on"},"scripts":{"type":"boolean","description":"false: the page's own do not run, from the next page on"}},"required":[]}},
 {"name":"back","description":"Goes back to the page before this one.","inputSchema":{"type":"object","properties":{},"required":[]}}]}"##
 
 const USUAL: u64 = 30_000
@@ -146,7 +148,10 @@ fn work(mut k: owl.keeper.Keeper, tab: u64, name: str, a: Option<std.json.Cursor
         "mouse" => { let on = aim(mut k, a, "seen")?; let _ = k.act("${owl.keeper.program.mouse_of(a)?}$on", false)? }
         "script" => {
             if k.is_new() { k.open(owl.keeper.BLANK)? }
-            let code = owl.keeper.program.code_of("(async () => { ${owl.keeper.program.need(a, "code")?}\n})()")
+            let many = owl.keeper.program.flag(a, "many")
+            let on = if many { ",\"many\":true,\"on\":${std.json.encode(text(a, "on"))}" } else { aim(mut k, a, "there")? }
+            // With an element the script is a function, and `e` is that element, or the list of all that fit.
+            let code = if on.len() > 0 { "${owl.keeper.program.code_of("(async (e) => { ${owl.keeper.program.need(a, "code")?}\n})")}$on" } else { owl.keeper.program.code_of("(async () => { ${owl.keeper.program.need(a, "code")?}\n})()") }
             let v = k.act("$code$answer", false) catch { owl.keeper.Failed { text, theirs } => fail wrong(if theirs { "the script failed: $text" } else { text }) }
             return owl.keeper.program.as_text(v)
         }
@@ -155,6 +160,18 @@ fn work(mut k: owl.keeper.Keeper, tab: u64, name: str, a: Option<std.json.Cursor
             let _ = k.act(owl.keeper.program.code_of("document.open(); document.write(${std.json.encode(owl.keeper.program.need(a, "html")?)}); document.close()"), false)?
         }
         "back" => k.back()?
+        "upload" => {
+            let on = aim(mut k, a, "there")?
+            let list = "[]"
+            if a is .Some(c) && (c.get_field("files") catch { _ => .None }) is .Some(l) && (try l.raw()).ok() is .Some(x) { list = std.text.from_utf8_lossy(x) }
+            let _ = k.act("\"do\":\"upload\"$on,\"files\":$list$answer", false)?
+        }
+        "request" => {
+            let .Some(c) = a else { fail wrong("url is missing") }
+            let o = owl.keeper.route.read_change(c) catch { owl.keeper.route.Wrong { text } => fail wrong(text) }
+            let g = k.fetch(text(a, "url"), if o.method.len() > 0 { o.method } else { "GET" }, if o.head is .Some(h) { h.clone() } else { [] }, o.body, limit(a).to_f64() / 1000.0)?
+            return "{\"status\":${g.status},\"url\":${std.json.encode(g.url)},\"head\":${owl.keeper.route.head_of(g.head)},\"base64\":\"${std.enc.base64_str(g.body, .Standard)}\"}"
+        }
         "state" => {
             if owl.keeper.program.flag(a, "clear") { k.clear_state() }
             if a is .Some(c) { k.add_state(c)? }

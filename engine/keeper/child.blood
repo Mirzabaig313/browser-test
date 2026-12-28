@@ -73,12 +73,15 @@ priv fn shut(fd: i32) needs { System } { if fd >= 0 { let _ = System.close(fd) }
 /// Starts `program --page` with `more`: `--draw` for a picture, `--line` on Linux when the page may ask for the graphics card (`start_card`), or `--with-card NAME`: that one may use the graphics card, and keeps compiled shaders under this name. Nothing of the environment of the agent goes along, but for what the page process is told in it.
 pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.ProcSys, std.os.Libc, std.sys.Env } fails { NotStarted } {
     let env: Vec<str> = ["JSC_usePollingTraps=1"]
+    // A time zone of its own stands among `more`, and goes into the environment.
+    let zone = false
+    for x in more { if x.starts_with("TZ=") { zone = true; env.push(x.clone()) } }
     if !std.os.linux() { env.push("MallocSpaceEfficient=1") }
     let drivers: Vec<str> = []
     for e in std.os.environ_bytes() {
         let t = e.to_str() catch { _ => continue }
         if t.starts_with("VK_DRIVER_FILES=") || t.starts_with("VK_ICD_FILENAMES=") { drivers.push(t.clone()) }
-        if t.starts_with("TZ=") || (t.starts_with("JSC_") && !t.starts_with("JSC_usePollingTraps=")) || t.starts_with("OWL_WORLD_") { env.push(t) }
+        if (t.starts_with("TZ=") && !zone) || (t.starts_with("JSC_") && !t.starts_with("JSC_usePollingTraps=")) || t.starts_with("OWL_WORLD_") { env.push(t) }
     }
     let ours = std.sys.PipePair { read: -1, write: -1 }
     let theirs = std.sys.PipePair { read: -1, write: -1 }
@@ -86,7 +89,7 @@ pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.Proc
     let acts = std.sys.SpawnActions { words: [0; 12] }
     let attrs = std.sys.SpawnAttrs { words: [0; 48] }
     let all: Vec<str> = [program.clone(), "--page"]
-    all.append_cloned(more)
+    for x in more { if !x.starts_with("TZ=") { all.push(x.clone()) } }
     let line: [i32; 3] = [-1, -1, -1]
     let how = try {
         let _ = std.sys.ProcSys.pipe(mut ours)?

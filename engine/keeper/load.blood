@@ -114,6 +114,8 @@ pub struct Shared {
     pub no_local: bool = false
     /// The tab that is at work is shown as a phone or a tablet.
     pub mobile: bool = false
+    /// The only one that is asked for, or empty: English before others.
+    pub language: str = ""
     /// Why something failed is told only here, and only when `log` is on. See `NOT_TOLD`.
     pub log: bool = false
     pub notes: Vec<str> = []
@@ -555,7 +557,7 @@ priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wi
             _ => ()
         }
     }
-    if !has_language { head.push(line("Accept-Language", "en,*;q=0.5")) }
+    if !has_language { head.push(line("Accept-Language", if s.language.len() > 0 { s.language.clone() } else { "en,*;q=0.5" })) }
     if !has_accept { head.push(line("Accept", match l.ask.kind { .Document => "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", .Image => IMAGES, .Style => "text/css,*/*;q=0.1", _ => "*/*" })) }
     l.known = false
     if l.login { head.push(owl.keeper.rules.basic(l.ask.at)); own = true }

@@ -906,7 +906,7 @@ priv fn typed(s: str) -> owl.keeper.place.Place fails { Failed } {
 pub fn Keeper.make_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if k.spare.len() > 0 || k.pages.len() == 0 { return }
     let card = k.card_name(owl.keeper.load.owner(k.pages[0].at, k.pages[0].local), false)
-    if (try owl.keeper.child.start(k.o.program, options(k.o.no_3d, card))).ok() is .Some(c) { k.spare.push((c, card)) }
+    if (try owl.keeper.child.start(k.o.program, k.options(card))).ok() is .Some(c) { k.spare.push((c, "$card ${k.view.zone}")) }
 }
 pub fn Keeper.drop_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; let _ = c.stop(false) }
@@ -935,7 +935,7 @@ priv fn Keeper.forget_kept(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keep
 pub const BLANK: str = "about:blank"
 priv fn Keeper.empty(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
     let at = owl.keeper.place.read(BLANK) catch { _ => fail Failed { text: NO_ADDRESS } }
-    let child = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(BLANK, true))) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "the page process did not start: $why" } }
+    let child = owl.keeper.child.start(k.o.program, k.options(k.card_name(BLANK, true))) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "the page process did not start: $why" } }
     k.close()
     let hints = owl.keeper.hints.start(at, [])
     let body: Vec<u8> = []
@@ -979,6 +979,37 @@ priv fn Keeper.explain(k: Keeper, what: str, begun: u64) needs { owl.keeper.wire
     let all = owl.keeper.wire.slow(ms)
     let where = what[0..what.find("?") ?? what.len()].clone()
     std.sys.Stdio.eprintln("[slow] ${owl.keeper.rules.cut(where, 300)} took $ms ms: $how. ${if all.len() == 0 { "No request took over 5 s." } else { all.replace("\n", " | ") }}")
+}
+
+/// A request of a script that uses pages, without a page: with the cookies of the user, and what comes is kept like for a page.
+pub fn Keeper.fetch(mut k: Keeper, address: str, method: str, head: Vec<owl.keeper.rules.Line>, body: Option<Vec<u8>>, seconds: f64) -> owl.keeper.load.Got needs { owl.keeper.wire.Flow, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let end = after(seconds)
+    let all = head.clone()
+    if !all.any({ h => std.text.ascii_lower_str(h.name) == "accept" }) { all.push(owl.keeper.rules.Line { name: "Accept", value: "*/*" }) }
+    let l = owl.keeper.load.begin(owl.keeper.load.Ask { at: typed(address)?, method: method.clone(), body: body.clone(), head: all, near: true, kind: .Document, include: true }, end)
+    let why = ""
+    loop {
+        owl.keeper.wire.Flow.heard()
+        let more = true
+        while more {
+            match l.step(mut k.shared) {
+                .Nothing => more = false
+                .Headers => ()
+                .Piece(n) => l.got.body.push_bytes(k.shared.room.view_of()[0..n])
+                .Done => { why = "."; break }
+                .Failed(e) => { why = if e.len() == 0 { "it failed" } else { e.clone() }; break }
+            }
+        }
+        if why.len() > 0 { break }
+        let now = std.sys.Clock.now()
+        if now >= end { why = l.late(); break }
+        if k.post.is_stopped() { why = STOPPED; break }
+        k.tell()
+        owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), (end - now) / 1_000_000 + 1)
+    }
+    l.stop()
+    if why != "." { fail Failed { text: "no answer from ${owl.keeper.rules.cut(l.ask.at.href(), 300)}: $why" } }
+    l.got.clone()
 }
 
 pub fn Keeper.back(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
@@ -1056,7 +1087,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                     let name = k.card_name(owl.keeper.load.owner(l.ask.at, l.got.local), false)
                     if name != card { for c in mut ready { let _ = c.stop(false) }; ready.clear() }
                     let child = if (try ready.pop()).ok() is .Some(c) { c } else {
-                        owl.keeper.child.start(k.o.program, options(k.o.no_3d, name)) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                        owl.keeper.child.start(k.o.program, k.options(name)) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
                     }
                     let at = l.ask.at.clone()
                     let hints = owl.keeper.hints.start(at, owl.keeper.rules.all(l.got.head, "content-security-policy"))
@@ -1069,7 +1100,7 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                         // Its process has done nothing yet, so another one takes its place.
                         let who = owl.keeper.load.owner(new[0].at, new[0].local)
                         if !k.has_card(who) {
-                            let other = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(who, true))) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                            let other = owl.keeper.child.start(k.o.program, k.options(k.card_name(who, true))) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
                             let _ = new[0].child.stop(false)
                             new[0].child = other
                             owl.keeper.wire.Flow.note("card", "")
@@ -1092,9 +1123,9 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
             asked = true
             if new.len() == 0 {
                 card = k.card_name(owl.keeper.load.owner(l.ask.at, is_number(l.ask.at.u.host)), false)
-                if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; if s.1 == card { ready.push(c) } else { let _ = c.stop(false) } }
+                if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; if s.1 == "$card ${k.view.zone}" { ready.push(c) } else { let _ = c.stop(false) } }
                 // When it does not start, it is tried again with the answer, and then the agent is told.
-                if ready.len() == 0 && (try owl.keeper.child.start(k.o.program, options(k.o.no_3d, card))).ok() is .Some(c) { ready.push(c) }
+                if ready.len() == 0 && (try owl.keeper.child.start(k.o.program, k.options(card))).ok() is .Some(c) { ready.push(c) }
             }
         }
         if !again { owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), (end - now) / 1_000_000 + 1) }
@@ -1268,6 +1299,7 @@ pub fn Keeper.swap(mut k: Keeper, mut h: Home) {
     std.mem.swap(mut k.folders, mut h.folders)
     std.mem.swap(mut k.secret, mut h.secret)
     k.shared.mobile = k.view.touch
+    k.shared.language = k.view.language.clone()
 }
 /// The list of what is refused is the same for all users, and there once.
 pub fn Home.swap_blocker(mut h: Home, mut b: Vec<owl.keeper.blocker.Blocker>) { std.mem.swap(mut h.shared.blocker, mut b) }
@@ -1307,6 +1339,7 @@ priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.k
 
 /// On Linux a page never uses the card itself: a process beside it does, which starts when the page draws, so no page is opened again for it.
 const BESIDE: bool = std.os.linux()
+priv fn Keeper.options(k: Keeper, name: str) -> Vec<str> { let l = options(k.o.no_3d, name); if k.view.zone.len() > 0 { l.push("TZ=${k.view.zone}") }; l }
 /// What the process of a page is started with. `name`: of `card_name`.
 priv fn options(no_3d: bool, name: str) -> Vec<str> { if BESIDE { if no_3d { [] } else { ["--line"] } } else if name.len() > 0 { ["--with-card", name.clone()] } else { [] } }
 /// The name for shaders of a website that gets the card, or empty.
@@ -1350,7 +1383,7 @@ priv fn Keeper.once_more(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, 
     let local = k.pages[0].local
     let blocked = k.pages[0].blocked.clone()
     let sent = k.pages[0].sent.clone()
-    let child = owl.keeper.child.start(k.o.program, options(k.o.no_3d, k.card_name(owl.keeper.load.owner(f.at, local), false))) catch { owl.keeper.child.NotStarted { why: w } => { k.without("the page process did not start: $w"); return } }
+    let child = owl.keeper.child.start(k.o.program, k.options(k.card_name(owl.keeper.load.owner(f.at, local), false))) catch { owl.keeper.child.NotStarted { why: w } => { k.without("the page process did not start: $w"); return } }
     while (try k.pages.pop()).ok() is .Some(old) { k.kept.push(old) }
     // Nothing can come twice then, so nobody will need the first one again, and it has memory.
     if f.sent.len() == 0 { k.forget_kept() }
@@ -1723,7 +1756,7 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     k.meet()?
     if show.item is .Some(_) && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
     // On paper a point of the page is 1/96 inch, as everywhere on the web.
-    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: ((s[0] - show.margins[1] - show.margins[3]) / 0.75).round().to_u64(), h: ((s[1] - show.margins[0] - show.margins[2]) / 0.75).round().to_u64(), still: true }) } else { .None }
+    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: ((s[0] - show.margins[1] - show.margins[3]) / 0.75).round().to_u64(), h: ((s[1] - show.margins[0] - show.margins[2]) / 0.75).round().to_u64(), still: true, media: k.view.media.clone() }) } else { .None }
     let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if sheet is .Some(s) { ",\"paper\":[${s.w},${s.h}]" } else { "" }}${if show.item is .Some(n) { ",\"item\":$n" } else if show.on.len() > 0 { ",\"on\":${std.json.encode(show.on)}" } else { "" }}")?
     if piece.body.len() == 0 && piece.value != "null" { fail Failed { text: "no picture could be taken: the page process gave nothing to draw" } }
     if piece.body.len() == 0 || k.pages.len() == 0 { fail Failed { text: "no picture could be taken: the page is leading elsewhere" } }
@@ -1849,7 +1882,7 @@ pub fn Keeper.wait_as(mut k: Keeper, what: str, seconds: f64) -> str needs { owl
 }
 
 /// For the next page. One that is open is not told.
-pub fn Keeper.set_view(mut k: Keeper, v: owl.keeper.view.View) { k.view = v.clone(); k.shared.mobile = v.touch }
+pub fn Keeper.set_view(mut k: Keeper, v: owl.keeper.view.View) { k.view = v.clone(); k.shared.mobile = v.touch; k.shared.language = v.language.clone() }
 /// Something failed, so all is shown as it was: as `old`, or as the page that is open.
 pub fn Keeper.keep_view(mut k: Keeper, old: owl.keeper.view.View) { k.set_view(if k.is_open() { k.shown.clone() } else { old.clone() }) }
 /// Shows the page that is open in another way, without loading it anew: what was typed in it stays.

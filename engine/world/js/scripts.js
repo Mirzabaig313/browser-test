@@ -38,10 +38,14 @@ let lastNonce = '';
 const marksOf = (e, parser) => { const nonce = nonceOf(e); if (nonce) lastNonce = nonce; return { nonce, integrity: attr(e, 'integrity') ?? '', free: !parser, policy: lower(attr(e, 'referrerpolicy') ?? '') || undefined }; };
 const wayOf = (e) => { const c = attr(e, 'crossorigin'); return c === null ? ['script', 'include'] : ['cors', lower(c) === 'use-credentials' ? 'include' : 'same-origin']; };
 
+/** Runs a script of the agent in this world, and gives what it gives. */
+const runHere = (code) => native.evaluate(code, 'owl:script', 1, document.o$base());
+/** The world of an element in a frame; null: ours. */
+const worldNear = (e) => { const b = e ? docOf(e).o$box : undefined; return b === undefined ? null : liven(b); };
 /** Looks at a script that came into the page. `parser`: it stands in the page as it was sent. */
 const prepare = (e, parser) => {
   if (!e.o$d.o$view) return e.o$c && e.o$d.o$box !== undefined ? liven(e.o$d.o$box, e)?.prepare(e, parser) ?? null : null;
-  const x = more(e); if (tally.policed && e.o$c) hideNonce(e); if (x.started || !e.o$c) return null;
+  const x = more(e); if (tally.policed && e.o$c) hideNonce(e); if (x.started || !e.o$c || win.plain) return null;
   // In a drawing the address is in `href`. An address that is there and empty is a fault and no missing one.
   const src = e.o$u === SVG ? attr(e, 'href') ?? e.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : attr(e, 'src'), kind = kindOf(e); if (!kind) return null;
   // Only the text right in it counts.
@@ -411,19 +415,19 @@ const goesOn = () => {
 owl.stopped = () => { if (tasks.length > 10000) tasks.length = 0; faults.push('a script ran too long and was ended'); goesOn(); if (clan !== null) for (const w of clan.all) if (w !== clan.main) w.goesOn(); };
 owl.open = (head, start, encoding, type) => {
   atBegin = Object.getOwnPropertyNames(W).length;
-  origin0 = realNow() - native.now(); let text = null; const j = parseJson(head); agentName = j.agent; win.set(j.view); if (win.touch) haveTouch(); owl.no3d = j.no_3d === true; firstCode = j.first ?? ''; if (firstCode) later(() => runFirst(firstCode)); for (const x of j.refused ?? []) refused.add(x); jumps = j.jump !== false; document.o$since = sinceOf(j.head); if (j.meta) native.tLoud('meta'); for (const [t, r] of rulesIn(j.head)) addRules(document, t, r, true); cookies = j.cookies ?? ''; loadStores(j.store);
+  origin0 = realNow() - native.now(); let text = null; const j = parseJson(head); agentName = j.agent; win.set(j.view); if (j.view?.language) speak(win.language = j.view.language); win.plain = j.view?.plain === true; if (win.touch) haveTouch(); owl.no3d = j.no_3d === true; firstCode = j.first ?? ''; if (firstCode) later(() => runFirst(firstCode)); for (const x of j.refused ?? []) refused.add(x); jumps = j.jump !== false; document.o$since = sinceOf(j.head); if (j.meta) native.tLoud('meta'); for (const [t, r] of rulesIn(j.head)) addRules(document, t, r, true); cookies = j.cookies ?? ''; loadStores(j.store);
   document.o$url = places[0].url = j.url; document.o$set = encoding; document.o$referrer = j.referrer ?? ''; document.o$ready = 'loading'; W.origin = location.origin; const secure = /^https:/.test(j.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname); define(W, 'isSecureContext', { get: () => secure, set: undefined, enumerable: true, configurable: true });
   const kind = lower(type).split(';')[0].trim(); wake(); acted = false;
   if (/^(text|application)\/xml$|\+xml$/.test(kind)) { document.o$html = false; document.o$kind = kind; try { parseXml(native.pageText(), document); } catch (e) { if (!e.xml) throw e; log('error', e.message); } for (const e of allElements(document, (e) => e.o$q === 'script' && (e.o$u === HTML || e.o$u === SVG))) { const x = more(e); x.started = false; x.parser = true; xmlScripts.push(e); } later(runXml); return; }
   if (kind && kind !== 'text/html' && !/^\s*<(!doctype|html)/i.test(start)) { document.o$kind = kind; text = `<html><head></head><body><pre>${quoteText(native.pageText())}</pre></body></html>`; }
-  const b = new Builder(text, null, false, true, document, true, true); document.o$quirks = b.quirks; builders.push(b); later(goOn);
+  const b = new Builder(text, null, false, !win.plain, document, true, true); document.o$quirks = b.quirks; builders.push(b); later(goOn);
 };
 
 // ---- In a frame: see `kin.js`
 
 if (kin) {
   /** The text of the frame becomes its document, with its scripts. */
-  me.begin = (text) => { stopEval(); const b = new Builder(text, null, false, true, document, true, true); document.o$quirks = b.quirks; builders.push(b); later(goOn); };
+  me.begin = (text) => { stopEval(); const b = new Builder(text, null, false, !win.plain, document, true, true); document.o$quirks = b.quirks; builders.push(b); later(goOn); };
   /** All of it is there already, and now scripts can come. */
   me.resume = () => { stopEval(); parsed = contentLoaded = didLoad = true; for (const e of allElements(document, (e) => hasAttr(e, 'id') || hasAttr(e, 'name'))) { if (attr(e, 'id')) nameThe(attr(e, 'id')); if (e.o$x) NAMED.in(e); } };
   me.runUrl = (url, done) => { if (tally.policed && refusesText(document, 'script-src-elem', url, null, true)) { later(done); return; } later(() => { let code = url.slice(11); try { code = decodeURIComponent(code); } catch { /* As it is. */ } try { const x = native.run(code, location.href, 1, document.o$base()); if (typeof x === 'string') kin.frames.goBox(kin.box, 'about:srcdoc', undefined, undefined, x); else done(); } catch (e) { report(e); done(); } }); };

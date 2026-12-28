@@ -317,7 +317,7 @@ const setHandler = (that, type, f) => {
 };
 /** The text of an attribute becomes a function when it is needed, which is often never. */
 const compiled = (l, on, type) => {
-  if (typeof l.f !== 'string') return l.f;
+  if (typeof l.f !== 'string') return l.f; if (win.plain) return null;
   // It runs in the world of its document, whoever fires the event, and not at all where scripts may not run.
   const d = on instanceof Node ? docOf(on) : null; if (d !== null && !d.o$view) { const w = d.o$box !== undefined ? liven(d.o$box) : null; return w === null ? null : w.compiled(l, on, type); }
   if (clan !== null) { const w = worldOf(on instanceof Node ? docOf(on) : on); if (w.compiled !== compiled) return w.compiled(l, on, type); }

@@ -26,14 +26,16 @@ ASKS = """<!DOCTYPE html><title>Asks</title><p id=p>nothing</p><script>
 const get=(u,o)=>fetch(u,o).then(async r=>r.status+' '+(await r.text())+' '+(r.headers.get('x-own')??''),e=>'failed');window.get=get;
 console.log('hello',{a:1});console.warn('careful');setTimeout(()=>{throw new Error('broken')});
 Promise.all([get('/data?x=1'),get('/data?x=2',{method:'POST',body:'sent'})]).then(l=>{p.textContent=l.join('|')})</script>"""
+FILES = """<!DOCTYPE html><input type=file id=one onchange="o.push('change '+this.files.length)" oninput="o.push('input')"><input type=file id=many multiple><input id=text><script>window.o=[]</script>"""
+PLAIN = """<!DOCTYPE html><title>Plain</title><p id=p onclick="this.textContent='clicked'">as it came</p><noscript><b>no scripts here</b></noscript><script>p.textContent='changed'</script><style>@media print{h1{display:none}}@media screen{h2{display:none}}</style><h1>screen</h1><h2>print</h2>"""
 SENT = []
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode(); path = self.path.split("?")[0]; SENT.append((self.command, self.path, body, self.headers.get("x-more")))
-        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/asks": ASKS, "/inner": "<button>In the frame</button>", "/other": "<title>Other</title><h1>Other</h1>", "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
+        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
         b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", "text/plain" if path == "/data" else "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-    do_POST = do_GET
+    do_POST = do_PUT = do_GET
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); BASE = f"http://127.0.0.1:{s.server_address[1]}"
 class Wrong(Exception): pass
 
@@ -69,6 +71,7 @@ class Engine:
     def type(self, on, t): self.call("type", on=on, text=t, each=True)
     def press(self, on, k): self.call("press", on=on, key=k)
     def script(self, code): t = self.call("script", code=f"return JSON.stringify(await(async()=>{{{code}}})())"); return json.loads(t) if t else None
+    def with_it(self, on, code, many=None): return json.loads(self.call('script', on=on, many=many, code=f'return JSON.stringify({code})'))
     def wait(self, on, state, **a): self.call("wait", on=on, state=state, **a)
     def until(self, code, **a): self.call("wait", code="return " + code, **a)
     def sleep(self, ms): self.call("wait", ms=ms)
@@ -81,6 +84,10 @@ class Engine:
     def state(self): return json.loads(self.call("state"))
     def fresh(self, state): self.call("state", clear=True, **state)
     def pdf(self, **a): return base64.b64decode(json.loads(self.call("pdf", **a))["base64"])
+    def upload(self, on, *files): self.call("upload", on=on, files=[{"name": n, "type": t, "base64": base64.b64encode(b).decode()} for n, t, b in files])
+    def request(self, path, **a): r = json.loads(self.call("request", url=BASE + path, **a)); return r["status"], base64.b64decode(r["base64"]).decode()
+    def media(self, m): self.call("look", media=m)
+    def page_as(self, **a): self.call("look", language=a.get("language", ""), zone=a.get("zone", ""), scripts=a.get("scripts", True))
     def listen(self): self.call("listen", requests=True, console=True, bodies="**/data?x=2"); self.lines.clear()
     def heard(self):
         out = {"console": [(x["level"], x["text"].split("\n")[0]) for x in self.lines if x["what"] == "console"], "requests": [], "bodies": []}; by = {}
@@ -115,6 +122,7 @@ class Play:
     def type(self, on, t): self.on(on).press_sequentially(t)
     def press(self, on, k): self.on(on).press(k)
     def script(self, code): return self.do(lambda: self.g.evaluate(f"async()=>{{{code}}}"))
+    def with_it(self, on, code, many=None): return (self.on(on).evaluate_all if many else self.on(on).evaluate)(f'(e)=>{code}')
     def wait(self, on, state, time=None): self.do(lambda: self.on(on).first.wait_for(state=state, timeout=time))
     def until(self, code, time=None): self.do(lambda: self.g.wait_for_function(f"()=>{code}", timeout=time))
     def sleep(self, ms): self.g.wait_for_timeout(ms)
@@ -134,6 +142,10 @@ class Play:
         m = (margins or "0").split(); m = m if len(m) == 4 else m * 4
         size = {"width": paper.split()[0], "height": paper.split()[1]} if " " in (paper or "") else {"format": paper or "A4"}
         return self.g.pdf(**size, margin=dict(zip(("top", "right", "bottom", "left"), m)), landscape=landscape, prefer_css_page_size=own, print_background=True)
+    def upload(self, on, *files): self.do(lambda: self.on(on).set_input_files([{"name": n, "mimeType": t, "buffer": b} for n, t, b in files]))
+    def request(self, path, method="GET", head=None, text=None): r = self.g.context.request.fetch(BASE + path, method=method, headers=head, data=text); return r.status, r.text()
+    def media(self, m): self.g.emulate_media(media=m or 'null')
+    def page_as(self, **a): self.g = self.b.new_context(locale=a.get("language"), timezone_id=a.get("zone"), java_script_enabled=a.get("scripts", True)).new_page()
     def listen(self):
         self.l = {"console": [], "requests": [], "bodies": [], "statuses": []}; l = self.l
         self.g.on("console", lambda m: l["console"].append(({"warning": "warn"}.get(m.type, m.type), m.text))); self.g.on("pageerror", lambda e: l["console"].append(("uncaught", str(e))))
@@ -166,6 +178,7 @@ if part("find"):
     says("texts of all", lambda: b.many("li", "text"), ["One bold", "Two", "Three"]); says("an attribute", lambda: b.get("a", "@href"), "/other"); says("one that is not there", lambda: b.get("a", "@rel"), None)
     says("a value", lambda: b.get("#n", "value"), "old"); says("visible", lambda: [b.visible(x) for x in ("#n", "li.last", "#nothing")], [True, False, False]); says("enabled", lambda: [b.get(x, "enabled") for x in ("#n", "#off")], [True, False])
     says("editable", lambda: [b.get(x, "editable") for x in ("#n", "#ro")], [True, False]); says("a place", lambda: sorted(b.get("#save", "box")), ["height", "width", "x", "y"])
+    says("a script with an element", lambda: b.with_it("#save", "e.id+e.tagName"), "saveBUTTON"); says("with all that fit", lambda: b.with_it("li", "e.map(x=>x.dataset.n)", True), ["1", "2", "3"]); says("with one of a frame", lambda: b.with_it("iframe >> internal:control=enter-frame >> button", "[e.textContent,e.ownerDocument.defaultView===window]"), ["In the frame", True])
     says("several are a mistake", lambda: b.get("li", "text"), fails("strict mode violation", "3 elements")); says("a selector that is none", lambda: b.count("li["), fails("li["))
     says("nothing is waited for", lambda: b.get("#nothing", "text", time=300), lambda g: isinstance(g, str) and g.startswith("wrong: "))
 if part("act"):
@@ -207,6 +220,25 @@ if part("state"):
     says("and what pages keep", lambda: [(o["origin"] == BASE, sorted((x["name"], x["value"]) for x in o["localStorage"])) for o in st["origins"]], [(True, [("k", 'v "é'), ("l", "2")])])
     st["cookies"][0]["value"] = "new"; b.fresh(st); b.open("/list"); says("they go in again", lambda: b.script("return [document.cookie.split('; ').sort().join(),localStorage.k,localStorage.length]"), [",".join(sorted(f"{c['name']}={c['value']}" for c in st["cookies"])), 'v "é', 2])
     b.fresh({"cookies": [], "origins": []}); b.open("/list"); says("and are gone in a fresh one", lambda: b.script("return [document.cookie,localStorage.length]"), ["", 0])
+if part("upload"):
+    b.open("/files"); text = "async()=>{const l=[];for(const f of %s.files)l.push([f.name,f.type,await f.text()]);return l}"
+    says("a file", lambda: (b.upload("#one", ("a.txt", "text/plain", "é1".encode())), b.script("return (" + text % "one" + ")()"), b.script("return o"))[1:], ([["a.txt", "text/plain", "é1"]], ["input", "change 1"]))
+    says("two of them", lambda: (b.upload("#many", ("a", "", b"1"), ("b.png", "image/png", b"2")), b.script("return (" + text % "many" + ")()"))[1], lambda g: isinstance(g, list) and [[x[0], x[2]] for x in g] == [["a", "1"], ["b.png", "2"]]); says("none any more", lambda: (b.upload("#one"), b.script("return one.files.length"))[1], 0)
+    says("two for one", lambda: b.upload("#one", ("a", "", b"1"), ("b", "", b"2")), fails("wrong")); play or says("a field that takes none", lambda: b.upload("#text", ("a", "", b"1")), fails("wrong"))
+if part("request"):
+    b.open("/list"); b.script("document.cookie='who=me; path=/'")
+    says("a request of its own", lambda: b.request("/data?y=1"), (200, "GET /data?y=1 ")); says("with more", lambda: b.request("/data", method="PUT", head={"x-more": "!"}, text="body"), (200, "PUT /data body!")); says("one that finds nothing", lambda: b.request("/nothing"), (404, "none"))
+    says("a cookie goes along", lambda: b.request("/cookie"), lambda g: "who=me" in g[1])
+if part("media"):
+    b.open("/plain"); seen = lambda: [b.visible("h1"), b.visible("h2"), b.script("return matchMedia('print').matches")]
+    says("as on a screen", seen, [True, False, False]); b.media("print"); says("as on paper", seen, [False, True, True]); b.media(""); says("and back", seen, [True, False, False])
+if part("tongue"):
+    b.page_as(language="de-DE", zone="Asia/Tokyo"); b.open("/list")
+    says("the language", lambda: b.script("return [navigator.language,navigator.languages.join(),(1234.5).toLocaleString(),new Intl.NumberFormat().format(0.5),new Intl.DateTimeFormat().resolvedOptions().locale,new Date(0).toLocaleDateString()]"), ["de-DE", "de-DE", "1.234,5", "0,5", "de-DE", "1.1.1970"])
+    says("the time zone", lambda: b.script("return [new Date(0).getHours(),Intl.DateTimeFormat().resolvedOptions().timeZone]"), [9, "Asia/Tokyo"]); b.open("/tongue"); says("what the website is told", lambda: b.get("body", "text"), lambda g: g.startswith("de-DE")); b.page_as()
+if part("plain"):
+    b.page_as(scripts=False); b.open("/plain"); says("scripts that do not run", lambda: b.get("#p", "text"), "as it came"); says("nor those of attributes", lambda: (b.click("#p"), b.get("#p", "text"))[1], "as it came"); says("what is there in their place", lambda: b.count("noscript >> b"), 1)
+    says("those of the script itself do", lambda: b.script("return 1+1"), 2); b.page_as(); b.open("/plain"); says("they run again", lambda: b.get("#p", "text"), "changed")
 def boxes(p): return [tuple(round(float(x) / 4) for x in m.split()[2:4]) for m in re.findall(rb"/MediaBox\s*\[([^\]]*)\]", p)]
 if part("pdf"):
     b.content("<style>body{margin:0}div{height:1100px;background:#cde}</style><div>one</div>")

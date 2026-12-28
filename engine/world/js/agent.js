@@ -215,8 +215,13 @@ owl.hear = (head, buffer) => {
       case 'wait': stay(); jumped_ = jumps; sought = { n: j.n, sleeps: j.sleep === true, test: j.code !== undefined ? () => native.evaluate(j.code, 'owl:script', 1, document.o$base()) : j.on !== undefined ? usable(j, {}) : null, until: flat_(j.until ?? ''), gone: flat_(j.gone ?? ''), end: native.now() + j.ms, at: -1, next: 0 }; return;
       case 'stay': stay(); reply(); return;
       case 'press': { const e = j.on === undefined ? null : finder.field(aim(j)); wake(); withKeys(j.keys, [...(e ? [() => moveFocus(e)] : []), () => pressSteps(j.key)], done); return; }
+      case 'upload': {
+        const e = finder.field(aim(j)); if (!is(e, 'input') || e.type !== 'file') throw new Error('this is no field for files'); if (j.files.length > 1 && !e.multiple) throw new Error('this field takes only one file'); wake();
+        const l = j.files.map((f) => { const b = fromBase64(str(f.base64 ?? '')); if (!b || !f.name) throw new Error('files: each needs a name and base64'); return new File([b], str(f.name), { type: str(f.type ?? '') }); });
+        inOrder([() => { more(e).files = fileList(l); touch(); return [act(e, 'input', Event, { cancelable: false, composed: true })[1], act(e, 'change', Event, { cancelable: false })[1]]; }], done); return;
+      }
       case 'script': { wake(); questions++; const text = (v) => typeof v === 'string' ? v : v === undefined ? '' : isObject(v) && !(v instanceof Node) && typeof v !== 'function' ? (() => { try { return stringify(v) ?? show(v); } catch { return show(v); } })() : show(v); const once = (f) => (v) => { if (asked_.delete(ended)) { questions--; wake(); f(v); } }, bad = once((e) => say({ do: 'answer', n: j.n, error: show(e) })), ended = () => bad('a script ran too long and was ended'); asked_.add(ended);
-        try { then.call(Promise.resolve(native.evaluate(j.code, 'owl:script', 1, document.o$base())), once((v) => reply(text(v))), bad); } catch (e) { bad(e); } return; }
+        try { const e = j.on === undefined ? null : j.many ? finder.all(j.on) : finder.one(j.on); then.call(Promise.resolve(e === null ? runHere(j.code) : (worldNear(j.many ? e[0] : e)?.runHere ?? runHere)(j.code)(e)), once((v) => reply(text(v))), bad); } catch (e) { bad(e); } return; }
     }
     throw new Error(`"${j.do}" is not known`);
   } catch (e) { say({ do: 'answer', n: j.n, error: e.message }); wake(); }

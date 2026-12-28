@@ -335,8 +335,8 @@ fn gauge(mut d: owl.world.nodes.Desk, mut g: Vec<owl.world.gauge.Gauge>, h: owl.
         15 => g[0].unframe(mut d, num(q, 0))
         16 => { let l = g[0].fit(mut d, num(q, 0)); let out = owl.world.jsc.make_array(c, []); for i in 0..l.len() { owl.world.jsc.Js.set_at(c, out, i.to_u32(), owl.world.jsc.Js.number(c, l[i]), 0) }; return out }
         17 => return owl.world.jsc.Js.flag(c, g[0].face(mut d, num(q, 0)))
-        // gWindow(width, height, scale, dark, touch, still): whether that is new
-        18 => return owl.world.jsc.Js.flag(c, g[0].window(mut d, q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32(), q.flag(3), q.flag(4), q.flag(5)))
+        // gWindow(width, height, scale, dark, touch, still, print): whether that is new
+        18 => return owl.world.jsc.Js.flag(c, g[0].window(mut d, q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32(), q.flag(3), q.flag(4), q.flag(5), q.flag(6)))
         _ => { owl.world.gauge.end(mut d, mut g[0]); g.clear() }
     }
     owl.world.jsc.Js.undefined(c)
@@ -354,6 +354,8 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         v.push(owl.world.picture.begin(mut d, q.number(1).to_f32(), q.number(2).to_f32()))
         v[0].show_as(q.number(3).to_f32(), q.flag(4), q.flag(5), q.flag(6))
         if q.has(8) { v[0].put_on(q.number(7).to_f32(), q.number(8).to_f32()) }
+        // One more: what kind of screen it is all the same, print or not.
+        if q.has(9) { v[0].medium(q.flag(9)) }
         for (n, root) in r.frames { v[0].frame(mut d, n, root) }
         v[0].scrolls = r.scrolls.clone()
         for (n, w, high, from, to) in r.shots { v[0].shot(mut d, n, w.to_u64(), high.to_u64(), b.view_of()[from..to]) }

@@ -110,6 +110,8 @@ pub fn View.margin(mut v: View, w: f32, h: f32, m: [f32; 4]) {
     v.margins = m
     v.w.now.set_window(side_of((w / 0.75).round()), side_of((h / 0.75).round()))
 }
+/// Shown as if it went on paper, or not, whatever it is drawn for. Before anything is read.
+pub fn View.medium(mut v: View, print: bool) { v.w.now.s.sheets.screen.print = print }
 /// It goes on paper: sheets of `w` by `h` points of the file. Before anything is read.
 pub fn View.put_on(mut v: View, w: f32, h: f32) {
     if !(w >= 72.0 && h >= 72.0 && w <= 2400.0 && h <= 2400.0) { return }

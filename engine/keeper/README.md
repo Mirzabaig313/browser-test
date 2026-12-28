@@ -203,6 +203,11 @@ With `--for-scripts` the program has other tools: for scripts that use pages, no
 - `listen` gives requests, answers, whole bodies and what pages write to their console, as lines `owl/…` between the answers.
 - `state` gives cookies and `localStorage`, and takes them, in the form of Playwright's `storageState`.
 - `pdf` has margins, other sizes and `@page`.
+- `script` with `on` gets the element as `e`, and runs in the frame that it stands in; with `many` it gets the list of all.
+- `upload` chooses files for a field. `request` sends a request without a page, with the cookies of the user.
+- `open` and `look` take `media` (`print` or `screen`), and for the next page on `language`, `zone` (the time zone) and `scripts`: with `false` the page's own scripts do not run. What stands in `noscript` is in the page then, but is not drawn.
+
+Not there yet: headers and footers of a PDF, downloads, and setting the clock.
 
 `world/checks/scripts.py` does the same steps here and with Playwright, and both must give the same answers.
 

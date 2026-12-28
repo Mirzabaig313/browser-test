@@ -56,7 +56,7 @@ const paperFor = (size, margins, own) => {
 /** Makes the picture of a page that came as one piece. */
 const makePicture = async (j, piece) => {
   const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, v = j.view ?? {}, w0 = n(v.w, 200, 4096, WIDTH), h0 = n(v.h, 200, 4096, HEIGHT);
-  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true, ...(j.paper ?? [])), { base, sheets, set, bases, window } = parseJson(about);
+  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true, ...(j.paper ?? (v.media ? [0, 0] : [])), ...(v.media ? [v.media === 'print'] : [])), { base, sheets, set, bases, window } = parseJson(about);
   // A telephone may show a page that is laid out wider than it is, so its picture has fewer points for each of the page.
   if (v.touch === true && window) { const w = n(window[0], 1, 10000, w0), h = n(window[1], 1, 90000, h0); native.pWindow(w, h, n(v.scale, 1, 4, 1) * w0 / w); }
   for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));

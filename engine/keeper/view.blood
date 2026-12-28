@@ -16,9 +16,15 @@ pub struct View {
     pub dark: bool = false
     /// Wants less motion.
     pub still: bool = false
+    /// `print` or `screen`: how a script wants the page shown whatever it is drawn for. Empty: as usual.
+    pub media: str = ""
+    /// For pages that load from now on: the language such as `de-DE`, the time zone such as `Europe/Berlin`, and none of the page's own scripts.
+    pub language: str = ""
+    pub zone: str = ""
+    pub plain: bool = false
 }
 /// For the orders to a page.
-pub fn View.json(v: View) -> str { "{\"w\":${v.w},\"h\":${v.h},\"scale\":${v.scale},\"touch\":${v.touch},\"dark\":${v.dark},\"still\":${v.still}}" }
+pub fn View.json(v: View) -> str { "{\"w\":${v.w},\"h\":${v.h},\"scale\":${v.scale},\"touch\":${v.touch},\"dark\":${v.dark},\"still\":${v.still}${if v.media.len() > 0 { ",\"media\":\"${v.media}\"" } else { "" }}${if v.language.len() > 0 { ",\"language\":\"${v.language}\"" } else { "" }}${if v.plain { ",\"plain\":true" } else { "" }}}" }
 /// For the list of tabs, or empty: there is nothing to say.
 pub fn View.words(v: View) -> str {
     let out: Vec<str> = []
