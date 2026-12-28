@@ -1,4 +1,4 @@
-// The engine in engine/ of this repository, made by the people who made this benchmark. Macs with Apple chips only. An agent uses it over MCP:
+// The engine in engine/ of this repository, made by the people who made this benchmark. For Macs with Apple chips, and for Linux. An agent uses it over MCP:
 // it gives every page as text with numbers for links and fields, and clicks by these numbers. Pictures of a full page come in parts, which
 // counts as not offered here; it has no PDF.     OWL_ENGINE=path/to/owl-keeper
 // On a person's Mac the system does not let it compile scripts while they run. The Macs of GitHub have that protection switched off, and it would

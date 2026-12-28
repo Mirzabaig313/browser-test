@@ -3,6 +3,8 @@
 import { choose } from './wpt/run.mjs';
 import { compare } from './wpt/table.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { deflateSync } from 'node:zlib';
 import * as check from './lib/checks.mjs';
 import { png, read } from './lib/image.mjs';
@@ -80,3 +82,16 @@ test('web-platform-tests: the choice of pages, and what counts', () => {
   assert.equal(pages, 2); assert.deepEqual([sum.all.A.ok, sum.all.A.tests, sum.all.A.whole, sum.all.B.ok, sum.all.B.tests, sum.all.B.whole], [4, 5, 1, 1, 5, 0]);
 });
 await assert.rejects(deadline(new Promise(() => {}), 20)); console.log('ok  the time limit');
+if (process.platform === 'linux') {
+  const some = hide => spawn('python3', ['-I', '-c', `import ctypes,time\nx=bytearray(30<<20)\nfor i in range(0,len(x),4096): x[i]=1\n${hide ? 'ctypes.CDLL(None).prctl(4,0,0,0,0)\n' : ''}print(1,flush=True)\ntime.sleep(60)`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const meter = spawn('python3', ['-I', '-S', new URL('lib/meter.py', import.meta.url).pathname], { stdio: ['pipe', 'pipe', 'inherit'] }), one = async hide => {
+    const c = some(hide); await once(c.stdout, 'data'); meter.stdin.write(JSON.stringify({ not: [meter.pid], fresh: true }) + '\n');
+    const r = JSON.parse(String((await once(meter.stdout, 'data'))[0])); c.kill(); await once(c, 'exit'); return r;
+  };
+  try {
+    const open = await one(false), hidden = await one(true);
+    assert.ok(open.mib > 30 && !open.rough, JSON.stringify(open));
+    if (process.env.GITHUB_ACTIONS) assert.ok(!hidden.rough && Math.abs(hidden.mib - open.mib) < 3, JSON.stringify([open, hidden]));
+  } finally { meter.stdin.end() }
+  console.log('ok  the meter: the memory of a process that hides it');
+}

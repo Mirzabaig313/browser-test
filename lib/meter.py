@@ -6,10 +6,11 @@
 
 Mac:   the footprint, which Activity Monitor shows as "Memory". It contains graphics memory and compressed memory.
 Linux: the PSS: memory that several processes share is divided between them. It does not contain memory of a graphics card.
-        "rough" is the number of processes whose PSS could not be read; their whole resident memory counts instead.
+        A process in a sandbox may hide it. Then it is read with `sudo`, where that needs no password, as on computers of GitHub.
+        "rough" is the number of processes whose PSS could not be read in that way either; their whole resident memory counts instead.
 The two are different things: compare a Mac with a Mac and Linux with Linux.
 """
-import json, os, select, struct, sys, time
+import json, os, select, struct, subprocess, sys, time
 
 MAC = sys.platform == "darwin"
 if MAC:
@@ -42,6 +43,30 @@ def below(roots, no):
     return out
 
 
+HELP = """import sys
+for l in iter(sys.stdin.readline, ""):
+    v = "-"
+    try: v = next(x.split()[1] for x in open(f"/proc/{int(l)}/smaps_rollup") if x.startswith("Pss:"))
+    except (OSError, StopIteration): pass
+    print(v, flush=True)
+"""
+helper = None
+
+
+def hidden(p):
+    """The PSS of a process that hides it, in KiB, or nothing. The helper is started when it is needed for the first time."""
+    global helper
+    try:
+        if helper is None: helper = subprocess.Popen(["sudo", "-n", sys.executable, "-I", "-S", "-c", HELP], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if helper: helper.stdin.write(f"{p}\n"); helper.stdin.flush(); v = helper.stdout.readline(); return int(v) if v.strip().isdigit() else None if v else fail()
+    except OSError: return fail()
+
+
+def fail():
+    global helper
+    helper = False
+
+
 def look(p, memory):
     """(when it started, seconds of processor, seconds of its ended children, MiB)"""
     if MAC:
@@ -56,8 +81,10 @@ def look(p, memory):
                 for line in open(f"/proc/{p}/smaps_rollup"):
                     if line.startswith("Pss:"): mib = int(line.split()[1]) / 1024; break
             except OSError:
-                # A process in a sandbox may hide this. Then all its memory counts, the shared part too: rather too much than too little.
-                mib = int(open(f"/proc/{p}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576; rough.add(p)
+                v = hidden(p)
+                if v is not None: mib = v / 1024
+                # Else all its memory counts, the shared part too: rather too much than too little.
+                elif os.path.exists(f"/proc/{p}"): mib = int(open(f"/proc/{p}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576; rough.add(p)
         return f[19], (int(f[11]) + int(f[12])) / TICK, (int(f[13]) + int(f[14])) / TICK, mib
     except (OSError, IndexError): return None
 

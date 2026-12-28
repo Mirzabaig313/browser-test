@@ -35,7 +35,7 @@ export async function programs(only) {
     const key = f.replace('.mjs', '');
     if (only && !only.includes(key)) continue;
     const b = (await import(pathToFileURL(join(HERE, 'browsers', f)))).default, lacks = b.needs.filter(n => !where(n));
-    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl-engine') ? 'it runs only on Macs with Apple chips and is built from engine/ (OWL_ENGINE)' : lacks.includes('owl') ? 'it is not in programs.json yet, so it is only tested from a folder (OWL_DIR)' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
+    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl-engine') ? 'it is built from engine/, which was not asked for here (OWL_ENGINE)' : lacks.includes('owl') ? 'it is not in programs.json yet, so it is only tested from a folder (OWL_DIR)' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
     else all[key] = b;
   }
   return { all, out };
