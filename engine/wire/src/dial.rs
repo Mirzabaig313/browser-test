@@ -425,6 +425,10 @@ fn tls_error(e: &rustls::Error) -> Failure {
         // What the system says, without the names of types around it.
         rustls::Error::InvalidCertificate(CertificateError::Other(o)) => Failure::of(Why::Certificate, &unnamed(&o.0.to_string())),
         rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => Failure::of(Why::Certificate, &e.to_string()),
+        // Linux: a small container often has none.
+        rustls::Error::General(t) if t.starts_with("No CA certificates") => {
+            Failure::of(Why::Certificate, "this computer has no root certificates, so no website can be checked. Install the package ca-certificates, or name a file with SSL_CERT_FILE")
+        }
         _ => Failure::of(Why::Tls, &e.to_string()),
     }
 }

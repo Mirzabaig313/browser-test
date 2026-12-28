@@ -1,0 +1,204 @@
+/// Writes pictures as JPEG, some rows at a time, with the same calls as `png.blood`. For photographs and scenes it needs a tenth of the bytes.
+/// Every point keeps its own colour (4:4:4), because small coloured text gets hard to read otherwise.
+namespace looks.jpeg
+
+/// The file so far is in `out`; it can be taken away between two calls.
+pub struct Writer {
+    pub out: Vec<u8> = []
+    w: u64
+    rows: u64
+    /// Rows that do not fill a strip of eight yet.
+    held: Vec<u32> = []
+    /// What the values of a block are multiplied with: 64 for brightness, then 64 for colour.
+    by: Vec<f32> = []
+    /// The codes for both, first those of the first value of a block, then those of the others: `code << 8 | bits`.
+    codes: Vec<Vec<u32>> = []
+    /// The first value of the last block of each colour.
+    last: [i32; 3] = [0; 3]
+    bits: u64 = 0
+    count: u64 = 0
+}
+
+/// How exact it is, from 1 to 100. As in the public Owl Headless.
+const QUALITY: u32 = 80
+/// The tables of the standard (ITU T.81, annex K), by rows.
+const STEPS: [[u8; 64]; 2] = [[
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37,
+    56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99], [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]]
+/// Where the values of a block are, in the order in which they are written.
+const ORDER: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57,
+    50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+/// How many codes there are with 1 to 16 bits: first and other values for brightness, then for colour.
+const MANY: [[u8; 16]; 4] = [[0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125], [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]]
+const FIRST: [u8; 12] = [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const BRIGHT: [u8; 162] = [
+    1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98,
+    114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87,
+    88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147,
+    148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196,
+    197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243,
+    244, 245, 246, 247, 248, 249, 250]
+const COLOURS: [u8; 162] = [
+    0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114,
+    209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85,
+    86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137,
+    138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186,
+    194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232, 233, 234, 242,
+    243, 244, 245, 246, 247, 248, 249, 250]
+
+priv fn signs(i: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    if i == 1 { for x in BRIGHT { v.push(x) } } else if i == 3 { for x in COLOURS { v.push(x) } } else { for x in FIRST { v.push(x) } }
+    v
+}
+priv fn two(mut out: Vec<u8>, v: u64) { out.push((v >> 8).to_u8()); out.push(v.to_u8()) }
+
+/// Begins a picture without cover. None if it has no points, or more than this kind of file can have.
+pub fn Writer.start(w: u64, h: u64) -> Option<Writer> {
+    if w == 0 || h == 0 || w > 65535 || h > 65535 { return .None }
+    let p = Writer { w, rows: h, by: Vec.filled(128, 0.0) }
+    p.out.push_bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
+    // The way of Arai, Agui and Nakajima leaves these out of each value.
+    let left: [f32; 8] = [1.0, 1.3870399, 1.306563, 1.1758756, 1.0, 0.78569496, 0.5411961, 0.27589938]
+    for t in 0u64..2 {
+        p.out.push_bytes([0xff, 0xdb, 0, 67])
+        p.out.push(t.to_u8())
+        for k in 0u64..64 {
+            let i = ORDER[k].to_u64()
+            let step = std.num.min(std.num.max((STEPS[t][i].to_u32() * (200 - 2 * QUALITY) + 50) / 100, 1u32), 255u32)
+            p.out.push(step.to_u8())
+            p.by[t * 64 + i] = 1.0 / (step.to_f32() * 8.0 * left[i / 8] * left[i % 8])
+        }
+    }
+    // The keeper reads the size here, see `SIZE_AT` there.
+    p.out.push_bytes([0xff, 0xc0, 0, 17, 8])
+    two(mut p.out, h)
+    two(mut p.out, w)
+    p.out.push_bytes([3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1])
+    for i in 0u64..4 {
+        let s = signs(i)
+        p.out.push_bytes([0xff, 0xc4])
+        two(mut p.out, 19 + s.len())
+        p.out.push((i % 2 * 16 + i / 2).to_u8())
+        for n in MANY[i] { p.out.push(n) }
+        p.out.push_bytes(s)
+        let all: Vec<u32> = Vec.filled(256, 0)
+        let (code, k) = (0u32, 0u64)
+        for size in 0u64..16 {
+            for _ in 0u8..MANY[i][size] { all[s[k].to_u64()] = (code << 8) | (size + 1).to_u32(); code += 1; k += 1 }
+            code <<= 1
+        }
+        p.codes.push(all)
+    }
+    p.out.push_bytes([0xff, 0xda, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+    .Some(p)
+}
+
+/// Adds rows; more than the picture has are left out. After the last one the file is whole.
+pub fn Writer.add(mut p: Writer, points: [u32]) {
+    let y: u64 = 0
+    while (y + 1) * p.w <= points.len() && p.rows > 0 {
+        for c in points[y * p.w..(y + 1) * p.w] { p.held.push(c) }
+        p.rows -= 1
+        y += 1
+        if p.held.len() < 8 * p.w && p.rows > 0 { continue }
+        strip(mut p)
+        p.held.clear()
+        if p.rows == 0 {
+            // What is left of the last byte is filled with ones.
+            if p.count > 0 { let n = 8 - p.count; bits(mut p, (1u32 << n.to_u32()) - 1, n) }
+            p.out.push_bytes([0xff, 0xd9])
+        }
+    }
+}
+
+/// Eight rows, or fewer at the end: the last row and the last point of each are taken again until the blocks are full.
+priv fn strip(mut p: Writer) {
+    let high = p.held.len() / p.w
+    let x: u64 = 0
+    while x < p.w {
+        let (a, b, c) = ([0.0f32; 64], [0.0f32; 64], [0.0f32; 64])
+        for i in 0u64..64 {
+            let v = p.held[std.num.min(i / 8, high - 1) * p.w + std.num.min(x + i % 8, p.w - 1)]
+            let (red, green, blue) = ((v & 255).to_f32(), ((v >> 8) & 255).to_f32(), ((v >> 16) & 255).to_f32())
+            a[i] = 0.299 * red + 0.587 * green + 0.114 * blue - 128.0
+            b[i] = -0.168736 * red - 0.331264 * green + 0.5 * blue
+            c[i] = 0.5 * red - 0.418688 * green - 0.081312 * blue
+        }
+        block(mut p, mut a, 0)
+        block(mut p, mut b, 1)
+        block(mut p, mut c, 2)
+        x += 8
+    }
+}
+
+/// Eight values as waves, each `step` behind the one before.
+@inline
+priv fn waves(mut v: [f32; 64], at: u64, step: u64) {
+    let (a, b, c, d) = (v[at] + v[at + 7 * step], v[at + step] + v[at + 6 * step], v[at + 2 * step] + v[at + 5 * step], v[at + 3 * step] + v[at + 4 * step])
+    let (h, g, f, e) = (v[at] - v[at + 7 * step], v[at + step] - v[at + 6 * step], v[at + 2 * step] - v[at + 5 * step], v[at + 3 * step] - v[at + 4 * step])
+    let (s, t, u, w) = (a + d, b + c, b - c, a - d)
+    v[at] = s + t
+    v[at + 4 * step] = s - t
+    let z = (u + w) * 0.70710677
+    v[at + 2 * step] = w + z
+    v[at + 6 * step] = w - z
+    let (i, j, k) = (e + f, f + g, g + h)
+    let q = (i - k) * 0.38268343
+    let (l, m, n) = (0.5411961 * i + q, 1.306563 * k + q, j * 0.70710677)
+    let (o, r) = (h + n, h - n)
+    v[at + 5 * step] = r + l
+    v[at + 3 * step] = r - l
+    v[at + step] = o + m
+    v[at + 7 * step] = o - m
+}
+
+priv fn block(mut p: Writer, mut v: [f32; 64], colour: u64) {
+    for i in 0u64..8 { waves(mut v, i * 8, 1) }
+    for i in 0u64..8 { waves(mut v, i, 8) }
+    let t: u64 = if colour == 0 { 0 } else { 1 }
+    let first = std.f32.round(v[0] * p.by[t * 64]).to_i32()
+    let change = first - p.last[colour]
+    p.last[colour] = first
+    value(mut p, t * 2, 0, change)
+    let run: u32 = 0
+    for k in 1u64..64 {
+        let i = ORDER[k].to_u64()
+        let n = std.f32.round(v[i] * p.by[t * 64 + i]).to_i32()
+        if n == 0 { run += 1; continue }
+        // Sixteen of nothing have a code of their own.
+        while run > 15 { sign(mut p, t * 2 + 1, 0xf0); run -= 16 }
+        value(mut p, t * 2 + 1, run, n)
+        run = 0
+    }
+    if run > 0 { sign(mut p, t * 2 + 1, 0) }
+}
+
+/// A value after `run` of nothing: the code says how many bits it has, and these follow. One below nothing is written less one.
+priv fn value(mut p: Writer, table: u64, run: u32, n: i32) {
+    let size = if n < 0 { (-n).to_u32() } else { n.to_u32() }
+    let long: u32 = 0
+    while (size >> long) != 0 { long += 1 }
+    sign(mut p, table, (run << 4) | long)
+    if long > 0 { bits(mut p, if n < 0 { (1u32 << long) - 1 - size } else { size }, long.to_u64()) }
+}
+
+@inline
+priv fn sign(mut p: Writer, table: u64, s: u32) { let c = p.codes[table][s.to_u64()]; bits(mut p, c >> 8, (c & 255).to_u64()) }
+
+/// The highest bit first. After a byte of ones comes an empty one, so that it is taken for no mark.
+@inline
+priv fn bits(mut p: Writer, v: u32, n: u64) {
+    p.bits = (p.bits << n) | v.to_u64()
+    p.count += n
+    while p.count >= 8 {
+        p.count -= 8
+        let b = (p.bits >> p.count).to_u8()
+        p.out.push(b)
+        if b == 255 { p.out.push(0) }
+    }
+    p.bits &= (1u64 << p.count) - 1
+}

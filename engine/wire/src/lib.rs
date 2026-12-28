@@ -6,10 +6,12 @@
 mod dial;
 mod doors;
 mod fetch;
+mod files;
 mod flow;
 mod h2;
 mod one;
 mod slow;
+mod system;
 mod unpack;
 mod watch;
 mod ws;
@@ -488,6 +490,125 @@ pub unsafe extern "C" fn owl_wire_note(what: *const u8, what_len: usize, more: *
         }
         let _ = all;
     });
+}
+
+// ---- Files
+
+/// Copies what went well or wrong into `to`. Its length; below nothing when it went wrong.
+///
+/// # Safety
+/// As for `owl_wire_take`.
+unsafe fn tell(how: Result<String, String>, to: *mut u8, len: usize) -> i64 {
+    let (text, sign) = match &how {
+        Ok(t) => (t, 1),
+        Err(t) => (t, -1),
+    };
+    let n = if to.is_null() { 0 } else { text.len().min(len) };
+    if n > 0 {
+        // SAFETY: `n` is no more than either has: `text` by its length, `to` by the word of the caller. `text` is memory of our own.
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to, n) };
+    }
+    n as i64 * sign
+}
+
+/// Allows the one folder for files. 0, or below nothing with why not in `to`.
+///
+/// # Safety
+/// As for `owl_wire_start` and `owl_wire_take`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_folder(path: *const u8, path_len: usize, to: *mut u8, len: usize) -> i64 {
+    guarded(-1, || {
+        // SAFETY: the caller vouches for both.
+        unsafe {
+            let how = bytes(path, path_len).and_then(|p| std::str::from_utf8(p).ok()).map_or(Err("this is no path".into()), |p| files::allow(p.as_ref()));
+            tell(how.map(|()| String::new()), to, len)
+        }
+    })
+}
+
+/// Writes `data` as `name` into the folder that is allowed. Its path in `to`, or below nothing and why not. `only_ask`: it only says
+/// whether that name can be had.
+///
+/// # Safety
+/// As for `owl_wire_start` and `owl_wire_take`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_save(name: *const u8, name_len: usize, data: *const u8, data_len: usize, only_ask: bool, replace: bool, to: *mut u8, len: usize) -> i64 {
+    guarded(-1, || {
+        // SAFETY: the caller vouches for all three.
+        unsafe {
+            let how = match (bytes(name, name_len).and_then(|n| std::str::from_utf8(n).ok()), bytes(data, data_len)) {
+                (Some(n), _) if only_ask => files::check(n, replace).map(|()| String::new()),
+                (Some(n), Some(d)) => files::save(n, d, replace),
+                _ => Err("this is no name for a file".into()),
+            };
+            tell(how, to, len)
+        }
+    })
+}
+
+/// What the program sets for itself at its start, before it has other threads.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_wire_settle() {
+    guarded((), system::settle);
+}
+
+/// Three numbers in `to`: memory of a process now and at most, in bytes, and its time of the processor in milliseconds. All 0 when it is over.
+///
+/// # Safety
+/// `to` must be null or have room for three numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_usage(pid: i32, to: *mut u64) {
+    let u = guarded(system::Usage::default(), || system::usage(pid));
+    if !to.is_null() {
+        // SAFETY: the caller vouches for the room.
+        unsafe { std::slice::from_raw_parts_mut(to, 3) }.copy_from_slice(&[u.now, u.most, u.ms]);
+    }
+}
+
+/// A place of the system in `to`, and its length. `which`: 0 the program that runs here, 1 the same if its file still lies there, 2 the folder
+/// for caches of this person. 0 when it is not known, or no text.
+///
+/// # Safety
+/// As for `owl_wire_take`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_place(which: u32, to: *mut u8, len: usize) -> i64 {
+    guarded(0, || {
+        let at = match which {
+            0 => system::own_path(),
+            1 => system::own_file(),
+            _ => system::caches(),
+        };
+        let text = at.and_then(|p| p.into_os_string().into_string().ok()).filter(|t| t.len() <= len).unwrap_or_default();
+        // SAFETY: the caller vouches for it.
+        unsafe { tell(Ok(text), to, len) }
+    })
+}
+
+/// Removes a folder with all that is in it, and follows no link.
+///
+/// # Safety
+/// As for `owl_wire_start`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_remove(path: *const u8, len: usize) -> bool {
+    // SAFETY: the caller vouches for it.
+    guarded(false, || unsafe { bytes(path, len) }.and_then(|p| std::str::from_utf8(p).ok()).is_some_and(|p| p.starts_with('/') && system::remove(p.as_ref())))
+}
+
+/// Starts a page process on Linux. `args` and `env`: each text ends with a zero, and the first one is the program. It reads from `from` and
+/// writes to `to`. Its number, or below nothing the error of the system. Only for the first thread: see `system/linux.rs`.
+///
+/// # Safety
+/// As for `owl_wire_start`, and both files must be open.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_wire_begin(args: *const u8, args_len: usize, env: *const u8, env_len: usize, from: i32, to: i32) -> i32 {
+    guarded(-libc::EINVAL, || {
+        // SAFETY: the caller vouches for both.
+        let (args, env) = unsafe { (bytes(args, args_len), bytes(env, env_len)) };
+        let list = |b: Option<&'static [u8]>| -> Option<Vec<&'static str>> { std::str::from_utf8(b?).ok().map(|t| t.split_terminator('\0').collect()) };
+        let (Some(args), Some(env)) = (list(args), list(env)) else { return -libc::EINVAL };
+        let Some((program, args)) = args.split_first() else { return -libc::EINVAL };
+        system::start(program, args, &env, from, to).unwrap_or_else(|e| -e.raw_os_error().unwrap_or(libc::EINVAL))
+    })
 }
 
 #[cfg(test)]

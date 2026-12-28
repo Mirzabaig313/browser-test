@@ -14,8 +14,9 @@ def tool(*a): subprocess.run(["openssl", *a], check=True, capture_output=True, c
 
 
 def certificates():
-    tool("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "root.key", "-out", "root.pem", "-days", "3", "-subj", "/CN=owl test root", "-addext", "keyUsage=critical,keyCertSign", "-addext", "basicConstraints=critical,CA:TRUE")
-    tool("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=cut.test")
+    with open(D + "/own.cnf", "w") as f: f.write("[req]\ndistinguished_name=d\nx509_extensions=v\n[d]\n[v]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n")   # nothing of the computer's own configuration
+    tool("req", "-config", "own.cnf", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "root.key", "-out", "root.pem", "-days", "3", "-subj", "/CN=owl test root")
+    tool("req", "-config", "own.cnf", "-newkey", "rsa:2048", "-nodes", "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=cut.test")
     with open(D + "/leaf.ext", "w") as f: f.write("subjectAltName=DNS:cut.test,DNS:*.cut.test\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n")
     tool("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key", "-CAcreateserial", "-days", "3", "-out", "leaf.pem", "-extfile", "leaf.ext")
     tool("x509", "-in", "root.pem", "-outform", "DER", "-out", "root.der")

@@ -107,13 +107,18 @@ What the card costs in safety is in `../stage/NOTES.md`. The library `libowl_sta
 Both take `double`, `button` (`left`, `right`, `middle`) and `keys`, held down meanwhile (`Shift Meta`).
 Places are those of the last picture, also when it shows an area, a part or twice the size; a place outside of the window is refused. When something else lies over an item, nothing is clicked and the answer says what lies there.
 
-**Pictures** (`--picture FILE`, tool `screenshot` with `full`, `part` and `item`, always PNG). The page process packs the page as it is into one piece and draws nothing. For
+**Pictures** (`--picture FILE`, tool `screenshot` with `full`, `part` and `item`: JPEG, or PNG with `png`; `--picture` always PNG). The page process packs the page as it is into one piece and draws nothing. For
 the picture a second page process starts, without the graphics card, gets that piece, and ends with the picture: when it fails, runs into a limit or takes longer than 30 s, the
 agent gets one line that says so, and the page goes on. It may ask only for pictures, style sheets and fonts (`file` in `keeper.blood`): with GET, nothing of its
 own in the request, by the policy of the page (`img-src`, `style-src`, `font-src`), the blocker and the rules for the local network. Cookies go only to the website of the page
 itself. What comes has to be a picture or a sheet by its first bytes or its type, so nothing else of another website gets there. Limits: 300 files,
 10 MB each, 60 MB together. A long page comes in parts of 1,568 points, 32 of them also in the next one. A frame of the same website is drawn with what is
 in it, also in other frames; one of another website stays empty.
+The process that draws writes the JPEG itself (`looks/jpeg.blood`), so the keeper never unpacks a picture.
+
+**`save` writes the picture into a file** instead of giving it to the agent, only with `--files FOLDER` and only in that folder (`wire/src/files.rs`). A name is only a name: no folders,
+no links, nothing hidden, no signs that cannot be seen, and it ends in .jpg, .jpeg or .png. The file gets its name when it is complete, and nothing is written over without `replace`.
+The folder is opened once at the start: when something else lies in its place later, nothing is written. The rules and words are those of Owl Headless. PDF is not there yet.
 
 **Sheets for a page that measures itself.** When a script asks how large something is, the page process may fetch style sheets, too (`for: "style"`, the same `file`):
 only what is a sheet by its type, 10 MB each, 20 MB together, and only for the page itself. It is told whether one came and its text, not why one did not, no headers,

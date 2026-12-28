@@ -20,7 +20,10 @@ case $group in
   3d)   g check 300 python3 stage/join/check.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   unit) g letters 400 sh looks/build.sh; g looks 600 bash -c 'cd looks && blood test .'; g keeper 600 bash -c "sh keeper/build.sh '$X/../k' && cd '$X/../k/src' && blood test keeper/tests.blood --release"; g page 600 bash -c "python3 page/build.py '$X/../w' && cd page && blood test ."
-        mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'; g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml' ;;
+        mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'; g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml'
+        # What needs a real graphics card is only built here: stage/checks/cards.sh runs it on a Mac that has one.
+        g cards 900 bash -c "cargo test --release --no-run --message-format=json --manifest-path stage/Cargo.toml > '$X/cards.json' && python3 -I stage/checks/cards.py '$X/cards.json' '$X/cards'"; rm -f "$X/cards.json"; echo "not counted here: the tests of stage that need a real graphics card (small_pages, attachments_without_memory, scenes)"
+        perl -e 'alarm shift; exec @ARGV' 300 bash stage/checks/cards.sh "$X/cards" > "$X/cards-virtual.txt" 2>&1; echo "how they do on this card, only to know it:"; grep -E '^test |did not do' "$X/cards-virtual.txt" | head ;;
   hostile) g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # what a page could do that has broken out of JavaScript; only this program shows its functions
         for p in "0 180" "180 360" "360 540" "540 720"; do g "hostile-${p% *}" 900 python3 -I $W/hostile.py "$X/../owl-world-t" world/js $p; done ;;
   sites) case $more in *[!a-z0-9.]*|"") echo "sites:small or sites:FILE.txt"; exit 2 ;; esac

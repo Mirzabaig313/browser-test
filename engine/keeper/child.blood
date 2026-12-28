@@ -13,26 +13,26 @@ const FULL: u64 = 200_000_000
 const MANY: u64 = 20_000
 /// What a message without any bytes counts.
 const EACH: u64 = 200
-/// Of macOS: gives on only what is named, and no signal when the other side of a pipe is gone.
+/// Of macOS: gives on only what is named, and no signal when the other side of a pipe is gone. Linux has neither: see `wire/src/system/linux.rs`.
 const CLOSE_OTHERS: i16 = 0x4000
 /// A group of its own for each page process. When the keeper is killed, the system ends the stopped ones with that: a group that nobody is left to
 /// look after, with stopped processes in it, gets SIGHUP. The others notice that nobody listens any more.
 const OWN_GROUP: i16 = 2
 const NO_SIGPIPE: i32 = 73
 const KILL: i32 = 9
-const STOP: i32 = 17
-const GO_ON: i32 = 19
+const STOP: i32 = if std.os.linux() { 19 } else { 17 }
+const GO_ON: i32 = if std.os.linux() { 18 } else { 19 }
 
-/// Of macOS: what a process uses, and where a program lies.
-pub extern service Mac {
-    fn usage(pid: i32, flavor: i32, @ptr mut room: [u64]) -> i32 = "proc_pid_rusage"
-    fn clock(@ptr mut info: [u32]) -> i32 = "mach_timebase_info"
-    fn path(pid: i32, mut room: [u8]) -> i32 = "proc_pidpath"
-    fn info(pid: i32, flavor: i32, at: u64, mut room: [u8]) -> i32 = "proc_pidinfo"
+/// What each system does in its own way: `wire/src/system.rs`.
+pub extern service System {
+    /// To be called once, before there are other threads.
+    fn settle() = "owl_wire_settle"
+    fn usage(pid: i32, @ptr mut room: [u64]) = "owl_wire_usage"
+    fn place(which: u32, mut room: [u8]) -> i64 = "owl_wire_place"
+    fn remove(path: [u8]) -> bool = "owl_wire_remove"
+    fn begin(args: [u8], env: [u8], from: i32, to: i32) -> i32 = "owl_wire_begin"
     fn getpid() -> i32 = "getpid"
     fn close(fd: i32) -> i32 = "close"
-    fn folder(which: i32, mut room: [u8]) -> u64 = "confstr"
-    fn remove(path: std.ffi.CStr, state: u64, how: u32) -> i32 = "removefile"
 }
 
 /// Something that goes to the page. `piece`: it came piece by piece, and its sender waits when too much of it is here.
@@ -61,11 +61,12 @@ pub struct Child {
 pub struct Message { pub head: Vec<u8>, pub body: Vec<u8> }
 pub struct NotStarted { pub why: str }
 
-priv fn shut(fd: i32) needs { Mac } { if fd >= 0 { let _ = Mac.close(fd) } }
+priv fn shut(fd: i32) needs { System } { if fd >= 0 { let _ = System.close(fd) } }
 
 /// Starts `program --page` with `more`: `--draw` for a picture, or `--with-card NAME`: that one may use the graphics card, and keeps compiled shaders under this name. Nothing of the environment of the agent goes along, but for what the page process is told in it.
-pub fn start(program: str, more: Vec<str>) -> Child needs { Mac, std.sys.ProcSys, std.os.Libc, std.sys.Env } fails { NotStarted } {
-    let env: Vec<str> = ["JSC_usePollingTraps=1", "MallocSpaceEfficient=1"]
+pub fn start(program: str, more: Vec<str>) -> Child needs { System, std.sys.ProcSys, std.os.Libc, std.sys.Env } fails { NotStarted } {
+    let env: Vec<str> = ["JSC_usePollingTraps=1"]
+    if !std.os.linux() { env.push("MallocSpaceEfficient=1") }
     for e in std.os.environ_bytes() {
         let t = e.to_str() catch { _ => continue }
         if t.starts_with("TZ=") || (t.starts_with("JSC_") && !t.starts_with("JSC_usePollingTraps=")) || t.starts_with("OWL_WORLD_") { env.push(t) }
@@ -81,17 +82,22 @@ pub fn start(program: str, more: Vec<str>) -> Child needs { Mac, std.sys.ProcSys
         let _ = std.sys.ProcSys.pipe(mut ours)?
         let _ = std.sys.ProcSys.pipe(mut theirs)?
         for fd in [ours.write, theirs.read] { let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.O_NONBLOCK)?; let _ = std.os.Libc.fcntl(fd, 2, 1)? }
-        let _ = std.os.Libc.fcntl(ours.write, NO_SIGPIPE, 1)?
-        let _ = std.sys.ProcSys.actions_init(mut acts)
-        let _ = std.sys.ProcSys.attrs_init(mut attrs)
-        let _ = std.sys.ProcSys.attrs_flags(mut attrs, CLOSE_OTHERS | OWN_GROUP)
-        let _ = std.sys.ProcSys.actions_dup(mut acts, ours.read, 0)
-        let _ = std.sys.ProcSys.actions_dup(mut acts, theirs.write, 1)
-        let _ = std.sys.ProcSys.actions_dup(mut acts, 2, 2)
-        let _ = std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .Some(attrs), all, env)?
-        let _ = std.sys.ProcSys.actions_destroy(mut acts)
-        let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
-        0
+        if std.os.linux() {
+            pid.value = System.begin(ended(all), ended(env), ours.read, theirs.write)
+            if pid.value < 0 { -pid.value } else { 0 }
+        } else {
+            let _ = std.os.Libc.fcntl(ours.write, NO_SIGPIPE, 1)?
+            let _ = std.sys.ProcSys.actions_init(mut acts)
+            let _ = std.sys.ProcSys.attrs_init(mut attrs)
+            let _ = std.sys.ProcSys.attrs_flags(mut attrs, CLOSE_OTHERS | OWN_GROUP)
+            let _ = std.sys.ProcSys.actions_dup(mut acts, ours.read, 0)
+            let _ = std.sys.ProcSys.actions_dup(mut acts, theirs.write, 1)
+            let _ = std.sys.ProcSys.actions_dup(mut acts, 2, 2)
+            let _ = std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .Some(attrs), all, env)?
+            let _ = std.sys.ProcSys.actions_destroy(mut acts)
+            let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+            0
+        }
     } catch { std.os.Errno { code } => code }
     shut(ours.read)
     shut(theirs.write)
@@ -99,14 +105,17 @@ pub fn start(program: str, more: Vec<str>) -> Child needs { Mac, std.sys.ProcSys
     Child { pid: pid.value, to: ours.write, from: theirs.read }
 }
 
-/// The folder for caches of this person, as the page process asks for it. Nobody else may write there. Empty: not known.
-priv fn caches() -> str needs { Mac } {
-    let room = Vec.zeroed_u8(1024)
-    let n = Mac.folder(65538, mut room)
-    if n < 3 || n > 1024 { return "" }
-    let at = room.view_of()[0..n - 1].to_vec().into_str() catch { _ => return "" }
-    if at.starts_with("/") && at.ends_with("/") { at } else { "" }
+/// Each text with a zero behind it.
+priv fn ended(all: Vec<str>) -> Vec<u8> { let out: Vec<u8> = []; for t in all { out.push_str(t); out.push(0) }; out }
+
+/// A place that the system names, or nothing when it is not known: see `owl_wire_place`.
+priv fn place(which: u32) -> str needs { System } {
+    let room = Vec.zeroed_u8(4096)
+    let n = System.place(which, mut room)
+    if n <= 0 { "" } else { std.text.from_utf8_lossy(room.view_of()[0..std.num.min(n.to_u64(), 4096)]) }
 }
+/// The folder for caches of this person, as the page process asks for it. Nobody else may write there. Empty: not known.
+priv fn caches() -> str needs { System } { let at = place(2); if at.is_empty() || at.ends_with("/") { at } else { "$at/" } }
 /// The number of the keeper in the name of a folder for shaders: `12345-` and 32 letters. None: it is no such name.
 priv fn maker(name: str) -> Option<i32> {
     let i = name.find("-") ?? 0
@@ -117,18 +126,14 @@ priv fn maker(name: str) -> Option<i32> {
     .Some(n)
 }
 /// Removes the folder where a page with the graphics card kept its compiled shaders. The page could write there, so a link in it is removed
-/// and not followed: that is how `removefile` works. The page has to be over.
-pub fn forget(card: str) needs { Mac } {
+/// and not followed. The page has to be over.
+pub fn forget(card: str) needs { System } {
     let at = caches()
     if at.is_empty() || maker(card) is .None { return }
-    provide { std.mem.Arena } {
-        let path = std.ffi.CStr.from_str("${at}owl-page-$card") catch { _ => return }
-        // 1: with all that is in it.
-        let _ = Mac.remove(path, 0, 1)
-    }
+    let _ = System.remove(std.bytes.of_str("${at}owl-page-$card"))
 }
 /// The same for keepers that were killed and could not do it. A keeper that runs is one whose memory can be asked for.
-pub fn forget_the_dead() needs { Mac, std.sys.Fs } {
+pub fn forget_the_dead() needs { System, std.sys.Fs } {
     let at = caches()
     if at.is_empty() { return }
     for e in std.sys.Fs.list(at) catch { _ => return } {
@@ -251,7 +256,7 @@ pub fn is_there(fd: i32, ms: u64) -> bool needs { std.os.Libc } {
 pub fn Child.ears(c: Child) -> Option<(i32, i32, bool)> { if c.gone { .None } else { .Some((c.from, c.to, c.has_to_say())) } }
 
 /// Ends the process and says how it ended. `patient`: it may be about to end by itself.
-pub fn Child.stop(mut c: Child, patient: bool) -> str needs { Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+pub fn Child.stop(mut c: Child, patient: bool) -> str needs { System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     if c.pid <= 0 { return "" }
     let s = std.sys.SpawnStatus { value: 0 }
     let done = false
@@ -275,30 +280,15 @@ pub fn Child.stop(mut c: Child, patient: bool) -> str needs { Mac, std.sys.ProcS
     if s.value & 127 == 0 { "exit status: ${s.value >> 8 & 255}" } else { "signal: ${s.value & 127}" }
 }
 
-/// Memory of a process as macOS counts it, now and at most, in bytes, and its time of the processor in milliseconds.
+/// Memory of a process as the system counts it, now and at most, in bytes, and its time of the processor in milliseconds.
 pub struct Usage { pub now: u64, pub most: u64, pub ms: u64 }
-pub fn usage(pid: i32) -> Usage needs { Mac } {
-    let room: [u64; 64] = [0; 64]
-    let base: [u32; 2] = [1, 1]
-    if Mac.usage(pid, 4, mut room) != 0 || Mac.clock(mut base) != 0 || base[1] == 0 { return Usage { now: 0, most: 0, ms: 0 } }
-    Usage { now: room[9], most: room[30], ms: ((room[2] + room[3]).to_f64() * base[0].to_f64() / base[1].to_f64() / 1_000_000.0).to_u64() }
+pub fn usage(pid: i32) -> Usage needs { System } {
+    let room: [u64; 3] = [0; 3]
+    System.usage(pid, mut room)
+    Usage { now: room[0], most: room[1], ms: room[2] }
 }
 
 /// The folder that this program is in.
-pub fn home() -> str needs { Mac } { let p = own_path(); if p.len() == 0 { "." } else { p[0..p.rfind("/") ?? 0].clone() } }
-priv fn own_path() -> str needs { Mac } {
-    let room = Vec.zeroed_u8(4096)
-    let n = Mac.path(Mac.getpid(), mut room)
-    if n <= 0 { "" } else { std.text.from_utf8_lossy(room.view_of()[0..std.num.min(n.to_u64(), 4096)]) }
-}
-/// Where the file of the program that runs here lies now. Empty when another file lies there, or it is not known. (To start it by its number,
-/// `/.vol/disk/file`, would be surer, but then Apple's check of certificates does not work.)
-pub fn own_file() -> str needs { Mac, std.sys.Fs } {
-    // `struct proc_regionwithpathinfo`: the first piece of memory is the program itself. The numbers of its disk and its file are in it.
-    let room = Vec.zeroed_u8(1272)
-    if Mac.info(Mac.getpid(), 8, 0, mut room) != 1272 { return "" }
-    let file = number(room, 104) | number(room, 108) << 32
-    let path = own_path()
-    let there = std.sys.Fs.stat(path) catch { _ => return "" }
-    if file != 0 && there.inode == file && there.dev & 0xffff_ffff == number(room, 96) { path } else { "" }
-}
+pub fn home() -> str needs { System } { let p = place(0); if p.is_empty() { "." } else { p[0..p.rfind("/") ?? 0].clone() } }
+/// Where the file of the program that runs here lies now. Empty when another file lies there, or it is not known.
+pub fn own_file() -> str needs { System } { place(1) }

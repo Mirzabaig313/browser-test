@@ -312,7 +312,7 @@ priv fn count(c: std.json.Cursor, key: str) -> u64 { std.num.min(number(c, key) 
 priv fn yes(c: std.json.Cursor, key: str) -> bool { (c.opt_bool(key) catch { _ => .None }) ?? false }
 
 /// The page and all that is on its way for it are over.
-priv fn end_page(mut p: Page, patient: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+priv fn end_page(mut p: Page, patient: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     for r in mut p.runs { r.load.stop() }
     for s in p.sockets { owl.keeper.wire.Flow.end(s.job) }
     p.runs.clear()
@@ -529,12 +529,12 @@ priv fn measure(mut r: Run, last: bool) -> bool needs { owl.keeper.wire.Flow } {
 /// Looks what the network has for this page. True when it might have more at once.
 /// Is there room for `n` more bytes? `again`: what is copied to another place while they are put to it. Asked before they are taken: a program
 /// that waited for its turn could have far too much a moment later.
-priv fn fits(mut s: owl.keeper.load.Shared, n: u64, again: u64) -> bool needs { owl.keeper.child.Mac } {
+priv fn fits(mut s: owl.keeper.load.Shared, n: u64, again: u64) -> bool needs { owl.keeper.child.System } {
     if s.full { return false }
     s.taken += n
     if s.taken < SOME && again < SOME { return true }
     s.taken = 0
-    s.full = owl.keeper.child.usage(owl.keeper.child.Mac.getpid()).now + n + again > KEEPER
+    s.full = owl.keeper.child.usage(owl.keeper.child.System.getpid()).now + n + again > KEEPER
     !s.full
 }
 
@@ -552,7 +552,7 @@ priv fn only(p: Page) -> Option<u64> {
     p.runs.find_index({ r => r.over is .None && r.load.got.body.len() > 0 && !r.can_wait() })
 }
 
-priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.Clock } {
+priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.Clock } {
     let again = false
     let i: u64 = 0
     while i < p.runs.len() {
@@ -689,7 +689,7 @@ priv fn socket_says(mut p: Page, mut s: owl.keeper.load.Shared, k: u64, kind: i3
 }
 
 /// Starts waiting requests as far as there is room.
-priv fn pump(mut p: Page, mut s: owl.keeper.load.Shared, seconds: f64) needs { owl.keeper.child.Mac, std.sys.Clock } {
+priv fn pump(mut p: Page, mut s: owl.keeper.load.Shared, seconds: f64) needs { owl.keeper.child.System, std.sys.Clock } {
     let busy: u64 = 0
     for r in p.runs { if !r.early && (!r.flows || r.big) { busy += 1 } }
     while busy < RUNS && p.queue.len() > 0 {
@@ -873,7 +873,7 @@ priv fn typed(s: str) -> owl.keeper.place.Place fails { Failed } {
 }
 
 /// Ends the page that is open, if there is one.
-pub fn Keeper.close(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+pub fn Keeper.close(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     // In its place: a copy would have all that the page has loaded a second time, just when there is no room for it.
     while k.pages.len() > 0 {
         let last = k.pages.len() - 1
@@ -882,7 +882,7 @@ pub fn Keeper.close(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.chil
     }
     k.forget_kept()
 }
-priv fn Keeper.forget_kept(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+priv fn Keeper.forget_kept(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     while k.kept.len() > 0 {
         let last = k.kept.len() - 1
         let _ = end_page(mut k.kept[last], false)
@@ -894,7 +894,7 @@ priv fn Keeper.forget_kept(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keep
 /// `about:blank` is an empty page that belongs to no website. It has the card from its start: only scripts of the agent run there, and one that wants
 /// 3D could not be run a second time.
 pub const BLANK: str = "about:blank"
-priv fn Keeper.empty(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn Keeper.empty(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
     let at = owl.keeper.place.read(BLANK) catch { _ => fail Failed { text: NO_ADDRESS } }
     let child = owl.keeper.child.start(k.o.program, with_card(k.card_name(BLANK, true))) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "the page process did not start: $why" } }
     k.close()
@@ -905,7 +905,7 @@ priv fn Keeper.empty(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.chi
     k.begin(Page { child, at: at.clone(), status: 200, local: false, policy: "", sure: !k.o.no_3d, hints, first: [First { got, at }] })
 }
 pub fn Keeper.is_new(k: Keeper) -> bool { !k.begun && k.pages.is_empty() }
-pub fn Keeper.open(mut k: Keeper, address: str) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.open(mut k: Keeper, address: str) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.begun = true
     let before = if k.pages.len() > 0 { k.url() } else { "" }
     if address.trim() == BLANK {
@@ -928,7 +928,7 @@ pub fn Keeper.open(mut k: Keeper, address: str) needs { owl.keeper.wire.Flow, ow
 }
 
 /// When something took very long, says where the time went, also without `log`: such a case may not come back for days.
-priv fn Keeper.explain(k: Keeper, what: str, begun: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.Clock, std.sys.Stdio } {
+priv fn Keeper.explain(k: Keeper, what: str, begun: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.Clock, std.sys.Stdio } {
     let ms = (std.sys.Clock.now() - begun) / 1_000_000
     if ms < SLOW { return }
     let how = "no page is open"
@@ -942,13 +942,13 @@ priv fn Keeper.explain(k: Keeper, what: str, begun: u64) needs { owl.keeper.wire
     std.sys.Stdio.eprintln("[slow] ${owl.keeper.rules.cut(where, 300)} took $ms ms: $how. ${if all.len() == 0 { "No request took over 5 s." } else { all.replace("\n", " | ") }}")
 }
 
-pub fn Keeper.back(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.back(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let to = k.past.pop() catch { _ => fail Failed { text: "there is no page before this one" } }
     if to == BLANK { k.open(BLANK)?; let _ = k.past.pop() catch { _ => "" }; return }
     k.go(Move { at: typed(to)? }, .None, true)?
 }
 
-priv fn Keeper.go(mut k: Keeper, move first: Move, from: Option<owl.keeper.place.Place>, near: bool) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.go(mut k: Keeper, move first: Move, from: Option<owl.keeper.place.Place>, near: bool) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let end = after(k.o.seconds)
     k.again = false
     k.flat = ""
@@ -990,7 +990,7 @@ priv fn Keeper.go(mut k: Keeper, move first: Move, from: Option<owl.keeper.place
 }
 
 /// Fetches a page and starts it. The process and the scripts of the page are begun while the page itself still arrives.
-priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let l = owl.keeper.load.begin(ask, end)
     // None or one, as in `pages`.
     let new: Vec<Page> = []
@@ -1103,7 +1103,7 @@ priv fn Keeper.begin(mut k: Keeper, move p: Page) needs { owl.keeper.wire.Flow, 
 
 /// Takes in what the page said since the last call. When it went on to another one, that is opened now, and nothing is done in it before the
 /// agent has seen it.
-pub fn Keeper.meet(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.meet(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if k.pages.len() == 0 { return }
     let now = std.sys.Clock.now()
     // Time in which nobody listened is not the silence of the page.
@@ -1153,7 +1153,7 @@ pub fn Keeper.swap(mut k: Keeper, mut h: Home) {
 pub fn Home.swap_blocker(mut h: Home, mut b: Vec<owl.keeper.blocker.Blocker>) { std.mem.swap(mut h.shared.blocker, mut b) }
 /// What went wrong since the last time.
 pub fn Home.troubles(mut h: Home) -> Vec<(str, str)> { let t = h.shared.trouble.clone(); h.shared.trouble.clear(); t }
-pub fn Home.end(h: Home) needs { owl.keeper.child.Mac } { for f in h.folders { owl.keeper.child.forget(f) } }
+pub fn Home.end(h: Home) needs { owl.keeper.child.System } { for f in h.folders { owl.keeper.child.forget(f) } }
 
 /// The window that a page opened, and from where: for a tab of its own.
 pub struct Window { at: owl.keeper.place.Place, from: owl.keeper.place.Place, near: bool }
@@ -1163,10 +1163,10 @@ pub fn Keeper.window(mut k: Keeper) -> Option<Window> {
     k.windows.clear()
     out
 }
-pub fn Keeper.open_window(mut k: Keeper, w: Window) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } { k.go(Move { at: w.at.clone() }, .Some(w.from.clone()), w.near)? }
+pub fn Keeper.open_window(mut k: Keeper, w: Window) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } { k.go(Move { at: w.at.clone() }, .Some(w.from.clone()), w.near)? }
 
 /// Goes where the page wants to go, if it does.
-priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let .Ok(m) = try k.moving.pop() else { return false }
     k.moving.clear()
     let before = k.url()
@@ -1187,15 +1187,15 @@ priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.k
 
 priv fn with_card(name: str) -> Vec<str> { if name.len() > 0 { ["--with-card", name.clone()] } else { [] } }
 /// The name for shaders of a website that gets the card, or empty.
-priv fn Keeper.card_name(mut k: Keeper, who: str, sure: bool) -> str needs { owl.keeper.child.Mac, std.sys.Fs } {
+priv fn Keeper.card_name(mut k: Keeper, who: str, sure: bool) -> str needs { owl.keeper.child.System, std.sys.Fs } {
     if k.o.no_3d || (!sure && !k.has_card(who)) { return "" }
     if k.folders.len() == 0 { owl.keeper.child.forget_the_dead() }
-    let name = "${owl.keeper.child.Mac.getpid()}-${std.enc.hex_str(std.crypto.hmac_sha256(k.secret, who).to_vec().view_of()[0..16])}"
+    let name = "${owl.keeper.child.System.getpid()}-${std.enc.hex_str(std.crypto.hmac_sha256(k.secret, who).to_vec().view_of()[0..16])}"
     if !k.folders.contains(name) { k.folders.push(name.clone()) }
     name
 }
 /// The last thing to do: no page is open, and what pages left on the disk goes.
-pub fn Keeper.end(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+pub fn Keeper.end(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     k.close()
     for f in k.folders { owl.keeper.child.forget(f) }
     k.folders.clear()
@@ -1207,7 +1207,7 @@ priv fn no_3d(why: str) -> Failed { Failed { text: "the page wants 3D now, and i
 
 /// The page wants the graphics card, and its process may not use it, so it waits. The page begins once more in one that may, with the same
 /// bytes: nothing is asked of the website that was sent already and is no GET. When that does not work the first one goes on.
-priv fn Keeper.once_more(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
+priv fn Keeper.once_more(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failed } {
     k.wants = false
     k.soon = false
     if k.pages.len() == 0 { return }
@@ -1238,7 +1238,7 @@ priv fn Keeper.once_more(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, 
 }
 
 /// The page goes on as it was, without 3D: in the process that waits for the card.
-priv fn Keeper.without(mut k: Keeper, why: str) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+priv fn Keeper.without(mut k: Keeper, why: str) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     k.flat = why.clone()
     k.wants = false
     k.stuck = ""
@@ -1258,7 +1258,7 @@ priv fn Keeper.without(mut k: Keeper, why: str) needs { owl.keeper.wire.Flow, ow
 }
 
 /// Works for the page until it is finished, wants to go elsewhere, or the time is up.
-priv fn Keeper.settle(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.settle(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.cut = false
     while !k.calm && k.moving.len() == 0 {
         k.turn(end)?
@@ -1273,14 +1273,14 @@ priv fn Keeper.settle(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl
 }
 
 /// One message of the page, or some work for it, or a wait until `end`.
-priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     if k.pages.len() == 0 { fail Failed { text: "no page is open" } }
     for n in k.shared.notes { std.sys.Stdio.eprintln("[network] ${owl.keeper.rules.cut(n, 4000)}") }
     k.shared.notes.clear()
     let time = std.sys.Clock.now()
     if k.shared.full || time - k.looked > LOOK {
         k.looked = time
-        if k.shared.full || owl.keeper.child.usage(owl.keeper.child.Mac.getpid()).now > KEEPER { k.close(); k.shared.full = false; fail Failed { text: "the page needs more than ${KEEPER / 1_000_000} MB for what it loads and sends" } }
+        if k.shared.full || owl.keeper.child.usage(owl.keeper.child.System.getpid()).now > KEEPER { k.close(); k.shared.full = false; fail Failed { text: "the page needs more than ${KEEPER / 1_000_000} MB for what it loads and sends" } }
     }
     // Time in which nobody listened is not the silence of the page.
     if time - k.turned > SECOND { k.pages[0].heard += time - k.turned }
@@ -1315,7 +1315,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
 }
 
 /// Takes one message of the page, if one is there as a whole. It can be large, so there is no copy of it.
-priv fn Keeper.listen(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.listen(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     if !fits(mut k.shared, k.pages[0].child.next_size(), 0) { return false }
     match k.pages[0].child.message() {
         .Some(m) => { k.pages[0].heard = std.sys.Clock.now(); k.hear(m)?; true }
@@ -1540,10 +1540,10 @@ priv fn Keeper.remember_card(mut k: Keeper, move who: str) {
 }
 
 /// Asks the page process for something and waits for its answer, a JSON text. `what`: the fields of the question, without its braces.
-pub fn Keeper.ask(mut k: Keeper, what: str) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } { k.ask_all(what)?.value }
-priv fn Keeper.ask_all(mut k: Keeper, what: str) -> Said needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } { k.ask_for(what, 0.0)? }
+pub fn Keeper.ask(mut k: Keeper, what: str) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } { k.ask_all(what)?.value }
+priv fn Keeper.ask_all(mut k: Keeper, what: str) -> Said needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } { k.ask_for(what, 0.0)? }
 /// `more`: seconds that the page may take for it by order.
-priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     if k.pages.len() == 0 { fail Failed { text: "no page is open" } }
     let end = after(k.o.script_seconds + 5.0 + more)
     k.asked += 1
@@ -1568,13 +1568,13 @@ priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.
 
 /// What a picture is to show: the window, the whole page or a numbered item. `marks`: with the numbers of items on it. `large`: up to four times as sharp. `area`: x, y, width and height of a
 /// piece of the window. `part`: one part of what is long, or 0 for all of it in one picture.
-pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None }
-/// A PNG, and what the agent has to know of it.
-pub struct Picture { pub png: Vec<u8>, pub note: str }
+pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None, pub jpeg: bool = false }
+/// A PNG or JPEG, and what the agent has to know of it.
+pub struct Picture { pub png: Vec<u8>, pub note: str, pub w: u64, pub h: u64 }
 
 /// Takes a picture of the page as it is now. The page only packs itself into one piece. Another process, which ends with the picture, draws that
 /// and gets the files that it needs. So whatever goes wrong there leaves the page as it was.
-pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.meet()?
     if show.item is .Some(_) && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
     let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if show.item is .Some(n) { ",\"item\":$n" } else { "" }}")?
@@ -1591,7 +1591,7 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     let area = if show.area is .Some(a) { ",\"area\":[${a[0]},${a[1]},${a[2]},${a[3]}]" } else { "" }
     let body: Vec<u8> = []
     std.mem.swap(mut body, mut piece.body)
-    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large}$area,\"view\":${k.view.json()},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
+    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg}$area,\"view\":${k.view.json()},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
     let begun = std.sys.Clock.now()
     let went = try d.drawn(if show.item is .Some(_) { "the item" } else { "the page" }, show)
     d.explain("the picture of ${k.pages[0].at.whole()}", begun)
@@ -1605,23 +1605,27 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
             if p.note.len() > 0 { all.push(p.note.clone()) }
             if show.marks { let c = std.json.Cursor.new(piece.value); let n = numbers_note(yes(c, "unread"), count(c, "had"), count(c, "has")); if n.len() > 0 { all.push(n) } }
             k.seen(show.marks)
-            Picture { png: p.png.clone(), note: std.text.join(all, "\n") }
+            Picture { png: p.png.clone(), note: std.text.join(all, "\n"), w: p.w, h: p.h }
         }
         .Err(e) => fail Failed { text: "no picture could be taken: ${if d.fault { "the process that draws it failed" } else { owl.keeper.rules.cut(e.text, 500) }}. The page itself is as it was" }
     }
 }
 /// Numbers of places that the process which draws may tell: five for each element.
 const PLACES: u64 = 15000
+/// Height and width in a JPEG of ours.
+const SIZE_AT: u64 = 163
 /// Works for the process that draws until the picture is there. `what` it shows, in words.
-priv fn Keeper.drawn(mut k: Keeper, what: str, show: Show) -> Picture needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn Keeper.drawn(mut k: Keeper, what: str, show: Show) -> Picture needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     let end = after(DRAWING)
     loop {
         k.turn(end)?
         if k.said is .Some(s) {
             if s.error is .Some(e) { let text = e.clone(); fail Failed { text } }
-            if !std.bytes.starts_with(s.body, b"\x89PNG\r\n\x1a\n") { fail Failed { text: "what was drawn is no picture" } }
-            // The numbers in the file, not those beside it.
-            let (w, h) = (owl.keeper.rules.big(s.body, 16), owl.keeper.rules.big(s.body, 20))
+            // The numbers in the file, not those beside it. In a JPEG they stand where `looks/jpeg.blood` puts them.
+            let two = owl.keeper.rules.big(s.body, SIZE_AT)
+            let is_good = if show.jpeg { std.bytes.starts_with(s.body, b"\xff\xd8\xff\xe0") && owl.keeper.rules.big(s.body, SIZE_AT - 5) >> 16 == 0xffc0 } else { std.bytes.starts_with(s.body, b"\x89PNG\r\n\x1a\n") }
+            if !is_good { fail Failed { text: "what was drawn is no picture" } }
+            let (w, h) = if show.jpeg { (two & 65535, two >> 16) } else { (owl.keeper.rules.big(s.body, 16), owl.keeper.rules.big(s.body, 20)) }
             if w == 0 || h == 0 || w > WIDE || w * h > POINTS { fail Failed { text: "what was drawn has no size that a picture can have" } }
             // Where places in the picture are. Plain numbers, as it could say anything.
             let c = std.json.Cursor.new(s.value)
@@ -1632,7 +1636,7 @@ priv fn Keeper.drawn(mut k: Keeper, what: str, show: Show) -> Picture needs { ow
                 for _ in 0u64..PLACES { let .Some(x) = all.next_elem() catch { _ => .None } else { break }; places.push("${std.num.min(x.as_u64() catch { _ => break }, 2_000_000u64)}") }
             }
             k.pages[0].map = "{\"places\":[${std.text.join(places, ",")}],\"left\":${std.num.min(count(c, "left"), 1_000_000u64)},\"top\":${std.num.min(count(c, "top"), 1_000_000u64)},\"scale\":${std.num.max(std.num.min(count(c, "scale"), 4000u64), 1u64).to_f64() / 1000.0},\"whole\":$whole}"
-            return Picture { png: s.body.clone(), note: note_of(std.json.Cursor.new(s.value), what, show.large, show.full || show.item is .Some(_)) }
+            return Picture { png: s.body.clone(), note: note_of(std.json.Cursor.new(s.value), what, show.large, show.full || show.item is .Some(_)), w, h }
         }
         if std.sys.Clock.now() >= end { fail Failed { text: "it took longer than ${DRAWING.to_u64()} s" } }
     }
@@ -1661,7 +1665,7 @@ priv fn note_of(c: std.json.Cursor, what: str, large: bool, whole: bool) -> str 
 
 /// Waits until a text is there, or another one is gone, also when the page goes on to another one meanwhile. Gives what to tell when it was in
 /// vain, or nothing.
-pub fn Keeper.wait_for(mut k: Keeper, until: str, gone: str, seconds: u64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.wait_for(mut k: Keeper, until: str, gone: str, seconds: u64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let end = after(seconds.to_f64())
     let first = true
     loop {
@@ -1682,7 +1686,7 @@ pub fn Keeper.set_view(mut k: Keeper, v: owl.keeper.view.View) { k.view = v.clon
 /// Something failed, so all is shown as it was: as `old`, or as the page that is open.
 pub fn Keeper.keep_view(mut k: Keeper, old: owl.keeper.view.View) { k.set_view(if k.is_open() { k.shown.clone() } else { old.clone() }) }
 /// Shows the page that is open in another way, without loading it anew: what was typed in it stays.
-pub fn Keeper.look(mut k: Keeper, v: owl.keeper.view.View) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.look(mut k: Keeper, v: owl.keeper.view.View) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.meet()?
     let old = k.view.clone()
     k.set_view(v)
@@ -1697,7 +1701,7 @@ pub fn Keeper.look(mut k: Keeper, v: owl.keeper.view.View) needs { owl.keeper.wi
 
 /// Does something in the page, then waits until it is finished with that, also when it leads elsewhere.
 /// `numbers`: it is about a numbered item.
-pub fn Keeper.act(mut k: Keeper, what: str, numbers: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+pub fn Keeper.act(mut k: Keeper, what: str, numbers: bool) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.late = false
     k.meet()?
     if k.strange.len() > 0 { fail Failed { text: "nothing was done: ${k.strange}, ${owl.keeper.rules.cut(k.url(), 500)}. Read it or take a screenshot, then decide" } }

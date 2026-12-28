@@ -2,6 +2,10 @@
 //! Pages with a picture in pictures/ are compared with it, point by point. The limits are what was measured, see NOTES.md.
 //!
 //! OWL_STAGE_JIT=PROGRAM uses another program, for example one that may compile scripts. OWL_STAGE_THREE=FOLDER, with three.js, adds its scenes.
+//! OWL_STAGE_HERE=FOLDER is this folder when it lies elsewhere than where the test was built.
+//!
+//! What compares pictures needs a real graphics card, and is left out unless `--ignored` asks for it: the virtual one of a rented Mac did no work in
+//! some runs. `checks/cards.sh` runs it with programs that were built elsewhere.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,7 +13,7 @@ fn program() -> String {
     std::env::var("OWL_STAGE_JIT").unwrap_or(env!("CARGO_BIN_EXE_owl-stage").into())
 }
 fn here() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    std::env::var_os("OWL_STAGE_HERE").map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), PathBuf::from)
 }
 fn run(root: &Path, page: &Path, shot: &Path, more: &[&str]) -> serde_json::Value {
     let o = Command::new(program()).args(more).arg("--root").arg(root).arg("--shot").arg(shot).args(["--seconds", "30"]).arg(page).output().unwrap();
@@ -32,6 +36,7 @@ fn compare(shot: &Path, wanted: &Path, same: f64, most: u8) {
 }
 
 #[test]
+#[ignore = "needs a real graphics card"]
 fn small_pages() {
     let (pages, out) = (here().join("tests/pages"), std::env::temp_dir());
     let mut faults = vec![];
@@ -55,6 +60,7 @@ fn small_pages() {
 
 /// Random orders of passes, copies and writes must leave the same in all textures with and without the saving of memory in lean.rs, and with the driver in its own thread.
 #[test]
+#[ignore = "needs a real graphics card"]
 fn attachments_without_memory() {
     let dir = std::env::temp_dir().join(format!("owl-stage-random-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -70,11 +76,11 @@ fn attachments_without_memory() {
                 c.env(how, "1");
             }
             let o = c.arg("--root").arg(&dir).args(["--seconds", "30"]).arg(&page).output().unwrap();
-            String::from_utf8_lossy(&o.stdout).into_owned()
+            (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
         };
-        let (a, b, far) = (sums(""), sums("OWL_STAGE_PLAIN"), sums("OWL_STAGE_FAR"));
-        assert!(a.contains("sums"), "{start}: {a}");
-        assert_eq!(a, b, "{start}");
+        let ((a, said), (b, plain), (far, _)) = (sums(""), sums("OWL_STAGE_PLAIN"), sums("OWL_STAGE_FAR"));
+        assert!(a.contains("sums"), "{start}: {a}{said}");
+        assert_eq!(a, b, "{start}: {said}{plain}");
         assert_eq!(a, far, "{start}, in the other thread");
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -93,6 +99,7 @@ fn wrong_lists() {
 
 /// Our scenes with three.js against the pictures of Chrome for Testing 145.
 #[test]
+#[ignore = "needs a real graphics card"]
 fn scenes() {
     let Ok(three) = std::env::var("OWL_STAGE_THREE") else {
         eprintln!("not run: OWL_STAGE_THREE is not set");

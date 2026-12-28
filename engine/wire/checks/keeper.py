@@ -196,7 +196,7 @@ def asked(host=None, method=None, part=""): return [s for s in seen if (not host
 def check(name, is_, *what): (good if is_ else bad).append((name, what))
 good, bad = [], []
 def page(path, want, **k):
-    a = Agent(); t = a.open(A + path); check(path, want in t, want, t[-600:]); a.end()
+    a = Agent("--log"); t = a.open(A + path); a.end(); check(path, want in t, want, t[-600:], "" if want in t else open(LOG).read()[-2500:])
 
 def t_told():
     """Each line gets an answer that says what was wrong, and nothing is done in a page that the agent has not seen."""

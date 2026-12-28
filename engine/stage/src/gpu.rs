@@ -86,6 +86,8 @@ struct Scope {
     own: Option<(&'static str, String)>,
 }
 const MEMORY: &str = "GPUOutOfMemoryError";
+/// See `Gpu::read`.
+const MARK: [u8; 4] = [79, 87, 76, 1];
 
 pub struct Gpu {
     pub device: Device,
@@ -1292,13 +1294,25 @@ impl Gpu {
         }
         let (w, h, each) = (t.width(), t.height(), if wide { 8 } else { 4 });
         let row = (w * each).next_multiple_of(256);
-        let b = self.device.create_buffer(&BufferDescriptor { label: None, size: row as u64 * h as u64, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false });
+        let end = row as u64 * h as u64;
+        let b = self.device.create_buffer(&BufferDescriptor { label: None, size: end + 4, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false });
+        // A card that refuses its work leaves all empty, and wgpu does not ask Metal about it: a black picture that looks like a real one.
+        // So the card copies a mark too, behind the points. When it did not come, the card did nothing.
+        let mark = self.device.create_buffer(&BufferDescriptor { label: None, size: 4, usage: BufferUsages::COPY_SRC | BufferUsages::MAP_WRITE, mapped_at_creation: true });
+        mark.slice(..).get_mapped_range_mut().map_err(|e| e.to_string())?.copy_from_slice(&MARK);
+        mark.unmap();
         let mut e = self.device.create_command_encoder(&Default::default());
         e.copy_texture_to_buffer(t.as_image_copy(), TexelCopyBufferInfo { buffer: &b, layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, t.size());
+        e.copy_buffer_to_buffer(&mark, 0, &b, end, 4);
         let i = self.queue.submit([e.finish()]);
         b.slice(..).map_async(MapMode::Read, |_| ());
         self.wait(i.ok_or("nothing was sent")?, seconds)?;
         let bytes = b.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        if bytes[end as usize..] != MARK {
+            let why = "the graphics card did not do its work, so there is no picture";
+            self.news.lost.lock().unwrap().get_or_insert_with(|| why.into());
+            return Err(why.into());
+        }
         let mut data = Vec::with_capacity((w * h * 4) as usize);
         for r in bytes.chunks_exact(row as usize) {
             let r = &r[..(w * each) as usize];

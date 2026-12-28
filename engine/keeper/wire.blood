@@ -24,7 +24,25 @@ pub extern service Flow {
     fn slow(ms: u64, mut to: [u8]) -> u64 = "owl_wire_slow"
     /// For the timeline of a page. Does something only in builds for tests.
     fn note(what: [u8], more: [u8]) = "owl_wire_note"
+    /// Files in the one folder of `--files`: see `wire/src/files.rs`.
+    fn folder(path: [u8], mut to: [u8]) -> i64 = "owl_wire_folder"
+    fn save(name: [u8], data: [u8], only_ask: bool, replace: bool, mut to: [u8]) -> i64 = "owl_wire_save"
 }
+
+/// Why something with a file was not done.
+pub struct NoFile { pub text: str }
+priv fn told(n: i64, room: Vec<u8>) -> str fails { NoFile } {
+    let size = if n < 0 { (-n).to_u64() } else { n.to_u64() }
+    let text = std.text.from_utf8_lossy(room.view_of()[0..std.num.min(size, room.len())])
+    if n < 0 { fail NoFile { text } }
+    text
+}
+/// Allows a folder for files.
+pub fn allow_files(path: str) needs { Flow } fails { NoFile } { let r: Vec<u8> = Vec.zeroed_u8(4096); let n = Flow.folder(path, mut r); let _ = told(n, r)? }
+/// Can a file have this name? To be asked before the picture is taken.
+pub fn may_save(name: str, replace: bool) needs { Flow } fails { NoFile } { let r: Vec<u8> = Vec.zeroed_u8(4096); let none: Vec<u8> = []; let n = Flow.save(name, none, true, replace, mut r); let _ = told(n, r)? }
+/// Writes it. Gives its path.
+pub fn save(name: str, data: [u8], replace: bool) -> str needs { Flow } fails { NoFile } { let r: Vec<u8> = Vec.zeroed_u8(4096); let n = Flow.save(name, data, false, replace, mut r); told(n, r)? }
 
 /// What is known of requests that took more than 5 s, if they ended in the last `ms` or still run.
 pub fn slow(ms: u64) -> str needs { Flow } {

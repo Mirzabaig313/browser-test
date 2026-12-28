@@ -277,7 +277,7 @@ stage.fault = (v, kind, text) => {
   const d = devices.get(v)?.deref(), e = new GPUUncapturedErrorEvent('uncapturederror', { error: new Kinds[kind](text), cancelable: true });
   if (!d) return; d.dispatchEvent(e); if (typeof d.onuncapturederror === 'function' && !OwnHandlers) guard(() => d.onuncapturederror(e)); if (!e.defaultPrevented) native.log('warn', text);
 };
-stage.lost = (v, text) => { devices.get(v)?.deref()?._lose(new GPUDeviceLostInfo('unknown', text)); };
+stage.lost = (v, text) => { native.log('error', `the WebGPU device was lost: ${text}`); devices.get(v)?.deref()?._lose(new GPUDeviceLostInfo('unknown', text)); };
 
 class GPUAdapter {
   constructor(key, j) { ours(key); keep(this, '_defaults', j.defaults); keep(this, '_info', { vendor: 'apple', architecture: '', device: '', description: j.name, isFallbackAdapter: false }); tell(this, { features: new GPUSupportedFeatures(j.features), limits: new GPUSupportedLimits(Ours, j.limits), info: new GPUAdapterInfo(Ours, this._info) }); }

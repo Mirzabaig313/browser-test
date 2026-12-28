@@ -40,7 +40,7 @@ const makePicture = async (j, piece) => {
   for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));
   const roots = ids.trim().split(' ').map(Number), parts = roots.map((_, i) => (sheets[i] ?? []).map((p) => p.url === undefined ? p : { file: fileFor(String(p.url), 'style', p.cors, String(p.nonce)) }));
   for (let i = 0; i < roots.length; i++) { native.pDoc(roots[i]); const numbers = []; for (const p of parts[i]) await giveSheet(p, numbers, 0, [], set || 'utf-8'); native.pSheets(roots[i], numbers.join(' ')); }
-  native.pDoc(1); if (j.large) native.pSize(true);
+  native.pDoc(1); if (j.large || j.jpeg) native.pSize(!!j.large, !!j.jpeg);
   for (let round = 0; round < VIEW_ROUNDS; round++) {
     const list = native.pDraw(!!j.full, j.part, mark, ...(j.area ?? [])), files = [], same = new Map();
     for (let i = 0; i < list.length; i += 5) { const kind = list[i], url = join(list[i + 2], list[i + 3] || (bases?.[roots.indexOf(list[i + 4])] ?? base)), key = kind + ' ' + url; let f = same.get(key); if (!f) same.set(key, f = fileFor(url, kind ? 'font' : 'image')); files.push([kind, list[i + 1], f, list[i + 4]]); }

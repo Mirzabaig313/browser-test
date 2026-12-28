@@ -15,7 +15,7 @@ await say('Page.enable'); await say('Runtime.enable'); await say('Log.enable'); 
 await say('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); if (first) await say('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(first, 'utf8') });
 const ev = async (e) => (await say('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true })).result?.value;
 let begun = performance.now(); await say('Page.navigate', { url }); let s = '', same = performance.now();
-while (performance.now() - begun < 45000) { await wait(400); const q = await ev(`JSON.stringify([document.readyState, performance.getEntriesByType('resource').length, globalThis.__f ?? 0])`); if (q !== s) { s = q; same = performance.now(); } else if (performance.now() - same > 3500 && /complete/.test(q)) break; }
+while (performance.now() - begun < 45000) { await wait(400); const q = await ev(`globalThis.__show?.(); JSON.stringify([document.readyState, performance.getEntriesByType('resource').length, globalThis.__f ?? 0])`); if (q !== s) { s = q; same = performance.now(); } else if (performance.now() - same > 3500 && /complete/.test(q)) break; }
 const calm = same - begun; const p = await say('Page.captureScreenshot', { format: 'png' }); if (p.data) writeFileSync(out, Buffer.from(p.data, 'base64'));
 const card = await ev(`(() => { const g = document.createElement('canvas').getContext('webgl'), e = g?.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'none'; })()`);
 console.log(JSON.stringify({ loadMs: Math.round(loaded), calmMs: Math.round(calm), state: s, title: await ev('document.title'), errors: [...new Set(errors)].slice(0, 12), card }));

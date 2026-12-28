@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Opens public 3D pages, each once, in the engine and in Chrome, and says how far the pictures differ.
 
-    run.py KEEPER OUT [PAGES] [--chrome CHROME] [--free] [--pictures N] [-- options for the keeper]
+    run.py KEEPER OUT [PAGES] [--chrome CHROME] [--free] [--pictures N] [--show SELECTOR] [--other-first] [-- options for the keeper]
 
 KEEPER: the folder with owl-keeper, owl-world and libowl_stage.dylib. PAGES: numbers of pages.json such as 0-39 or 1,3,5; none: all.
 --free: without the fixed clock, for pages that show nothing with it. The pages were chosen by a rule before anybody opened them, see README.md.
 --pictures N: no picture follows after N, in both, to tell movement from a fault.
+--show SELECTOR: this element is brought into the window first.
+Ours and Chrome take turns in who opens a page first; --other-first: the other way round.
 OUT gets ours/N.json and N.png, chrome/N.json and N.png. `look.mjs OUT` compares, writes table.json and makes sheets to look at: whether a scene
 is there is for eyes to say, not for this program. One page after the other, so that no website has more of it than of one visitor.
 """
@@ -17,6 +19,13 @@ more = args[args.index("--") + 1:] if "--" in args else []
 args = args[:args.index("--")] if "--" in args else args
 free = "--free" in args
 args = [a for a in args if a != "--free"]
+turn = int("--other-first" in args)
+args = [a for a in args if a != "--other-first"]
+show = ""
+if "--show" in args:
+    i = args.index("--show")
+    show = args[i + 1]
+    del args[i:i + 2]
 stop = 0
 if "--pictures" in args:
     i = args.index("--pictures")
@@ -37,7 +46,7 @@ for d in ("ours", "chrome"):
     os.makedirs(f"{out}/{d}", exist_ok=True)
 
 first = os.path.abspath(out + "/first.js")
-open(first, "w").write(open(HERE + "/first.js").read().replace("const STOP = 0;", f"const STOP = {stop};"))
+open(first, "w").write(open(HERE + "/first.js").read().replace("const STOP = 0;", f"const STOP = {stop};").replace("const SHOW = '';", f"const SHOW = {json.dumps(show)};"))
 
 lib = ctypes.CDLL("/usr/lib/libproc.dylib")
 
@@ -48,10 +57,10 @@ def footprint(pid):
 
 
 def short():
-    """What this Mac has too little of to go on: 2 GB of disk and of memory have to be free."""
+    """What this Mac has too little of to go on: 2 GB of memory and of disk have to be free, or as much disk as DISK_GB says."""
     disk = os.statvfs(out)
     ask = lambda name: int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout)
-    if disk.f_bavail * disk.f_frsize < 2e9:
+    if disk.f_bavail * disk.f_frsize < float(os.environ.get("DISK_GB", 2)) * 1e9:
         return "disk"
     return "memory" if ask("kern.memorystatus_level") / 100 * ask("hw.memsize") < 2e9 else ""
 
@@ -87,7 +96,7 @@ class Memory:
         return round(self.most)
 
 
-STEP = ("await Promise.race([new Promise(r=>{let n=0;const f=()=>++n<6?requestAnimationFrame(f):r();f()}),new Promise(r=>setTimeout(r,400))]);"
+STEP = ("globalThis.__show?.();await Promise.race([new Promise(r=>{const ask=globalThis.__raf??requestAnimationFrame;let n=0;const f=()=>++n<6?ask(f):r();f()}),new Promise(r=>setTimeout(r,400))]);"
         "return JSON.stringify([document.readyState,performance.getEntriesByType('resource').length,globalThis.__f??0])")
 
 
@@ -126,7 +135,7 @@ def ours(x):
             break
         time.sleep(.2)
     shot = time.time()
-    _, p = tool("screenshot")
+    _, p = tool("screenshot", png=True)
     shot = time.time() - shot
     if "data" in p[0]:
         open(f"{out}/ours/{x['n']}.png", "wb").write(base64.b64decode(p[0]["data"]))
@@ -160,7 +169,8 @@ for n in numbers:
     x = pages[n]
     if short():
         sys.exit(f"stopped before page {n}: too little {short()} is free")
-    for d, f in (("ours", ours), ("chrome", theirs)):
+    # The first one of the two may have to wait until the website has fetched its files from far away. So they take turns.
+    for d, f in (("ours", ours), ("chrome", theirs))[::-1 if (n // 2 + turn) % 2 else 1]:
         if d == "chrome" and not chrome:
             continue
         try:

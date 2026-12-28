@@ -20,6 +20,7 @@ With one: the page as text with numbered links, buttons and fields.
 --close-over MB    closes pages of tabs that nobody uses, and loads them again when they are chosen, while all together take more (500; 0: never)
 --max-memory MB    no new tab while all pages together take more (3000; 0: no limit)
 --idle N           closes pages after N seconds without a call, but for those in which something was typed or clicked, and loads them again when they are used. Off without this
+--files FOLDER     the one folder where `screenshot` may save pictures (none)
 --size WxH         size of the page (1280x800), from 200x200 to 4096x4096
 --no-local         refuses addresses on this computer and in the local network
 --real-time        waits for timers instead of moving the clock of the page
@@ -78,7 +79,7 @@ const FAULT: u64 = 1000
 const FIRST: u64 = 1_000_000
 
 /// The page as text, in the form of the light engine.
-fn show(mut k: owl.keeper.Keeper, from: u64, size: u64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+fn show(mut k: owl.keeper.Keeper, from: u64, size: u64) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     k.meet()?
     let v = k.ask("\"do\":\"text\"")?
     // It went on in this moment.
@@ -116,7 +117,7 @@ const TOOLS: str = r#"{"tools":[
 {"name":"type","description":"Replaces the text of a numbered field, or picks a choice by its name.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"text":{"type":"string"},"submit":{"type":"boolean"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["item","text"]}},
 {"name":"mouse","description":"Moves the mouse to an item or a place, and from there by dx and dy. For hovering, scenes and drawings: use click for numbered items. Places count in the last picture. Without a place it goes on from where it is.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"Goes to this item without clicking"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"drag":{"type":"boolean","description":"Hold the button on the way"},"click":{"type":"boolean","description":"Click there"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string","description":"As for click"},"wheel":{"type":"integer","description":"Turn the wheel there, down by this many points; less than 0 is up"}},"required":[]}},
 {"name":"press","description":"Presses a key where the last field was, such as Enter or Escape.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["key"]}},
-{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page in parts, of an item or an area, as PNG.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean"}},"required":[]}},
+{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page in parts, of an item or an area.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean","description":"Exact, but larger than JPEG"},"save":{"type":"string","description":"Write a file instead: .jpg, .png"},"replace":{"type":"boolean"}},"required":[]}},
 {"name":"problems","description":"Gives and clears what went wrong in pages since the last time: console errors and warnings, script errors, failed requests. What stands in quotes is text of the page.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"before","description":"Sets a script that runs in every page from now on, before the page's own scripts. Empty code removes it.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
 {"name":"tabs","description":"Lists the tabs with their state and memory.","inputSchema":{"type":"object","properties":{},"required":[]}},
@@ -210,7 +211,7 @@ fn code_of(code: str) -> str { "\"do\":\"script\",\"code\":${std.json.encode(cod
 fn answer(a: Option<std.json.Cursor>) -> str { if a is .Some(c) && (c.opt_str("answer") catch { _ => .None }) is .Some(t) { ",\"answer\":${std.json.encode(t)}" } else { "" } }
 const WISH: u64 = 2000
 /// `until`, `gone` and `wait` of `read`: waits, and gives what the agent has to know when that was in vain.
-fn wait_for(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+fn wait_for(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     let .Some(c) = a else { return "" }
     let until = (c.opt_str("until") catch { _ => .None }) ?? ""
     let gone = (c.opt_str("gone") catch { _ => .None }) ?? ""
@@ -225,7 +226,7 @@ fn wait_for(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs {
     "${std.text.join(parts, " or ")}${if how == "never" { ", and waiting would not help: nothing in this page changes by itself any more." } else { " within ${wait ?? 20} s." }} This is the page as it is now."
 }
 
-fn use_tool(mut k: owl.keeper.Keeper, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+fn use_tool(mut k: owl.keeper.Keeper, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     match name {
         "open" => k.open(need(a, "url")?)?
         "read" => {
@@ -277,12 +278,13 @@ fn area_of(t: str) -> [f64; 4] fails { owl.keeper.Failed } {
     out
 }
 /// The picture that a call of `screenshot` asks for, as the content of its answer. Names and limits are those of the public Owl Headless.
-fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     let w = owl.keeper.Show { part: 1 }
     let has_part = false
+    let file: Option<str> = .None
     let of: Vec<str> = []
     if a is .Some(c) {
-        for name in ["changes", "save", "paper", "replace"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, item, area, marks and large" } } }
+        for name in ["changes", "paper"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, item, area, marks, large, png, save and replace" } } }
         w.item = c.opt_u64("item") catch { _ => fail owl.keeper.Failed { text: "item: a number is needed" } }
         if w.item is .Some(_) { of.push("item") }
         if (c.opt_str("area") catch { _ => fail owl.keeper.Failed { text: AREA } }) is .Some(t) { w.area = .Some(area_of(t)?); of.push("area") }
@@ -291,11 +293,30 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
         if w.full { of.push("full") }
         w.marks = (c.opt_bool("marks") catch { _ => .None }) ?? false
         w.large = (c.opt_bool("large") catch { _ => .None }) ?? false
+        file = c.opt_str("save") catch { _ => fail owl.keeper.Failed { text: "save: the name of a file is needed" } }
+    }
+    let (png, replace) = (flag(a, "png"), flag(a, "replace"))
+    if replace && file is .None { fail owl.keeper.Failed { text: "replace is for save" } }
+    w.jpeg = !png
+    if file is .Some(name) {
+        let end = std.text.ascii_lower_str(name[(name.rfind(".") ?? 0)..name.len()].clone())
+        if end == ".pdf" { fail owl.keeper.Failed { text: "a PDF is not there yet: the name must end in .jpg or .png" } }
+        if end != ".png" && end != ".jpg" && end != ".jpeg" { fail owl.keeper.Failed { text: "the name must end in .jpg or .png" } }
+        if png && end != ".png" { fail owl.keeper.Failed { text: "png does not go with the name of a JPEG file" } }
+        w.jpeg = end != ".png"
+        owl.keeper.wire.may_save(name, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }
     }
     if of.len() > 1 { fail owl.keeper.Failed { text: "${of[0]} and ${of[1]} do not go together" } }
     if w.part < 1 { fail owl.keeper.Failed { text: "the first part is 1" } }
     let p = k.picture(w)?
-    let out = "{\"type\":\"image\",\"data\":\"${std.enc.base64_str(p.png, .Standard)}\",\"mimeType\":\"image/png\"}"
+    if file is .Some(name) {
+        let path = owl.keeper.wire.save(name, p.png, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }
+        let n = p.png.len()
+        let size = if n < 1024 { "$n bytes" } else if n < 1_048_576 { "${(n + 512) / 1024} KB" } else { "${(n * 10 + 524_288) / 1_048_576 / 10}.${(n * 10 + 524_288) / 1_048_576 % 10} MB" }
+        let said = "Saved the picture, ${p.w}x${p.h} pixels, $size: $path${if p.note.len() > 0 { "\n${p.note}" } else { "" }}"
+        return "{\"type\":\"text\",\"text\":${std.json.encode(said)}}"
+    }
+    let out = "{\"type\":\"image\",\"data\":\"${std.enc.base64_str(p.png, .Standard)}\",\"mimeType\":\"image/${if w.jpeg { "jpeg" } else { "png" }}\"}"
     if p.note.len() > 0 { "$out,{\"type\":\"text\",\"text\":${std.json.encode(p.note)}}" } else { out }
 }
 
@@ -311,7 +332,7 @@ fn look_of(a: Option<std.json.Cursor>, v: owl.keeper.view.View, usual: owl.keepe
     if is { .Some(to) } else { .None }
 }
 /// A call that may be about the tabs. All else is done in the active one.
-fn on_desk(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+fn on_desk(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     let again: Option<str> = .None
     // Before a tab is made or chosen for it.
     let shown = name == "open" || name == "tab"
@@ -397,7 +418,7 @@ fn tools_of(d: owl.keeper.tabs.Desk) -> str { let all = TOOLS.replace("\n", "");
 priv fn refused(id: str, code: i32, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}\n" }
 
 /// Works on one line of the agent. Empty: there is nothing to answer.
-fn hear(mut d: owl.keeper.tabs.Desk, line: [u8]) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn hear(mut d: owl.keeper.tabs.Desk, line: [u8]) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     // An empty line is nothing. All else gets an answer, or whoever waits for one waits for ever.
     if !line.to_vec().any({ b => b > ' ' }) { return "" }
     let ok = (std.json.decode<std.json.Value>(std.text.from_utf8(line.to_vec()) catch { _ => return refused("null", -32700, "not JSON") })) catch { _ => return refused("null", -32700, "not JSON") }
@@ -448,7 +469,7 @@ fn hear(mut d: owl.keeper.tabs.Desk, line: [u8]) -> str needs { owl.keeper.wire.
     "{\"jsonrpc\":\"2.0\",\"id\":$n,\"result\":$answer}\n"
 }
 
-fn serve(mut d: owl.keeper.tabs.Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn serve(mut d: owl.keeper.tabs.Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let seen: u64 = 0
     loop {
         let end = std.bytes.find_byte(d.post.come.view_of(), seen, d.post.come.len(), '\n')
@@ -477,7 +498,9 @@ priv fn mb(bytes: u64) -> f64 { (bytes / 104_858).to_f64() / 10.0 }
 /// that does not work, it goes on as it is. The name says that it was done, so it cannot happen twice, whatever becomes of the environment.
 const FRUGAL: str = "MallocSpaceEfficient=1"
 const AGAIN: str = "owl-keeper (frugal)"
-priv fn become_frugal() needs { owl.keeper.child.Mac, std.sys.ProcSys, std.sys.Env, std.sys.Fs } {
+priv fn become_frugal() needs { owl.keeper.child.System, std.sys.ProcSys, std.sys.Env, std.sys.Fs } {
+    // On Linux `settle` has done it.
+    if std.os.linux() { return }
     if std.os.argv0_bytes() is .Some(n) && (n.to_str() catch { _ => "" }) == AGAIN { return }
     let env: Vec<str> = [FRUGAL]
     for e in std.os.environ_bytes() {
@@ -493,7 +516,8 @@ priv fn become_frugal() needs { owl.keeper.child.Mac, std.sys.ProcSys, std.sys.E
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, owl.keeper.wire.Flow, owl.keeper.child.Mac } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, owl.keeper.wire.Flow, owl.keeper.child.System } {
+        owl.keeper.child.System.settle()
         become_frugal()
         let begun = std.sys.Clock.now()
         let o = owl.keeper.Options {}
@@ -525,13 +549,14 @@ pub fn main() -> u8 {
                 "--with-3d" => o.with_3d = true
                 "--no-3d" => o.no_3d = true
                 "--help" => { std.sys.Stdio.write_out(HELP) catch { _ => return 1 }; return 0 }
-                "--script" | "--picture" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" => {
+                "--script" | "--picture" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--files" => {
                     if i == args.len() { return wrong("$x needs a value") }
                     let v = args[i].clone()
                     i += 1
                     if x == "--script" { code = .Some(v); continue }
                     if x == "--picture" { picture = v; continue }
                     if x == "--size" { let .Some(s) = owl.keeper.view.size(v) else { return wrong("--size: ${owl.keeper.view.known()}") }; o.view.w = s.0; o.view.h = s.1; continue }
+                    if x == "--files" { owl.keeper.wire.allow_files(v) catch { owl.keeper.wire.NoFile { text } => return wrong(text) }; continue }
                     if x == "--program" { o.program = v; continue }
                     if x == "--block-list" { list = v; continue }
                     if x == "--allow-ads" { free.push(v); continue }
@@ -576,7 +601,7 @@ pub fn main() -> u8 {
         } catch { owl.keeper.Failed { text } => { bad = true; owl.keeper.rules.cut(one_line(text), FAULT) } }
         if stats {
             let p = owl.keeper.child.usage(k.pid())
-            let own = owl.keeper.child.usage(owl.keeper.child.Mac.getpid())
+            let own = owl.keeper.child.usage(owl.keeper.child.System.getpid())
             std.sys.Stdio.eprintln("{\"ms\":${(std.sys.Clock.now() - begun) / 1_000_000},\"page_mb\":${mb(p.now)},\"page_most_mb\":${mb(p.most)},\"page_cpu_ms\":${p.ms},\"keeper_most_mb\":${mb(own.most)},\"keeper_cpu_ms\":${own.ms},\"not_sent\":${not_sent(k)},\"page\":${k.stats}}")
         }
         for t in k.was_over() { std.sys.Stdio.eprintln("owl-keeper: $t") }

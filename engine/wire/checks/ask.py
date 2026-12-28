@@ -144,7 +144,7 @@ def card():
     k = K("--no-3d"); t, _, _ = k("open", url=A + "/3d"); check("no 3D: a page gets none, and that is told", "gl false gpu false" in t and "--no-3d" in t, t); t, _, _ = k("script", code="const c=document.createElement('canvas');return !!c.getContext('webgl2')+' '+!!(await navigator.gpu?.requestAdapter())"); check("no 3D: a script neither", t == "false false", t); k.end()
     k = K("--no-3d"); t, _, _ = k("script", code="const c=document.createElement('canvas');return !!c.getContext('webgl2')+' '+!!(await navigator.gpu?.requestAdapter())"); check("no 3D: nor the empty page", t == "false false", t); k.end()
     k = K(); k("open", url=A + "/counts"); k("click", item=1); t, e, _ = k("script", code="const c=document.createElement('canvas');return 'gl '+!!c.getContext('webgl2')"); u = k("read")[0]; check("3D that is asked for late: the script has its answer, what was done stays, and the page says it", not e and t == "gl false" and "clicked" in u and "it was opened" in u and "it was opened" not in k("read")[0], t, u); k.end()
-    k = K(); t, _, _ = k("open", url=A + "/3d"); check("without the switch it is there", "gl true gpu true" in t, t); k.end(); r = subprocess.run([sys.argv[1], "--no-3d", "--with-3d"], capture_output=True, text=True); check("not both", r.returncode != 0 and "do not go together" in r.stderr, r)
+    k = K(); t, _, _ = k("open", url=A + "/3d"); (print("note no graphics card here, so 3D without the switch is not checked") if os.environ.get("CI") and "gl false gpu false" in t else check("without the switch it is there", "gl true gpu true" in t, t)); k.end(); r = subprocess.run([sys.argv[1], "--no-3d", "--with-3d"], capture_output=True, text=True); check("not both", r.returncode != 0 and "do not go together" in r.stderr, r)
 
 
 def taken():
@@ -194,6 +194,18 @@ def view_page():
     k("tab", tab=1, view="tablet"); k("click", item=1); check("a window that it opens is shown like it", js().startswith("820,1180,2,5") and "Mobile" in agents[-1], js(), agents[-1]); k.end()
 
 
-for f in (questions, strangers, problems, first, waits, stopped, idle, card, taken, view_orders, view_page):
+def saved():
+    """`save`: one folder, plain names, nothing written over by chance. The rules themselves are tested in wire/src/files.rs."""
+    d = os.path.realpath(tempfile.mkdtemp(prefix="owl-save-")); ours = d + "/ours"; os.mkdir(ours); has = lambda: sorted(os.listdir(ours)); size = lambda n: open(f"{ours}/{n}", "rb").read()
+    k = K(); k("open", url=A + "/still"); t, e, _ = k("screenshot", save="a.png"); check("save: not without --files", e and "--files FOLDER" in t, t); r = subprocess.run([sys.argv[1], "--files", d + "/none"], capture_output=True, text=True, stdin=subprocess.DEVNULL); check("save: no folder that is not there", r.returncode != 0 and "--files" in r.stderr, r); k.end()
+    k = K("--files", ours); k("open", url=A + "/still"); t, e, _ = k("screenshot", save="Tea shop.jpg"); check("save: a JPEG", not e and re.fullmatch(r"Saved the picture, 1280x800 pixels, [\d.]+ KB: " + re.escape(ours + "/Tea shop.jpg"), t) and size("Tea shop.jpg")[:3] == b"\xff\xd8\xff" and size("Tea shop.jpg")[-2:] == b"\xff\xd9", t, has())
+    t, e, _ = k("screenshot", save="b.PNG", area="0,0,200,100"); check("save: a PNG", not e and "200x100 pixels" in t and size("b.PNG")[:4] == b"\x89PNG", t); was = size("b.PNG"); t, e, _ = k("screenshot", save="b.PNG"); check("save: nothing is written over", e and "already" in t and size("b.PNG") == was, t)
+    t, e, _ = k("screenshot", save="b.PNG", replace=True); check("save: but when it is asked for", not e and size("b.PNG") != was, t); open(d + "/mine", "w").write("mine"); os.symlink(d + "/mine", ours + "/link.png"); t, e, _ = k("screenshot", save="link.png", replace=True); check("save: no link is followed", e and open(d + "/mine").read() == "mine" and os.path.islink(ours + "/link.png"), t)
+    for n in ("../a.png", "/tmp/owl-a.png", "x/a.png", ".a.png", "a", "a.gif", "a.sh", "a.pdf", "", " a.png", "a\n.png", "a\u202egnp.png", "x" * 300 + ".png"): t, e, _ = k("screenshot", save=n); check(f"save: not as {n[:14]!r}", e, t)
+    for a in ({"save": "c.jpg", "png": True}, {"replace": True}, {"save": 7}, {"save": "c.jpg", "changes": True}): t, e, _ = k("screenshot", **a); check(f"save: these do not go together {a}", e, t)
+    check("save: nothing else was made", has() == ["Tea shop.jpg", "b.PNG", "link.png"] and sorted(os.listdir(d)) == ["mine", "ours"], has(), os.listdir(d)); os.rename(ours, d + "/was"); os.mkdir(ours); t, e, _ = k("screenshot", save="d.png"); check("save: not into another folder in its place", e and "another one" in t and not has() and not os.path.exists(d + "/was/d.png"), t); k.end()
+
+
+for f in (questions, strangers, problems, first, waits, stopped, idle, card, taken, view_orders, view_page, saved):
     if len(sys.argv) < 3 or f.__name__ in sys.argv[2:]: f()
 print("bad:", bad); sys.exit(bad > 0)

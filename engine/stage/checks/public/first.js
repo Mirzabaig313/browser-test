@@ -8,5 +8,9 @@
   const STOP = 0; let begun = !STOP;
   if (STOP) { navigator.gpu; for (const [C, k] of [['GPUQueue', 'submit'], ['WebGL2RenderingContext', 'drawElements'], ['WebGL2RenderingContext', 'drawArrays']]) { const P = globalThis[C]?.prototype, old = P?.[k]; if (old) P[k] = function (...a) { begun = true; return old.apply(this, a); }; } }
   let asked = false; globalThis.requestAnimationFrame = (f) => STOP && n >= STOP ? 0 : R.call(globalThis, () => { if (!asked) { asked = true; if (begun) n++; queueMicrotask(() => { asked = false; }); } f(now()); });
+  // For the check itself: what `run.py --show` names comes into the window.
+  const SHOW = ''; if (SHOW) Object.defineProperty(globalThis, '__show', { value: () => { document.querySelector(SHOW)?.scrollIntoView({ block: 'center', behavior: 'instant' }); }, enumerable: false });
+  // Its own pictures are not counted as those of the page.
+  Object.defineProperty(globalThis, '__raf', { value: (f) => R.call(globalThis, f), enumerable: false });
   Object.defineProperty(globalThis, '__f', { get: () => STOP ? n : Math.min(n, 50), enumerable: false });
 })();

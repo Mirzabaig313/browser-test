@@ -397,7 +397,7 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         7 => { v[0].turn(mut d, num(q, 0)); 0 }
         // pSize(): width, height, where it begins, how long all is, in how many parts, whether something was left out, how many numbers found no room, the scale in thousandths, how many numbers are on it and how
         // many of these lie on another item, and where it begins: in the window, or in the page when it shows more than that
-        8 => { if q.flag(0) { v[0].large = true }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32()]) }
+        8 => { if q.flag(0) { v[0].large = true }; if q.flag(1) { v[0].small = true }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32()]) }
         // pWindow(width, height, points for one of the page)
         10 => { v[0].show_in(q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32()); 0 }
         // pWhere(): for each element that the mouse may be sent to and that is seen in the picture its number, left, top, width, height

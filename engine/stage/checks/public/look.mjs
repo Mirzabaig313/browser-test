@@ -38,7 +38,7 @@ const small = (p, w, h) => {
   return o;
 };
 const seen = readdirSync(`${out}/ours`).filter((f) => f.endsWith('.json')).map((f) => parseInt(f)).sort((a, b) => a - b), rows = [], W = 480, H = 300, SIX = 6; let sheet = null, at = 0, first = 0;
-const done = (last) => { if (sheet) write(`${out}/sheet-${first}-${last}.png`, W * 4 + 6, (H + 4) * SIX, sheet); sheet = null; };
+const done = (last) => { if (sheet) write(`${out}/sheet-${first}-${last}.png`, W * 4 + 6, (H + 4) * Math.ceil(at / 2), sheet); sheet = null; };
 for (const n of seen) {
   const get = (d) => { try { return JSON.parse(readFileSync(`${out}/${d}/${n}.json`, 'utf8')); } catch { return {}; } }, picture = (d) => { const f = `${out}/${d}/${n}.png`; return existsSync(f) ? read(f) : null; };
   const a = get('ours'), b = get('chrome'), p = picture('ours'), q = picture('chrome'), c = compare(p, q);

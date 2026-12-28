@@ -15,6 +15,9 @@ pub struct View {
     b: looks.band.Brush = looks.band.Brush {}
     /// The file that is written, or none.
     png: Vec<looks.png.Writer> = []
+    jpeg: Vec<looks.jpeg.Writer> = []
+    /// JPEG is asked for, and not PNG.
+    pub small: bool = false
     /// The row that is painted next.
     y: u64 = 0
     points: Vec<u32> = []
@@ -364,9 +367,10 @@ fn read_drawing(mut d: owl.world.nodes.Desk, text: [u8]) -> u32 {
 /// Paints the next rows into the file. How many are left; none: `take` gives the file.
 pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused } {
     let (w, h) = (v.d.l.w, v.d.l.h)
-    if v.png.len() == 0 {
-        if looks.png.Writer.start(w, h) is .Some(f) { v.png.push(f) }
-        if v.png.len() == 0 { fail owl.world.jsc.Refused { why: "the picture has no size" } }
+    if v.png.len() == 0 && v.jpeg.len() == 0 {
+        if v.small { if looks.jpeg.Writer.start(w, h) is .Some(f) { v.jpeg.push(f) } }
+        else if looks.png.Writer.start(w, h) is .Some(f) { v.png.push(f) }
+        if v.png.len() == 0 && v.jpeg.len() == 0 { fail owl.world.jsc.Refused { why: "the picture has no size" } }
         v.d.l.finish()
         v.b.start()
         v.y = 0
@@ -379,8 +383,8 @@ pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused }
         if v.points.len() != n { v.points = Vec.filled(n, 0u32) }
         if v.b.band(v.d.l, v.y, mut v.points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255, a: 255 }) is .Err(_) { fail owl.world.jsc.Refused { why: "the page takes too long to paint" } }
         for l in v.labels { l.paint(mut v.points.view_of_mut(), w.to_i32(), v.y.to_i32(), end.to_i32()) }
-        v.png[0].add(v.points)
-        if v.png[0].out.len() > MOST_BYTES { fail owl.world.jsc.Refused { why: "the picture is larger than ${MOST_BYTES / 1_000_000} MB" } }
+        if v.small { v.jpeg[0].add(v.points) } else { v.png[0].add(v.points) }
+        if (if v.small { v.jpeg[0].out.len() } else { v.png[0].out.len() }) > MOST_BYTES { fail owl.world.jsc.Refused { why: "the picture is larger than ${MOST_BYTES / 1_000_000} MB" } }
         v.y = end
     }
     h - v.y
@@ -388,4 +392,4 @@ pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused }
 /// Width, height, where it begins in what was asked for, how long that is, and in how many parts it comes.
 pub fn View.size(v: View) -> [u64; 5] { [v.d.l.w, v.d.l.h, v.from, v.total, v.parts] }
 pub fn View.shown(v: View) -> u32 { v.labels.len().to_u32() }
-pub fn View.take(mut v: View) -> Vec<u8> { if v.png.len() == 0 { [] } else { std.mem.replace(mut v.png[0].out, []) } }
+pub fn View.take(mut v: View) -> Vec<u8> { if v.jpeg.len() > 0 { std.mem.replace(mut v.jpeg[0].out, []) } else if v.png.len() == 0 { [] } else { std.mem.replace(mut v.png[0].out, []) } }
