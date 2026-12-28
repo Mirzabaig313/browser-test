@@ -102,6 +102,8 @@ Every visit has new contents that cannot be known before. An old or invented ans
 
 In [web-platform-tests](wpt/README.md), the tests that the makers of browsers share, it passes 95.1 % in ten folders for reading pages and running their scripts, each folder with the same weight. Chromium passes 97.8 %, both as headless shell and through Bloodwright, Moli 93.9 %, Blood Browser 92.9 %, Lightpanda 73.1 %, Obscura 40.8 %. We chose the folders, and the engine is ours: the page there says what that means.
 
+[browserbench.org](browserbench/README.md), the speed tests of the makers of browsers, runs here in all light browsers too. [Results of 28 December](runs/2026-12-28-browserbench.md): only Lightpanda ends Speedometer with a score, at 92 % of Chromium.
+
 **It is not ready to be used.** Nobody outside has looked at its security. Do not open pages with it where you are signed in. Its licence is in [`engine/README.md`](engine/README.md): MIT or Apache-2.0, and one file under the Mozilla Public License 2.0.
 
 ## What it does not tell
