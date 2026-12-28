@@ -33,6 +33,27 @@ The second public run, on 28 December 2026 on one of GitHub's own computers (Lin
 
 Owl Headless is not in this run yet. It will be added with its next version.
 
+### On a Mac, with the Owl engine
+
+The Owl engine runs only on Macs so far, so it has a table of its own: 28 December 2026, five rounds, all programs on the same Mac of GitHub (virtual, 3 processors).
+
+| Program | Reading and acting | Pictures and PDF | 3D | Start, ms | Read 60 products, ms | Pages per second, 8 at once | Memory after the start, MiB | Highest memory, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Blood Browser | 8 of 8 | 4 of 4 | 1 of 3 | 45.7 | 7.46 | 144 | 12.6 | 44.2 |
+| Bloodwright (raihankhan-rk) | 8 of 8 | 3 of 4 | 3 of 3 | 1073 | 61.4 | 13.1 | 134 | 416 |
+| Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 68.3 | 10.7 | 124 | 18.0 | 49.8 |
+| Moli | 8 of 8 | 4 of 4 | 0 of 3 | 95.0 | 22.3 | 40.3 | 14.2 | 61.3 |
+| Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 70.0 | 12.7 | 112 | 13.9 | 51.0 |
+| **Owl engine** (ours, in the making) | 8 of 8 | 2 of 4 | 0 of 3 | 79.3 | 71.9 | 27.1 | 11.0 | 54.4 |
+| Playwright, full Chromium | 8 of 8 | 4 of 4 | 3 of 3 | 927 | 83.7 | 12.6 | 153 | 424 |
+| Playwright, headless shell | 8 of 8 | 4 of 4 | 3 of 3 | 270 | 20.1 | 47.6 | 49.9 | 281 |
+
+- **Our engine is slow at small pages.** It starts a new closed process for each page, and most of the time goes into that. It has no picture of a full page in one piece and no PDF yet.
+- **3D.** This Mac has a virtual graphics card, on which our engine draws nothing. On a real one (M4) it drew all three scenes, in one round that we made ourselves.
+- **The Mac was busy** before a third of the parts, so the times vary a lot. Look only at large differences, and don't compare them with the table from Linux: memory is counted in another way there, too.
+
+[All tables of this run](runs/2026-12-28-mac.md), and [the run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52277368089).
+
 ## What is tested
 
 | Program | What it is | Driven through |
@@ -75,7 +96,7 @@ Every visit has new contents that cannot be known before. An old or invented ans
 
 ## The Owl engine
 
-[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub. It is not in the table above yet, because it runs only on Macs so far and that table is from Linux.
+[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub. It has [a table of its own](#on-a-mac-with-the-owl-engine), because it runs only on Macs so far.
 
 In [web-platform-tests](wpt/README.md), the tests that the makers of browsers share, it passes 93.0 % in ten folders for reading pages and running their scripts, each folder with the same weight. Chromium's headless shell passes 97.8 %, Moli 93.9 %, Blood Browser 92.9 %, Lightpanda 73.1 %, Obscura 40.7 %. We chose the folders, and the engine is ours: the page there says what that means.
 
