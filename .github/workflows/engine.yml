@@ -13,6 +13,11 @@ on:
         description: What this run is for
         default: ''
         type: string
+      mac:
+        description: System of the Mac
+        default: macos-15
+        type: choice
+        options: [macos-15, macos-26]
       patch:
         description: A change to engine/ that is only tried here (git diff, gzip, base64)
         default: ''
@@ -26,7 +31,7 @@ permissions:
 jobs:
   build:
     if: ${{ !github.event.repository.private }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 40
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
@@ -57,7 +62,7 @@ jobs:
   check:
     needs: build
     if: ${{ needs.build.outputs.groups != '[]' }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
