@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Groups with spaces between: page look net 3d unit; empty for these. And sites:small, public:0-3 (see engine/checks/group.sh)"
+        description: "Groups with spaces between: page look net unit; empty for these. And 3d, sites:small, public:0-3 (see engine/checks/group.sh), or build for the programs alone"
         default: ''
         type: string
       note:
@@ -38,7 +38,7 @@ jobs:
           CHECKS: ${{ inputs.checks }}
         run: |
           case "$CHECKS" in *[!a-z0-9\ :.,=-]*) echo "checks: only names with spaces"; exit 1;; esac
-          echo "groups=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:] or ["page","look","net","3d","unit"]))' $CHECKS)" >> "$GITHUB_OUTPUT"
+          echo "groups=$(python3 -c 'import json,sys; a = sys.argv[1:]; print(json.dumps([] if a == ["build"] else a or ["page","look","net","unit"]))' $CHECKS)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -56,6 +56,7 @@ jobs:
 
   check:
     needs: build
+    if: ${{ needs.build.outputs.groups != '[]' }}
     runs-on: macos-26
     timeout-minutes: 45
     strategy:
