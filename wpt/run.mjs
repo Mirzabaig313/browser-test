@@ -51,7 +51,7 @@ async function serve(wpt, host, dir) {
     try { if ((await fetch(`http://${host}:${port}/resources/testharness.js`)).ok) break } catch {}
     await sleep(200);
   }
-  return { at: `http://${host}:${port}/`, end: () => { try { process.kill(-c.pid) } catch {} } };
+  return { at: `http://${host}:${port}/`, end: how => { try { process.kill(-c.pid, how) } catch {} } };
 }
 
 /** One start of the browser. It is started anew when it ends by itself or no longer answers. */
@@ -88,17 +88,28 @@ export async function run({ browser, wpt, out, folders = FOLDERS, part = '1/1', 
   const dir = mkdtempSync(join(os.tmpdir(), 'wpt-')), old = process.env.HOME;
   const { run: all, left } = choose(JSON.parse(readFileSync(join(wpt, 'MANIFEST.json'), 'utf8')), folders);
   const [k, n] = part.split('/').map(Number), todo = all.filter((t, i) => i % n === k - 1 && (!only || t.url.includes(only)));
-  const server = await serve(wpt, host, dir), last = performance.now() + stop * 1000;
+  let server = await serve(wpt, host, dir), anew, starts = 1;
+  const last = performance.now() + stop * 1000;
   mkdirSync(dirname(resolve(out)), { recursive: true });
   writeFileSync(out, JSON.stringify({ browser: browser.title, version, commit: COMMIT, folders, part, tests: all.length, left, system: `${process.platform}-${process.arch}` }) + '\n');
   process.env.HOME = dir;
   let next = 0, count = {}, shown = Date.now();
+  // A page without a result can also mean that the server of WPT hangs. Then it is started anew, and every page that was open is opened once more.
+  const again = new Set();
+  const answers = () => fetch(server.at + 'resources/testharness.js', { signal: AbortSignal.timeout(5000) }).then(async r => (await r.text(), r.ok), () => false);
+  const repair = () => anew ??= (async () => {
+    if (await answers() || await answers()) return false;
+    console.log(`the server of WPT does not answer after ${next} pages: started anew`);
+    server.end('SIGKILL'); await sleep(1000); server = await serve(wpt, host, dir); starts++;
+    return true;
+  })().finally(() => { anew = undefined });
   const worker = async () => {
     let h;
     while (next < todo.length && performance.now() < last) {
       const t = todo[next++];
       for (let i = 0; !h; i++) try { h = await begin(browser) } catch (e) { if (i === 4) throw e; await sleep(500) }
-      const row = await one(h, server.at, t);
+      const before = starts, row = await one(h, server.at, t);
+      if (row.state === 'nothing' && !again.has(t) && (await repair() || starts !== before)) { again.add(t); todo.push(t); await h.end(); h = undefined; continue }
       appendFileSync(out, JSON.stringify(row) + '\n'); count[row.state] = (count[row.state] ?? 0) + 1;
       if (row.state === 'crash' || row.state === 'nothing' || h.stuck || h.dead()) { await h.end(); h = undefined }
       if (Date.now() - shown > 30000) { shown = Date.now(); console.log(`${next} of ${todo.length}`, JSON.stringify(count)) }
