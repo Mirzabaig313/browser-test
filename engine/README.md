@@ -186,6 +186,6 @@ On Linux the page process has these in it, see `page/linux/build.sh`. On a Mac i
 | ruzstd | 0.9.1 | MIT | Unpacks the data of ICU, in `box` |
 | libc | 0.2.192 | MIT or Apache-2.0 | The calls to the system that close the process in, in `box` |
 
-The LGPL asks for more than its text when you give away the program for Linux: whoever gets it must be able to put another JavaScriptCore in. All that is needed for that is here: this source, and `page/linux/build.sh`, which names the libraries.
+The licence texts of the first three are in `page/linux/notices`, and `checks/build.sh` puts them beside the program for Linux. The LGPL asks for more than its text when you give away the program for Linux: whoever gets it must be able to put another JavaScriptCore in. All that is needed for that is here: this source, and `page/linux/build.sh`, which names the libraries.
 
 If you give the built program to others, their licence texts must go with it, and it must say where `suffixes.blood` can be had.
