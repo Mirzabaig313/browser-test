@@ -220,7 +220,7 @@ Img.prototype.o$hook = { attr(e, k, old, v) {
   if (k === 'src' && e.o$x) Object.assign(e.o$x, { picture: null, broken: false, wanted: null });
   if (tally.policed && (k === 'src' || k === 'srcset') && v && e.src && refuses(e.o$d, 'img-src', e.src)) { more(e).loading = true; later(() => { e.o$x.loading = false; e.o$x.broken = true; fire(e, 'error'); }); return; }
   // One that is made by a script of a page with a canvas, and is in no document, is most likely to be drawn.
-  if (k === 'src' && v && owl.stage && !e.o$c && mayDraw(e)) { more(e).loading = true; loadPicture(e, (ok) => { e.o$x.loading = false; fire(e, ok ? 'load' : 'error'); }); return; }
+  if (k === 'src' && v && (owl.stage || owl.withCard) && !e.o$c && mayDraw(e)) { more(e).loading = true; loadPicture(e, (ok) => { e.o$x.loading = false; fire(e, ok ? 'load' : 'error'); }); return; }
   if ((k === 'src' || k === 'srcset') && v && e.o$d.o$view && !e.o$x?.loading) { more(e).loading = true; later(() => { e.o$x.loading = false; fire(e, 'load'); }); } } };
 element('HTMLIFrameElement', 'iframe', `src:u srcdoc name sandbox:t:allow-downloads|allow-forms|allow-modals|allow-popups|allow-same-origin|allow-scripts|allow-top-navigation allow allowFullscreen:b width height ${POLICY} ${LAZY} align scrolling frameBorder longDesc:u marginHeight marginWidth`, {
 });

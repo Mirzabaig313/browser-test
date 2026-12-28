@@ -157,7 +157,7 @@ mod tests {
             // SAFETY: a process of ours.
             unsafe { libc::kill(pid, libc::SIGSTOP) };
             std::thread::sleep(Duration::from_millis(200));
-            assert!(usage(pid).now > 0);
+            assert!(usage(pid).is_some_and(|u| u.now > 0));
             pid
         })
         .join()

@@ -110,6 +110,18 @@ pub fn keep(job: &Job, came: u64, how: &str) {
     }
 }
 
+/// Says when the system needed long to check a certificate. It may ask other servers for that, and it can only be seen here: from outside it
+/// looks as if the website did not answer.
+pub fn checked(name: &str, took: Duration) {
+    if took >= Duration::from_secs(2) {
+        let mut all = lock(&ALL);
+        if all.len() >= KEPT {
+            all.pop_front();
+        }
+        all.push_back((Instant::now(), format!("the system took {:.1} s to check the certificate of {}", took.as_secs_f64(), name.get(..LONG).unwrap_or(name))));
+    }
+}
+
 /// Those that ended in the last `most`.
 pub fn kept(most: Duration) -> Vec<String> {
     lock(&ALL).iter().filter(|x| x.0.elapsed() <= most).map(|x| x.1.clone()).collect()

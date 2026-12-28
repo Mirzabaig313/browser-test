@@ -34,12 +34,13 @@ const pictureNow = (e) => {
 };
 /** What an `<img>` shows, for a canvas or a texture. `null`: not here yet, or not to be read. */
 const pictureOf = (e) => { if (!is(e, 'img')) return undefined; const picture = pictureNow(e); return picture ? { picture, clean: true } : more(e).broken ? { broken: true } : null; };
-/** Fetches the picture of an `<img>`. `done`: whether it can be drawn. */
+/** Fetches the picture of an `<img>`. `done`: whether it can be drawn. On a page with 3D that begins at once, also before the first canvas: when the canvas
+ * wants them, each one would hold the page up until it is here, one after the other. */
 const loadPicture = (e, done) => {
   const x = more(e), from = e.src, cross = e.crossOrigin; x.picture = null; x.broken = false; x.wanted = from;
   const end = (ok) => { if (x.wanted === from) { x.broken = !ok; done(ok); } };
   fetch(from, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross === 'anonymous' ? 'same-origin' : 'include' }).then((r) => r.ok ? r.arrayBuffer() : null)
-    .then((b) => { if (b && x.wanted === from) x.picture = owl.stage.read(b); end(!!x.picture); }).catch(() => end(false));
+    .then((b) => { if (b && x.wanted === from) x.picture = loadStage()?.read(b); end(!!x.picture); }).catch(() => end(false));
 };
 const loadStage = () => {
   if (owl.stage || didDraw) return owl.stage ?? null;

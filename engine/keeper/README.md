@@ -184,3 +184,11 @@ shared endings such as `co.uk`, and names where many people keep other things. I
 Lists of others are not in here. Their conditions, looked up on 2026-12-28: EasyList and EasyPrivacy GPL 3 or CC BY-SA 3.0; HaGeZi GPL 3; Disconnect and
 DuckDuckGo Tracker Radar CC BY-NC-SA 4.0; StevenBlack/hosts joins lists of which some forbid commercial use; Peter Lowe's list names no licence.
 Whoever wants one can give it with `--block-list`, if it has one host on each line.
+
+## Linux
+
+The keeper is the same program there. What the systems do differently is in `wire/src/system/`, one file for each, with the same functions.
+Linux: memory is what `/proc/PID/status` counts as anonymous, shared and swapped (24 µs with 400 MB; `smaps_rollup` is exact and takes 5 ms). A page process gets
+SIGKILL from the system when the keeper is gone, also when it is stopped. Certificates are checked against the roots of the system
+(`/etc/ssl/certs`, or `SSL_CERT_FILE` and `SSL_CERT_DIR`), without asking for revoked ones; without any roots no website opens, and the message says why.
+Linux needs the kernel 4.5 or later.

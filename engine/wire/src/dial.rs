@@ -533,7 +533,10 @@ impl ServerCertVerifier for Once {
         if lock(&self.good).get(&mark).is_some_and(|t| t.elapsed() < GOOD) {
             return Ok(ServerCertVerified::assertion());
         }
-        let yes = self.system.verify_server_cert(end, above, name, ocsp, now)?;
+        let begun = Instant::now();
+        let how = self.system.verify_server_cert(end, above, name, ocsp, now);
+        crate::slow::checked(&name.to_str(), begun.elapsed());
+        let yes = how?;
         let mut good = lock(&self.good);
         if good.len() >= MOST_GOOD {
             good.clear();
