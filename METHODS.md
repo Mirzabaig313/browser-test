@@ -73,7 +73,7 @@ The usual settings of each program, or what its documentation recommends for the
 
 Pages have 1280 x 720 points.
 
-The Linux switches for WebGPU are those that agent-browser documents. The same documentation says that Chromium without a window can draw WebGPU on Linux but does not show it in screenshots. The two are therefore reported apart.
+The Linux switches for WebGPU are those that agent-browser documents, and since 28 December also `--enable-unsafe-swiftshader`, which Playwright gives by itself. The same documentation says that Chromium without a window can draw WebGPU on Linux but does not show it in screenshots. The two are therefore reported apart.
 
 ## Real websites
 
