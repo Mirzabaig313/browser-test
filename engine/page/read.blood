@@ -1,0 +1,244 @@
+/// The text of the page for the agent, as far as it is only text: `readPage` in `agent.js` reads a page, and this here reads for it what no
+/// script has touched and where nothing can be pressed. Scripts need an object for each node that they look at; here none is made.
+/// What comes out must be the same letter by letter, see `world/checks/read.py`.
+namespace owl.world.read
+
+/// What `agent.js` asks before it reads: tags in whose place it has more to do, those that stand within a line, and names of rules that hide something.
+pub struct Reader {
+    inrow: Vec<u32> = []
+    special: Vec<u32> = []
+    heads: Vec<u32> = []
+    /// Atoms: br, li, tr, td, th, dialog, noscript, img.
+    tags: [u32; 8] = [0; 8]
+    /// Atoms: hidden, popover, open, role, contenteditable, style, alt.
+    names: [u32; 7] = [0; 7]
+    /// The rules that `hot` was made of, and how many atoms there were then.
+    said: Vec<u8> = []
+    atoms: u64 = 0
+    /// For each atom: 1 a tag, 2 an id, 4 a class, 8 an attribute that a hiding rule asks for.
+    hot: Vec<u8> = []
+}
+
+const INROW: str = "a b i em strong span code small sub sup label button input img time abbr mark s u kbd br select textarea q cite dfn var samp ins del big font tt nobr wbr ruby rt rb bdi bdo data acronym strike picture slot noscript td th"
+const SPECIAL: str = "a button summary textarea select input label canvas video iframe frame slot details pre listing xmp"
+
+pub fn reader(mut d: owl.world.nodes.Desk) -> Reader {
+    let r = Reader {}
+    for w in INROW.split(" ") { r.inrow.push(d.t.atoms.add(w)) }
+    for w in SPECIAL.split(" ") { r.special.push(d.t.atoms.add(w)) }
+    for w in ["h1", "h2", "h3", "h4", "h5", "h6"] { r.heads.push(d.t.atoms.add(w)) }
+    let tags = ["br", "li", "tr", "td", "th", "dialog", "noscript", "img"]
+    for i in 0u64..8 { r.tags[i] = d.t.atoms.add(tags[i]) }
+    let names = ["hidden", "popover", "open", "role", "contenteditable", "style", "alt"]
+    for i in 0u64..7 { r.names[i] = d.t.atoms.add(names[i]) }
+    r
+}
+
+/// Lines of `tag`, `#id`, `.class` or `[attribute`: only an element that has one of them can be hidden by a rule.
+pub fn Reader.learn(mut r: Reader, d: owl.world.nodes.Desk, rules: [u8]) {
+    let n = d.t.atoms.len()
+    if n == r.atoms && looks.atoms.equal(rules, r.said) { return }
+    r.atoms = n
+    r.said = rules.to_vec()
+    r.hot.clear()
+    while r.hot.len() < n { r.hot.push(0) }
+    let at = 0u64
+    while at < rules.len {
+        let end = std.bytes.find_byte(rules, at, rules.len, 10)
+        if end > at {
+            let bit: u8 = match rules[at] { '#' => 2, '.' => 4, '[' => 8, _ => 1 }
+            let from = if bit == 1 { at } else { at + 1 }
+            // What nobody has hides nobody.
+            if d.t.atoms.find(rules[from..end]) is .Some(a) && a.to_u64() < n { r.hot[a.to_u64()] = r.hot[a.to_u64()] | bit }
+        }
+        at = end + 1
+    }
+}
+priv fn Reader.is_hot(r: Reader, a: u32, bit: u8) -> bool { a.to_u64() < r.hot.len() && r.hot[a.to_u64()] & bit != 0 }
+
+/// The lines as `readPage` builds them, with the same names.
+struct Lines {
+    out: Vec<u8> = []
+    line: Vec<u8> = []
+    parts: bool = false
+    ending: bool = false
+    fresh: bool = false
+    /// Nodes that were looked at.
+    steps: u64 = 0
+    /// The node that is not for us.
+    bad: u32 = 0
+}
+
+/// Where a letter ends, and what it is: 0 to be seen, 1 a gap, 2 nothing at all. `GAPS` and `UNSEEN` in `agent.js`.
+fn letter(s: [u8], i: u64) -> (u64, u8) {
+    let c = s[i]
+    if c < 0x80 { return (i + 1, if c <= 0x20 || c == 0x7f { 1 } else { 0 }) }
+    let b: u8 = if i + 1 < s.len { s[i + 1] } else { 0 }
+    let e: u8 = if i + 2 < s.len { s[i + 2] } else { 0 }
+    let end = std.num.min(i + if c >= 0xf0 { 4u64 } else if c >= 0xe0 { 3u64 } else { 2u64 }, s.len)
+    let kind: u8 = match c {
+        0xc2 => if b <= 0xa0 { 1 } else if b == 0xad { 2 } else { 0 }
+        0xcd => if b == 0x8f { 2 } else { 0 }
+        0xd8 => if b == 0x9c { 2 } else { 0 }
+        0xe1 => if b == 0x9a && e == 0x80 { 1 } else if b == 0xa0 && e == 0x8e { 2 } else { 0 }
+        0xe2 => if b == 0x80 {
+            if e <= 0x8a || e == 0xa8 || e == 0xa9 || e == 0xaf { 1 } else if e == 0x8b || e == 0x8e || e == 0x8f || (e >= 0xaa && e <= 0xae) { 2 } else { 0 }
+        } else if b == 0x81 { if e == 0x9f { 1 } else if e >= 0xa0 && e <= 0xaf { 2 } else { 0 } } else { 0 }
+        0xe3 => if b == 0x80 && e == 0x80 { 1 } else { 0 }
+        0xef => if b == 0xbb && e == 0xbf { 2 } else { 0 }
+        0xf3 => if b == 0xa0 && e >= 0x80 && e <= 0x87 { 2 } else { 0 }
+        _ => 0
+    }
+    (end, kind)
+}
+fn is_blank(s: [u8]) -> bool { for c in s { if c > 0x20 { return false } }; true }
+
+/// Is `word`, in small letters, somewhere in it?
+fn says(s: [u8], word: [u8]) -> bool {
+    if s.len < word.len { return false }
+    for i in 0u64..s.len - word.len + 1 {
+        let k = 0u64
+        while k < word.len && (s[i + k] == word[k] || (s[i + k] >= 'A' && s[i + k] <= 'Z' && s[i + k] + 32 == word[k])) { k += 1 }
+        if k == word.len { return true }
+    }
+    false
+}
+/// Is there something that a page must not write as it is? Then `agent.js` looks at the line, see `honest` there.
+fn is_doubtful(s: [u8]) -> bool {
+    let colon = false
+    for i in 0u64..s.len {
+        let c = s[i]
+        if c == '[' || c == ']' || c == '(' { return true }
+        if c == ':' || (c == 0xef && i + 2 < s.len && s[i + 1] == 0xbc && s[i + 2] == 0x9a) { colon = true }
+    }
+    colon && (says(s, "owl-engine") || says(s, "more characters"))
+}
+
+priv fn Lines.flush(mut l: Lines) {
+    if l.parts {
+        let n = l.line.len()
+        while n > 0 {
+            let c = l.line[n - 1]
+            if c == ' ' || (c == '|' && (n == 1 || l.line[n - 2] == ' ')) { n -= 1 } else { break }
+        }
+        l.line.truncate(n)
+        let any = false
+        for c in l.line { if c != '-' && c != '|' && c != '#' && c != ' ' { any = true; break } }
+        if any {
+            if is_doubtful(l.line) { l.out.push(1) }
+            for c in l.line { l.out.push(c) }
+            l.out.push(10)
+        }
+        l.line.clear()
+    }
+    l.parts = false
+    l.ending = false
+    l.fresh = false
+}
+priv fn Lines.begin(mut l: Lines) { if l.ending { l.flush() }; l.parts = true }
+priv fn Lines.gap(mut l: Lines) { if l.line.len() > 0 && l.line[l.line.len() - 1] != ' ' { l.line.push(' ') } }
+/// Signs of our own. One that begins with a space does not make two.
+priv fn Lines.sign(mut l: Lines, s: [u8]) {
+    l.begin()
+    let from = 0u64
+    if s[0] == ' ' && (l.line.len() == 0 || l.line[l.line.len() - 1] == ' ') { from = 1 }
+    for i in from..s.len { l.line.push(s[i]) }
+}
+priv fn Lines.say(mut l: Lines, s: [u8]) {
+    if is_blank(s) { if l.parts && !l.ending { l.gap() }; return }
+    l.begin()
+    let i = 0u64
+    while i < s.len {
+        let (end, kind) = letter(s, i)
+        if kind == 0 { for k in i..end { l.line.push(s[k]) } } else if kind == 1 { l.gap() }
+        i = end
+    }
+    l.fresh = false
+}
+priv fn Lines.edge(mut l: Lines) { if !l.fresh { l.ending = true } }
+
+/// 0 a block, 1 it stands in a line, 2 it is not there, 3 a script has it or there is more to do.
+priv fn Reader.kind_of(r: Reader, d: owl.world.nodes.Desk, n: u32) -> u8 {
+    let x = d.t.nodes[n.to_u64()]
+    if d.is_held(n) { return 3 }
+    if d.is_silent(x.name) || x.name == r.tags[6] { return 2 }
+    let hot = r.is_hot(x.name, 1) || (x.id != 0 && r.is_hot(x.id, 2))
+    let open = false
+    for i in 0u64..d.t.attr_count(n) {
+        let (name, value) = d.t.attr_at(n, i)
+        if name == r.names[0] || name == r.names[1] { return 2 }
+        if name == r.names[2] { open = true }
+        if name == r.names[3] || name == r.names[4] || r.is_hot(name, 8) { hot = true }
+        // Comments and signs with a `\` can be in the middle of a word there.
+        if name == r.names[5] && (says(value, "display") || says(value, "visibility") || says(value, "\\") || says(value, "/*")) { hot = true }
+        if name == r.names[6] && x.name == r.tags[7] && !is_blank(value) { hot = true }
+    }
+    if x.name == r.tags[5] && !open { return 2 }
+    if hot || r.special.contains(x.name) || d.t.shadow(n) != 0 { return 3 }
+    for c in d.t.classes_of(n) { if r.is_hot(c, 4) { return 3 } }
+    if x.space != .Html || r.inrow.contains(x.name) { 1 } else { 0 }
+}
+
+/// Reads one node with all that is in it. False: it is not for us, and `bad` says which node.
+priv fn Reader.walk(r: Reader, d: owl.world.nodes.Desk, mut l: Lines, n: u32, deep: u32) -> bool {
+    let x = d.t.nodes[n.to_u64()]
+    l.steps += 1
+    if deep > 200 || l.steps > 1_000_000 { l.bad = n; return false }
+    if x.kind == .Text { if d.is_held(n) { l.bad = n; return false }; l.say(d.t.letters(n)); return true }
+    if x.kind != .Element { return true }
+    let tag = x.name
+    if tag == r.tags[0] && !d.is_held(n) { l.flush(); return true }
+    let kind = r.kind_of(d, n)
+    if kind == 3 { l.bad = n; return false }
+    if kind == 2 { return true }
+    let (cell, row) = (x.space == .Html && (tag == r.tags[3] || tag == r.tags[4]), tag == r.tags[2])
+    if kind == 0 { l.edge() }
+    let head = 0u64
+    while head < 6 && r.heads[head] != tag { head += 1 }
+    if head < 6 { l.flush(); l.sign("######"[0..head + 1]); l.line.push(' '); l.fresh = true } else if tag == r.tags[1] { l.flush(); l.sign("- "); l.fresh = true } else if row { l.flush() }
+    if cell { l.ending = false; l.fresh = true }
+    let c = d.t.first[n.to_u64()]
+    while c != 0 {
+        if !r.walk(d, mut l, c, deep + 1) { return false }
+        c = d.t.next[c.to_u64()]
+    }
+    if cell { l.ending = false; l.sign(" | "); l.fresh = false } else if row { l.flush() } else if kind == 0 {
+        // A heading or a point with nothing in it does not give its sign to what follows.
+        if head < 6 || tag == r.tags[1] { l.fresh = false }
+        l.edge()
+    }
+    true
+}
+
+/// Reads `from` and what follows it below the same parent, block by block, up to the first that is not only text. `clean`: no line is begun.
+/// First a line with three numbers: where to go on (0: that was all), whether there was a block, and the node that was not for us or 0. Then the
+/// lines, those that `agent.js` has to look at with a 1 before them.
+pub fn Reader.read(mut r: Reader, d: owl.world.nodes.Desk, from: u32, rules: [u8], clean: bool) -> Vec<u8> {
+    r.learn(d, rules)
+    let l = Lines {}
+    let (n, block, clean_) = (from, false, clean)
+    while n != 0 && n.to_u64() < d.t.nodes.len() {
+        let x = d.t.nodes[n.to_u64()]
+        if x.kind == .Text {
+            if d.is_held(n) || !is_blank(d.t.letters(n)) || !clean_ { break }
+        } else if x.kind == .Element {
+            if d.is_held(n) || x.name == r.tags[0] { break }
+            let kind = r.kind_of(d, n)
+            if kind == 3 { l.bad = n; break }
+            if kind == 1 { break }
+            if kind == 0 {
+                let had = l.out.len()
+                if !r.walk(d, mut l, n, 1) { l.out.truncate(had); break }
+                l.flush()
+                block = true
+                clean_ = true
+            }
+        }
+        n = d.t.next[n.to_u64()]
+    }
+    let head = "$n ${if block { 1u64 } else { 0u64 }} ${l.bad}\n"
+    let b: [u8] = head
+    let out = b.to_vec()
+    for c in l.out { out.push(c) }
+    out
+}

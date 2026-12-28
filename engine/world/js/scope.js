@@ -44,12 +44,11 @@ const importScripts = function importScripts(...list) {
     try { native.run(text, j.url || url, 1, j.url || url); } catch (e) { if (far) fail('NetworkError', 'a script of another website failed'); throw e; }
   }
 };
-const asked = new Set();
 owl.want = (url) => {
-  if (asked.has(url)) return; asked.add(url); const from = asking?.from; const at = url.replace(KIND, '');
-  if (/owl:css/.test(KIND.exec(url)?.[0])) { later(() => native.deliver(url, null, '\x02a worker has no style sheets')); return; }
-  const done = (j, b) => { const why = badAnswer(j); if (why !== null) { log('network', `${at}: ${why}`); lostModule(url, 2, `${at}: ${why}`); return; } askingFor(null, j.url || at, () => deliverModule(url, kindIn(j), b)); };
-  if (tally.policed && refuses(document, 'script-src-elem', at, { free: true })) { later(() => lostModule(url, 2, `${at}: ${REFUSED.error}`)); return; }
+  if (coming.has(url)) return; coming.add(url); const from = asking?.from; const at = url.replace(KIND, '');
+  if (/owl:css/.test(KIND.exec(url)?.[0])) { later(() => { coming.delete(url); native.deliver(url, null, '\x02a worker has no style sheets'); }); return; }
+  const done = (j, b) => { coming.delete(url); const why = badAnswer(j); if (why !== null) { log('network', `${at}: ${why}`); lostModule(url, 2, `${at}: ${why}`); return; } askingFor(null, j.url || at, () => deliverModule(url, kindIn(j), b)); };
+  if (tally.policed && refuses(document, 'script-src-elem', at, { free: true })) { later(() => { coming.delete(url); lostModule(url, 2, `${at}: ${REFUSED.error}`); }); return; }
   const near = nearby(at, 'script'); if (near) later(() => done(near, near.body)); else send({ url: at, mode: 'cors', credentials, for: 'script', free: true, from, head: acceptOf(url) }, null, done);
 };
 

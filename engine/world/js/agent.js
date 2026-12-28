@@ -11,7 +11,7 @@ let twins = new Map();
 const isAway = (e) => {
   const tag = e.o$q; if (SILENT.has(tag)) return true;
   if (hasAttr(e, 'hidden') || (hasAttr(e, 'popover') && !e.o$x?.popover) || (tag === 'dialog' && !hasAttr(e, 'open')) || tag === 'noscript') return true;
-  return saidOf(e, 'display') === 'none' || saidOf(e, 'visibility') === 'hidden';
+  return mayHide(e) && (saidOf(e, 'display') === 'none' || saidOf(e, 'visibility') === 'hidden');
 };
 const GAPS = /[\0-\x20\x7f\x80-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, UNSEEN = /[\u00ad\u034f\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]|\udb40[\udc00-\uddff]/g;
 /** Pages must not write numbers behind a bracket: only this program does. Between them can be whatever shows nothing: all that is no letter, number
@@ -46,7 +46,7 @@ const labelText = (e) => { let s = labelledBy(e) || tidy(attr(e, 'aria-label') ?
 const tailOf = (href, d) => { const u = native.url(href, d.o$base()); if (!u) return cut(tidy(href), 60); const last = u[7].split('/').filter(Boolean).at(-1) ?? ''; return cut(tidy(u[5] !== location.hostname ? `${u[5]}/${last}` : last), 60); };
 
 const readPage = () => {
-  items = []; twins = new Map(); const lines = []; let line = [], only = true, ending = false, fresh = false, mute = false, pre = 0, last = '', steps = 0; const named = new Set(), pictures = new Set();
+  items = []; twins = new Map(); const lines = []; let line = [], only = true, ending = false, fresh = false, mute = false, pre = 0, last = '', steps = 0, bad = 0; const named = new Set(), pictures = new Set();
   const flushLine = () => { if (line.length) lines.push({ parts: line, items: only, pre: pre > 0 }); line = []; only = true; ending = fresh = false; };
   const add = (kind, t, key) => { if (ending) flushLine(); line.push({ kind, t, key }); };
   const sign = (t) => { add('own', t); fresh = true; }, tell = (t) => { add('own', t); only = false; fresh = false; };
@@ -67,14 +67,27 @@ const readPage = () => {
     else { let t = labelledBy(e) || nameFor(e); if (!t && is(e, 'input')) t = tidy(attr(e, 'value') ?? '') || (role === 'button' ? { submit: 'Submit', reset: 'Reset' }[e.type] ?? '' : ''); if (t) s += ` "${cut(t, 300)}"`; }
     if (canBeOff(e) && isOff(e)) s += ' disabled'; add('own', s + '] '); fresh = false;
   };
-  const walkIn = (e, deep) => { for (let c = (e.o$x?.shadow ?? e).o$f; c; c = c.o$n) walk(c, deep); };
+  const sayAll = (s) => { if (mute) return; if (!pre) { sayText(s); return; } const l = s.split('\n'); l.forEach((t, i) => { if (t) sayText(t); if (i < l.length - 1) flushLine(); }); };
+  /** What is only text and was never touched by a script, Blood reads: it needs no object for each node. `bad`: where it had to stop the last time. */
+  const isAround = (i) => { for (let p = bad; p > 0; p = Tp[p]) if (p === i) return true; return false; };
+  const walkIn = (e, deep) => {
+    const top = e.o$x?.shadow ?? e; let rules;
+    for (let i = Tf[numberOf(top)]; i > 0;) {
+      const kind = Tw[i] & 15; if (kind !== 1) { if (kind === 3 || kind === 4) { if (++steps > 1000000) return; sayAll(lettersAt(i)); } i = Tn[i]; continue; }
+      if (objects[i] === undefined && !fresh && !mute && pre === 0 && rules !== null && !isAround(i) && (rules ??= hidingIn(rootOf(top)).keys) !== null) {
+        const s = native.tRead(i, rules, ending || line.length === 0), at = s.indexOf('\n'), [to, block, stop] = s.slice(0, at).split(' ').map(Number); bad = stop;
+        if (at + 1 < s.length) { flushLine(); lines.push({ ready: s.slice(at + 1) }); } if (block) ending = true; if (to !== i) { i = to; continue; }
+      }
+      walk(nodeAt(i), deep); i = Tn[i];
+    }
+  };
   const walk = (n, deep) => {
     if (deep > 700 || ++steps > 1000000) return;
-    if (n.o$t === 3 || n.o$t === 4) { if (mute) return; if (!pre) { sayText(n.o$s); return; } const l = n.o$s.split('\n'); l.forEach((t, i) => { if (t) sayText(t); if (i < l.length - 1) flushLine(); }); return; }
+    if (n.o$t === 3 || n.o$t === 4) { sayAll(n.o$s); return; }
     if (n.o$t !== 1) return; const tag = n.o$q; if (tag === 'br') { flushLine(); return; } if (isAway(n)) return;
     const role = roleOf(n); if (role) { item(n, role); return; }
-    const block = n.o$u === HTML && !INROW.has(tag), cell = tag === 'td' || tag === 'th'; if (block) edge(); const was = mute, code = tag === 'pre' || tag === 'listing' || tag === 'xmp';
-    if (/^h[1-6]$/.test(tag)) { flushLine(); sign('#'.repeat(+tag[1]) + ' '); only = false; } else if (tag === 'li') { flushLine(); sign('- '); } else if (tag === 'tr' || code) flushLine();
+    const block = n.o$u === HTML && !INROW.has(tag), cell = n.o$u === HTML && (tag === 'td' || tag === 'th'), marked = tag === 'li' || /^h[1-6]$/.test(tag); if (block) edge(); const was = mute, code = tag === 'pre' || tag === 'listing' || tag === 'xmp';
+    if (marked && tag !== 'li') { flushLine(); sign('#'.repeat(+tag[1]) + ' '); only = false; } else if (tag === 'li') { flushLine(); sign('- '); } else if (tag === 'tr' || code) flushLine();
     else if (tag === 'label') { const c = labelled(n); if (c) { const k = roleOf(c); if (k && !isAway(c) && labelFor(c) === n && (k === 'checkbox' || k === 'radio' || labelText(c) === wordsIn(n))) mute = true; } }
     if (cell) { ending = false; fresh = true; } if (code) pre++;
     switch (tag) {
@@ -91,7 +104,7 @@ const readPage = () => {
       case 'details': if (!hasAttr(n, 'open')) { const s = parts(n, 'summary')[0]; if (s) walk(s, deep + 1); break; } walkIn(n, deep + 1); break;
       default: walkIn(n, deep + 1);
     }
-    mute = was; if (code) { flushLine(); pre--; } if (cell) { ending = false; tell(' | '); } else if (tag === 'tr') flushLine(); else if (block) edge();
+    mute = was; if (code) { flushLine(); pre--; } if (cell) { ending = false; tell(' | '); } else if (tag === 'tr') flushLine(); else if (block) { if (marked) fresh = false; edge(); }
   };
   if (document.body) walkIn(document.body, 1); flushLine();
   const lineText = ({ parts, pre }) => {
@@ -100,7 +113,8 @@ const readPage = () => {
     s = s.replace(/(?:[ \t]|(?:^| )\|)+$/, ''); return /[^-|# \t]/.test(s) ? s.replace(/\] (?=[.,;:!?)])/g, ']') : '';
   };
   let out = '', list = false;
-  for (const l of lines) { let s = lineText(l); if (!s) continue; if (l.items) { if (s.startsWith('- ')) s = s.slice(2); if (list) out += s.length > 60 ? '\n' : ' '; out += s; list = true; continue; } if (list) out += '\n'; list = false; out += s + '\n'; }
+  const readyText = (s) => (s.includes('\x01') ? s.split('\n').map((l) => (l[0] === '\x01' ? honest(l.slice(1)).replace(/\] (?=[.,;:!?)])/g, ']') : l)).join('\n') : s);
+  for (const l of lines) { if (l.ready) { if (list) out += '\n'; list = false; out += readyText(l.ready); continue; } let s = lineText(l); if (!s) continue; if (l.items) { if (s.startsWith('- ')) s = s.slice(2); if (list) out += s.length > 60 ? '\n' : ' '; out += s; list = true; continue; } if (list) out += '\n'; list = false; out += s + '\n'; }
   if (list) out += '\n'; return out;
 };
 

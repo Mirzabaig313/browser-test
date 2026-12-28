@@ -48,6 +48,8 @@ pub struct Desk {
     pub trouble: Vec<(str, str)> = []
     /// Seconds without a call after which pages are closed, or 0: never.
     pub idle: u64 = 0
+    /// Seconds without a call for which a process for the next page is kept ready, or 0: there is none.
+    pub spare: u64 = 0
     /// All rest, the active one as well.
     slept: bool = false
 }
@@ -120,6 +122,13 @@ pub fn Desk.sleep(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Sy
         d.tabs[i].closed = "after ${d.idle} s without use"
     }
 }
+/// One process for all tabs: that of the active one, and none when there is little room.
+pub fn Desk.make_spare(mut d: Desk) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if d.spare == 0 { return }
+    let room = d.close_over == 0 || d.takes() < d.close_over
+    for i in 0..d.tabs.len() { if i == d.now && room { d.tabs[i].k.make_spare() } else { d.tabs[i].k.drop_spare() } }
+}
+pub fn Desk.drop_spare(mut d: Desk) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } { for i in 0..d.tabs.len() { d.tabs[i].k.drop_spare() } }
 pub fn Desk.sleeps(d: Desk) -> bool { d.slept || d.idle == 0 }
 /// What the active tab needs before anything is done in it: its address, when its page was closed to spare something.
 pub fn Desk.missing(mut d: Desk) -> Option<str> {

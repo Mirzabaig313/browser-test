@@ -234,6 +234,8 @@ pub struct Keeper {
     shared: owl.keeper.load.Shared
     /// None or one.
     pages: Vec<Page> = []
+    /// A page process that is made ahead while the agent thinks, and the card that it was started with. It has seen nothing of any page. None or one.
+    spare: Vec<(owl.keeper.child.Child, str)> = []
     /// The page without the card, which waits while it is opened with it. None or one.
     kept: Vec<Page> = []
     /// The number of its question for the card.
@@ -881,7 +883,17 @@ priv fn typed(s: str) -> owl.keeper.place.Place fails { Failed } {
 }
 
 /// Ends the page that is open, if there is one.
+/// Makes the process of the next page now: its world takes longer than most answers. Only beside a page, as the agent goes on from there.
+pub fn Keeper.make_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if k.spare.len() > 0 || k.pages.len() == 0 { return }
+    let card = k.card_name(owl.keeper.load.owner(k.pages[0].at, k.pages[0].local), false)
+    if (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { k.spare.push((c, card)) }
+}
+pub fn Keeper.drop_spare(mut k: Keeper) needs { owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; let _ = c.stop(false) }
+}
 pub fn Keeper.close(mut k: Keeper) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    k.drop_spare()
     // In its place: a copy would have all that the page has loaded a second time, just when there is no room for it.
     while k.pages.len() > 0 {
         let last = k.pages.len() - 1
@@ -1060,8 +1072,9 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
             asked = true
             if new.len() == 0 {
                 card = k.card_name(owl.keeper.load.owner(l.ask.at, is_number(l.ask.at.u.host)), false)
+                if (try k.spare.pop()).ok() is .Some(s) { let c = s.0; if s.1 == card { ready.push(c) } else { let _ = c.stop(false) } }
                 // When it does not start, it is tried again with the answer, and then the agent is told.
-                if (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { ready.push(c) }
+                if ready.len() == 0 && (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { ready.push(c) }
             }
         }
         if !again { owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), (end - now) / 1_000_000 + 1) }

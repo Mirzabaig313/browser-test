@@ -57,10 +57,10 @@ class URLSearchParams {
   o$tell() { if (this.o$url) this.o$url.o$p = native.urlSet(this.o$url.o$p[0], 'search', this.toString()); }
   get size() { return this.o$list.length; }
   append(k, v) { need(arguments, 2, 'append'); this.o$list.push([usv(k), usv(v)]); this.o$tell(); }
-  delete(k, v) { need(arguments, 1, 'delete'); k = usv(k); if (v !== undefined) v = usv(v); this.o$list = this.o$list.filter((e) => e[0] !== k || (v !== undefined && e[1] !== v)); this.o$tell(); }
+  delete(k, v = undefined) { need(arguments, 1, 'delete'); k = usv(k); if (v !== undefined) v = usv(v); this.o$list = this.o$list.filter((e) => e[0] !== k || (v !== undefined && e[1] !== v)); this.o$tell(); }
   get(k) { need(arguments, 1, 'get'); k = usv(k); return this.o$list.find((e) => e[0] === k)?.[1] ?? null; }
   getAll(k) { need(arguments, 1, 'getAll'); k = usv(k); return this.o$list.filter((e) => e[0] === k).map((e) => e[1]); }
-  has(k, v) { need(arguments, 1, 'has'); k = usv(k); if (v !== undefined) v = usv(v); return this.o$list.some((e) => e[0] === k && (v === undefined || e[1] === v)); }
+  has(k, v = undefined) { need(arguments, 1, 'has'); k = usv(k); if (v !== undefined) v = usv(v); return this.o$list.some((e) => e[0] === k && (v === undefined || e[1] === v)); }
   set(k, v) { need(arguments, 2, 'set'); k = usv(k); v = usv(v); const i = this.o$list.findIndex((e) => e[0] === k); if (i < 0) this.o$list.push([k, v]); else { this.o$list[i][1] = v; this.o$list = this.o$list.filter((e, j) => j <= i || e[0] !== k); } this.o$tell(); }
   sort() { this.o$list.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); this.o$tell(); }
   toString() { return encodeQuery(this.o$list); }
@@ -81,7 +81,7 @@ class URL {
 }
 ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'].forEach((k, i) => define(URL.prototype, k, { get() { return this.o$p[i + 1]; }, set(v) { this.o$p = native.urlSet(this.o$p[0], k, usv(v)); if (k === 'search') this.o$again(); }, enumerable: true, configurable: true }));
 define(URL.prototype, 'searchParams', { enumerable: true });
-expose(URL); expose(URLSearchParams); branded(URL, 'o$p'); branded(URLSearchParams, 'o$list'); define(W, 'webkitURL', { value: URL, writable: true, configurable: true });
+expose(URL); expose(URLSearchParams); branded(URL, 'o$p'); branded(URLSearchParams, 'o$list'); if (!host) define(W, 'webkitURL', { value: URL, writable: true, configurable: true });
 /** Blobs that have an address. */
 const blobs = host ? host.blobs : kin ? kin.blobs : new Map();
 
@@ -139,7 +139,7 @@ class File extends Blob {
   constructor(parts, name, o = undefined) { need(arguments, 2, 'File'); super(parts, o); this.o$n = usv(name); this.o$m = o?.lastModified === undefined ? Date.now() : Math.trunc(+o.lastModified) || 0; }
   get name() { return this.o$n; } get lastModified() { return this.o$m; } get webkitRelativePath() { return ''; }
 }
-class FileList { constructor() { illegal(); } get length() { return this.o$l.length; } item(i) { return this.o$l[u32(i)] ?? null; } }
+class FileList { constructor() { illegal(); } get length() { return this.o$l.length; } item(i) { need(arguments, 1, 'item'); return this.o$l[u32(i)] ?? null; } }
 define(FileList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 const fileList = (l) => { const f = bare(FileList); f.o$l = l; l.forEach((x, i) => { f[i] = x; }); return f; };
 class FileReader extends EventTarget {

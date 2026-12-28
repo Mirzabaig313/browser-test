@@ -286,6 +286,21 @@ const askRules = (e, k) => {
   if (e.o$a !== null && hasAttr(e, 'style')) { const own_ = styleOf(e).o$map().get(k); if (own_ && (own_[1] || !best || best.w < 1e12)) return own_[0]; }
   return best ? best.v : '';
 };
+/** The names without which no rule hides an element: `tag`, `#id`, `.class`, `[attribute`. `null`: a rule could hide any. */
+let hidingAt = -1, hidingBy = new Map();
+const hidingIn = (root) => {
+  if (hidingAt !== tally.style) { hidingAt = tally.style; hidingBy = new Map(); } const more_ = root.o$adopted?.length ?? 0, had = hidingBy.get(root); if (had && had.more === more_) return had;
+  const names = new Set(), h = { more: more_, names, keys: null }; let any = false;
+  for (const [k, v] of [['display', 'none'], ['visibility', 'hidden']]) for (const [at, l] of rulesFor(root, k)) for (const r of l) if (r.v === v) { if (at !== '*') names.add(at); else for (const c of r.s.list) { const has = c.parts.at(-1).has; if (has) names.add('[' + has); else any = true; } }
+  // The same for `read.blood`, one in a line.
+  if (any) h.names = null; else if (![...names].some((k) => k.includes('\n'))) h.keys = [...names].join('\n'); hidingBy.set(root, h); return h;
+};
+/** False: no rule and no style of its own hides it, which is quick to say of nearly all. */
+const mayHide = (e) => {
+  const { names } = hidingIn(tally.shadows > 0 ? rootOf(e) : e.o$d), a = e.o$a; if (names === null || e.o$x?.shadow || names.has(lower(e.o$q))) return true; if (a === null) return false;
+  for (let i = 0; i < a.length; i += 2) { const k = a[i]; if (k === 'style') return true; if (names.size === 0) continue; if (names.has('[' + (k.q ?? k))) return true; if (k === 'id') { if (names.has('#' + a[i + 1])) return true; } else if (k === 'class') for (const w of classesOf(a[i + 1])) if (names.has('.' + w)) return true; }
+  return false;
+};
 const INHERITED = new Set('color cursor direction font font-family font-size font-style font-variant font-weight letter-spacing line-height list-style list-style-type pointer-events quotes tab-size text-align text-indent text-transform user-select visibility white-space word-break word-spacing writing-mode'.split(' '));
 const INITIAL = { color: 'rgb(0, 0, 0)', 'background-color': 'rgba(0, 0, 0, 0)', opacity: '1', visibility: 'visible', position: 'static', float: 'none', clear: 'none', 'z-index': 'auto', overflow: 'visible', 'overflow-x': 'visible', 'overflow-y': 'visible', 'font-size': '16px', 'font-weight': '400', 'font-style': 'normal', 'font-family': 'Times', 'line-height': 'normal', 'text-align': 'start', 'text-transform': 'none', 'white-space': 'normal', direction: 'ltr', cursor: 'auto', transform: 'none', transition: 'all', 'transition-duration': '0s', 'transition-delay': '0s', 'transition-property': 'all', 'animation-name': 'none', 'animation-duration': '0s', 'animation-delay': '0s', animation: 'none', 'box-sizing': 'content-box', 'pointer-events': 'auto', 'margin-top': '0px', 'margin-right': '0px', 'margin-bottom': '0px', 'margin-left': '0px', 'padding-top': '0px', 'padding-right': '0px', 'padding-bottom': '0px', 'padding-left': '0px', 'border-top-width': '0px', 'border-right-width': '0px', 'border-bottom-width': '0px', 'border-left-width': '0px', 'border-top-style': 'none', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto', 'max-width': 'none', 'max-height': 'none', 'min-width': '0px', 'min-height': '0px', 'flex-direction': 'row', 'flex-wrap': 'nowrap', 'grid-template-columns': 'none', 'background-image': 'none', filter: 'none', 'letter-spacing': 'normal', 'user-select': 'auto', content: 'normal', display: 'inline', zoom: '1' };
 const INLINE = new Set('a abbr acronym audio b bdi bdo big br cite code data del dfn em font i iframe img ins kbd label map mark nobr output picture q ruby s samp slot small span strike strong sub sup time tt u var video wbr canvas embed object svg noscript'.split(' '));

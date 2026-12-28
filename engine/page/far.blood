@@ -19,8 +19,8 @@ pub extern service Far { @indirect fn call(fp: u64, op: u64, c: u64, n: u64, a: 
 @c_fn("owl_world_stays") pub fn stays(p: u64, n: u64) {}
 
 /// After those of `natives.NAMES`, in the order of `handle`.
-pub const NAMES: [str; 67] = [
-    "tView", "tCount", "tAtom", "tName", "tLoud", "tNode", "tPut", "tOut", "tFree", "tMove", "tCopy", "tTake", "tText", "tId", "tSetId", "tParse", "tRun", "tRare", "tNewIds", "tRoots", "tIdOf", "tSay", "tFind", "tAhead", "tSilent", "tSize",
+pub const NAMES: [str; 68] = [
+    "tView", "tCount", "tAtom", "tName", "tLoud", "tNode", "tPut", "tOut", "tFree", "tMove", "tCopy", "tTake", "tText", "tId", "tSetId", "tParse", "tRun", "tRare", "tNewIds", "tRoots", "tIdOf", "tSay", "tFind", "tAhead", "tSilent", "tSize", "tRead",
     "kBegin", "kLend", "kJoin", "kType", "kShot", "kFile", "kPack", "kFrame", "kScroll", "kEnd",
     "pOpen", "pImports", "pSheet", "pSheets", "pDraw", "pFile", "pPaint", "pDoc", "pSize", "pWhere", "pWindow",
     "gBegin", "gLend", "gKeep", "gJoin", "gImports", "gSheet", "gSheets", "gDrop", "gFollow", "gAsk", "gStyle", "gScroll", "gMissing", "gKnow", "gFrame", "gUnframe", "gFit", "gFace", "gWindow", "gEnd",
@@ -31,11 +31,12 @@ pub fn hold(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.
     let v: Vec<owl.world.picture.View> = []
     let k: Vec<owl.world.still.Still> = []
     let g: Vec<owl.world.gauge.Gauge> = []
+    let r = owl.world.read.reader(mut d)
     let _ = Inside.code()
     let _ = Inside.same_code()
     Inside.run(h.at) { op, c, n, a, e =>
         let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
-        (try { if op < 26 { handle(mut d, h, op, q)? } else if op < 36 { still(mut d, mut k, op - 26, q)? } else if op < 47 { draw(mut d, mut v, h, op - 36, q)? } else { gauge(mut d, mut g, h, op - 47, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+        (try { if op < 26 { handle(mut d, h, op, q)? } else if op == 26 { read(d, mut r, q) } else if op < 37 { still(mut d, mut k, op - 27, q)? } else if op < 48 { draw(mut d, mut v, h, op - 37, q)? } else { gauge(mut d, mut g, h, op - 48, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
     }
 }
 /// `which`: the number in `NAMES`.
@@ -51,6 +52,11 @@ fn num(q: owl.world.jsc.Asked, i: u64) -> u32 needs { owl.world.jsc.Js, std.Unsa
     if x >= 0.0 && x < 4294967295.0 { x.to_u32() } else { 4294967295 }
 }
 fn full() -> owl.world.jsc.Refused { owl.world.jsc.Refused { why: "there are too many nodes" } }
+
+/// tRead(node, rules that hide something, no line is begun)
+fn read(d: owl.world.nodes.Desk, mut r: owl.world.read.Reader, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    owl.world.jsc.make_text(q.c, r.read(d, num(q, 0), q.text(1), q.flag(2)))
+}
 
 fn handle(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val
     needs { Inside, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {

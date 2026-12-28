@@ -275,6 +275,7 @@ pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x
         }
         3 => { let s = g.v.w.now.scroll(n); [s.w, s.h] }
         5 => g.letters_at(n, x, y)
+        6 => if g.v.w.now.drawn_frame(n, true) is .Some(r) { [r.x0.to_f64(), r.y0.to_f64(), r.w().to_f64(), r.h().to_f64()] } else { [] }
         _ => [g.v.w.now.at(x.to_f32(), y.to_f32()).to_f64()]
     }
     std.mem.swap(mut d.t, mut g.v.w.now.t)

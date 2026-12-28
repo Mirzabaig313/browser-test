@@ -71,6 +71,8 @@ const go = (by) => { if (busy) return; busy = true; const from = at, begun = per
 $('n').onclick = () => go(1); $('p').onclick = () => go(-1); addEventListener('load', () => { size(); say(); });</script>"""),
     "/written": (HTML, """<script>window.l=[];const p=(x)=>l.push(x);p('a');document.write('<script>p("in");document.write("<i id=i>x</i>");p(!!i)<\\/script>');p('b');document.write('<scr');document.write('ipt>p("two")</scr'+'ipt>');
 document.write('<script src=/put.js><\\/script><b>after</b>');p('c');document.write('<script>p("late")<\\/script>');p('d')</script><script>p('next')</script><p id=out><script>addEventListener('load',()=>{out.textContent=l.join(' ')})</script>"""), "/put.js": (JS, "p('file');document.write('<u>u</u>')"),
+    "/bbox": (HTML, """<!doctype html><title>Box</title><p id=o></p><svg id=s width=40 height=40 viewBox="0 0 20 20"><g id=g transform="translate(3,3)"><rect id=r x=5 y=5 width=10 height=10 stroke=red stroke-width=2></rect></g></svg><script>
+const b = (e) => { const r = e.getBBox(); return [r.x, r.y, r.width, r.height].join(','); }, $ = (i) => document.getElementById(i); $('o').textContent = [b($('r')), b($('g')), b(document.createElementNS('http://www.w3.org/2000/svg', 'g'))].join(' ');</script>"""),
     "/drawing": (HTML, """<script>window.l=[];window.p=(x)=>l.push(x)</script><svg><script></script><script xlink:href=""> p('bad') </script></svg><p id=out></p><script>document.querySelector('svg>script').textContent="p('text')";addEventListener('load',()=>{out.textContent=l.join(' ')||'none'})</script>"""),
     # Each custom element hears what is meant for it in a row of its own; a detached shadow tree is not in the document.
     "/reactions": (HTML, """<p id=out><script>const l=[];customElements.define('a-a',class extends HTMLElement{static observedAttributes=['k'];connectedCallback(){l.push('in '+this.id)}disconnectedCallback(){l.push('out '+this.id)}adoptedCallback(){l.push('moved '+this.id)}attributeChangedCallback(k,a,b){l.push(b)}});
@@ -134,7 +136,7 @@ TESTS = {
     "window": window, "gone": gone,
     "written": has("a in true b two c d file late next"), "drawing": has("text"), "reactions": has("detached, in 1, out 1, moved 1"),
     "body": has("load", "hash", "message 1", "error true"), "refresh": has("Get"), "refresh1": has("Get"), "refresh0": has("stays"), "forged": forged, "broken-language": pressed,
-    "ahead": ahead, "headwrite": has("H:title,script,meta B:u,text,link,rest,script ki1"),
+    "ahead": ahead, "bbox": has("5,5,10,10 5,5,10,10 0,0,0,0"), "headwrite": has("H:title,script,meta B:u,text,link,rest,script ki1"),
     "order": has("inline a last b module ready load"), "modules": has("2 3 m.js lazy SyntaxError"), "write": has("onetwothree four five"), "form": form, "endless": has("after"),
     "promises": lambda a, t: [] if a.ask("open", url=BASE + "/later").count("Get") else ["another page after it"], "greedy": lambda a, t: has("more than it may")(a, t) + has("Get")(a, a.ask("open", url=BASE + "/later")),
     "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),

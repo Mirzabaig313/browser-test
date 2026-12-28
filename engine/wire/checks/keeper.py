@@ -476,15 +476,24 @@ def t_heads():
                 if path == b"/orders": o = PAGES["/orders"][0].encode(); s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(o) + o)
                 elif path == b"/bare": s.sendall(b"HTTP/1.0 200 NANANA\nCONTENT-LENGTH:  0\nContent-length: 0\nheya: \nheya: \x0b\x0c\nheya: 1\xff\n")
                 elif path == b"/half": s.sendall(b"HTTP/1.0 200 NANANA\nContent-length: 0\nX-A: b")
-                elif path.startswith(b"/login"): s.sendall(b"HTTP/1.1 %s\r\nContent-Length: 2\r\n\r\nok" % (b"200 OK" if auth and path != b"/login-never" else b"401 No\r\nWWW-Authenticate: Basic realm=x"))
+                elif path == b"/in/kept": s.sendall(b"HTTP/1.1 302 x\r\nCache-Control: max-age=60\r\nLocation: /in/end\r\nContent-Length: 0\r\n\r\n")
+                elif path == b"/in/new": s.sendall(b"HTTP/1.1 302 x\r\nLocation: /in/end\r\nContent-Length: 0\r\n\r\n")
+                elif path.startswith(b"/login") or path == b"/in/login": s.sendall(b"HTTP/1.1 %s\r\nContent-Length: 2\r\n\r\nok" % (b"200 OK" if auth and path != b"/login-never" else b"401 No\r\nWWW-Authenticate: Basic realm=x"))
                 elif path in (b"/leads", b"/away"): s.sendall(b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=x\r\nContent-Length: 0\r\n\r\n" if not auth else b"HTTP/1.1 302 x\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % (b"/login-after" if path == b"/leads" else at.replace("a.test", "b.test").encode() + b"/login-away"))
                 else: s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
             except OSError: pass
             s.close()
     threading.Thread(target=serve, daemon=True).start()
-    def told(*say):
-        PAGES["/orders"] = (json.dumps({"hear": len(say), "say": list(say), "opened": True}), []); got.clear(); a = Agent("--program", FAKE); a.open(at + "/orders"); r = json.loads(a.ask("script", code="1")); a.end()
-        return {j["id"]: {**j, "body": b} for j, b in r if "id" in j}
+    def told(*say): return rounds(say)[0]
+    # One agent, which opens a page for each round. Of an answer in pieces the last word counts, with `begun` for its head.
+    def rounds(*all_):
+        got.clear(); a = Agent("--program", FAKE); out = []
+        for say in all_:
+            PAGES["/orders"] = (json.dumps({"hear": len(say), "say": list(say), "opened": True}), []); a.open(at + "/orders"); r = {}
+            for j, b in json.loads(a.ask("script", code="1")):
+                if "id" in j: r[j["id"]] = {"begun": r.get(j["id"]), **j, "body": b}
+            out.append(r)
+        a.end(); return out
     ask = lambda i, p, **k: {"do": "fetch", "id": i, "url": at + p, "method": "GET", "mode": "cors", **k}; named = lambda i, p, who="me:s%40t": ask(i, p) | {"url": (at + p).replace("http://", f"http://{who}@")}; sent = lambda p: [b for b in got if b.split(b" ")[1] == p]
     r = told(ask(1, "/bare"), ask(2, "/half")); h = {}
     for k, v in r[1].get("head", []): h.setdefault(k, []).append(v)
@@ -494,7 +503,13 @@ def t_heads():
     r = told(named(1, "/login"), named(2, "/login-never"), named(3, "/leads"), ask(4, "/login-plain"), named(5, "/free"), named(6, "/away")); auth = lambda p: [re.findall(rb"(?i)authorization: (.*?)\r\n", b) for b in sent(p)]; me = [b"Basic bWU6c0B0"]
     check("login: once more with the name, when it is wanted", r[1].get("status") == 200 and auth(b"/login") == [[], me], r[1], auth(b"/login")); check("login: only once", r[2].get("status") == 401 and auth(b"/login-never") == [[], me], r[2], auth(b"/login-never"))
     check("login: a relative address keeps the name", auth(b"/leads") == [[], me] and auth(b"/login-after") == [[], me], r[3], auth(b"/login-after")); check("login: never to another website", auth(b"/away") == [[], me] and auth(b"/login-away") == [[]] and not any(b"Host: b.test" in b and b"uthorization" in b for b in got), r[6], auth(b"/login-away")); check("login: nothing without a name, or when nobody asks", r[4].get("status") == 401 and auth(b"/login-plain") == [[]] and auth(b"/free") == [[]], r[4], auth(b"/free"))
-    check("login: the page does not see it in the address", not any("me:" in str(x.get("url")) or "@" in str(x.get("url")) for x in r.values()), r); l.close()
+    check("login: the page does not see it in the address", not any("me:" in str(x.get("url")) or "@" in str(x.get("url")) for x in r.values()), r)
+    # What an earlier page of the same website has shown goes along at once, but only below that address, only for the website itself, and not with `omit`.
+    r = rounds([named(1, "/in/login")], [ask(1, "/in/plain"), ask(2, "/out"), ask(3, "/in/omit", credentials="omit"), ask(4, "/in/alone", alone=True)]); last = r[1]
+    check("login: known below its address", auth(b"/in/login") == [[], me] and auth(b"/in/plain") == [me], auth(b"/in/plain"), r[0]); check("login: known nowhere else", auth(b"/out") == [[]] and auth(b"/in/omit") == [[]] and auth(b"/in/alone") == [[]], last)
+    check("alone: a script without a website reads only what all may read", "error" in last[4] and any(b"origin: null\r\n" in b.lower() and b"referer" not in b.lower() for b in sent(b"/in/alone")), last[4], sent(b"/in/alone"))
+    r = rounds([ask(1, "/in/kept"), ask(2, "/in/new")], [ask(1, "/in/kept"), ask(2, "/in/new")]); check("an address that leads on is kept when it says so, and only then", len(sent(b"/in/kept")) == 1 and len(sent(b"/in/new")) == 2 and all(x[1].get("status") == 200 and x[1].get("url", "").endswith("/in/end") for x in r), r, got)
+    l.close()
 
 def t_frames():
     ok = lambda r, i: "frame" in r.get(i, {}); shut = lambda r, i: r.get(i) == {"do": "got", "id": i, "closed": True, "body": ""}

@@ -32,6 +32,9 @@ g2.bindBuffer(g2.PIXEL_PACK_BUFFER, g2.createBuffer()); g2.bufferData(g2.PIXEL_P
     g.readPixels(3, 3, 1, 1, g.RGBA, g.UNSIGNED_BYTE, b); right &&= b[0] === round * 51 && b[1] === 255 && g.getError() === (round === 3 ? g.INVALID_ENUM : 0);
   }
   check('long lists', right); same('the other context is as it was', g2.getError(), 0); }
+// Numbers of 16 bits, which JavaScriptCore tells us nothing about
+if (globalThis.Float16Array) { const f = new Float16Array([1, 2, 3, 4]).subarray(1), b = new Uint8Array(6); g2.bindBuffer(g2.ARRAY_BUFFER, g2.createBuffer()); g2.bufferData(g2.ARRAY_BUFFER, f, g2.STATIC_DRAW);
+  same('the size of halves', g2.getBufferParameter(g2.ARRAY_BUFFER, g2.BUFFER_SIZE), 6); g2.getBufferSubData(g2.ARRAY_BUFFER, 0, b); same('halves', [...b], [0, 64, 0, 66, 0, 68]); }
 // A list whose length is wrong, given past our own checks
 one.canvas.toDataURL(); same('still well', one.getError(), 0);
 end();

@@ -77,6 +77,7 @@ pub fn Desk.is_loud(d: Desk, n: u32) -> bool { let a = d.t.nodes[n.to_u64()].nam
 pub fn Desk.can_be_custom(d: Desk, n: u32) -> bool { d.describes(n) & CUSTOM != 0 }
 pub fn Desk.make_loud(mut d: Desk, name: [u8]) { let a = d.t.atoms.add(name); if !d.loud.contains(a) { d.loud.push(a) } }
 pub fn Desk.make_silent(mut d: Desk, name: [u8]) { let a = d.t.atoms.add(name); if !d.silent.contains(a) { d.silent.push(a) } }
+pub fn Desk.is_silent(d: Desk, name: u32) -> bool { d.silent.contains(name) }
 pub fn Desk.is_held(d: Desk, n: u32) -> bool { d.held[n.to_u64()] }
 pub fn Desk.text(mut d: Desk, s: [u8]) -> u32 { let n = d.t.text(s); if n == 0 { 0 } else { d.note(n, 3, false) } }
 pub fn Desk.comment(mut d: Desk, s: [u8]) -> u32 { let n = d.t.other(s); if n == 0 { 0 } else { d.note(n, 8, false) } }

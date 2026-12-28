@@ -41,7 +41,7 @@ class HTMLElement extends Element {
   }
 }
 class SVGElement extends Element { get ownerSVGElement() { for (let n = this.o$p; n?.o$t === 1; n = n.o$p) if (n.o$u === SVG && n.o$q === 'svg') return n; return null; } get viewportElement() { return this.ownerSVGElement; } get className() { const e = this; return { get baseVal() { return attr(e, 'class') ?? ''; }, set baseVal(v) { setAttr(e, 'class', str(v)); }, get animVal() { return attr(e, 'class') ?? ''; } }; } get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
-class SVGGraphicsElement extends SVGElement { getBBox() { return new DOMRect(0, 0, 0, 0); } getCTM() { return null; } getScreenCTM() { return null; } }
+class SVGGraphicsElement extends SVGElement { getBBox() { const r = isLaid(this) ? sizeAsked(6, this) : null; return r?.length ? new DOMRect(...r) : new DOMRect(0, 0, 0, 0); } getCTM() { return null; } getScreenCTM() { return null; } }
 class SVGSVGElement extends SVGGraphicsElement { createSVGRect() { return new DOMRect(0, 0, 0, 0); } getElementById(id) { return this.querySelector('#' + CSS.escape(id)); } }
 class MathMLElement extends Element { get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
 

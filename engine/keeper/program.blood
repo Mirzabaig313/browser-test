@@ -19,6 +19,7 @@ With one: the page as text with numbered links, buttons and fields.
 --memory MB        most memory for a page (500)
 --close-over MB    closes pages of tabs that nobody uses, and loads them again when they are chosen, while all together take more (500; 0: never)
 --max-memory MB    no new tab while all pages together take more (3000; 0: no limit)
+--spare N          keeps the process of the next page ready for N seconds after each call: pages open sooner, and it takes about 11 MB meanwhile. Off without this
 --idle N           closes pages after N seconds without a call, but for those in which something was typed or clicked, and loads them again when they are used. Off without this
 --files FOLDER     the one folder where `screenshot` may save pictures (none)
 --size WxH         size of the page (1280x800), from 200x200 to 4096x4096
@@ -476,6 +477,8 @@ fn serve(mut d: owl.keeper.tabs.Desk) needs { owl.keeper.wire.Flow, owl.keeper.c
         if end >= d.post.come.len() {
             if d.post.over || d.post.come.len() > owl.keeper.LINE { return }
             seen = d.post.come.len()
+            d.make_spare()
+            if d.spare > 0 && !owl.keeper.child.is_there(0, d.spare * 1000) { d.drop_spare() }
             if !d.sleeps() && !owl.keeper.child.is_there(0, d.idle * 1000) { d.sleep() }
             if std.sys.Stdio.read_in_max(mut d.post.come, 65_536)? == 0 { return }
             continue
@@ -532,6 +535,7 @@ pub fn main() -> u8 {
         let close_over: u64 = 500
         let most: u64 = 3000
         let idle: u64 = 0
+        let spare: u64 = 0
         let free: Vec<str> = []
         let args = std.os.args()
         let i: u64 = 0
@@ -549,7 +553,7 @@ pub fn main() -> u8 {
                 "--with-3d" => o.with_3d = true
                 "--no-3d" => o.no_3d = true
                 "--help" => { std.sys.Stdio.write_out(HELP) catch { _ => return 1 }; return 0 }
-                "--script" | "--picture" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--files" => {
+                "--script" | "--picture" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--spare" | "--files" => {
                     if i == args.len() { return wrong("$x needs a value") }
                     let v = args[i].clone()
                     i += 1
@@ -563,9 +567,10 @@ pub fn main() -> u8 {
                     let n = std.num.parse_f64(v) catch { _ => 0.0 }
                     if v == "0" && x == "--close-over" { close_over = 0; continue }
                     if v == "0" && x == "--idle" { idle = 0; continue }
+                    if v == "0" && x == "--spare" { spare = 0; continue }
                     if v == "0" && x == "--max-memory" { most = 0; continue }
                     if !(n > 0.0 && n < 1_000_000.0) { return wrong("$v is not a number") }
-                    if x == "--idle" { idle = std.num.max(std.num.min(n.to_u64(), 86_400), 1) } else if x == "--close-over" { close_over = n.to_u64() } else if x == "--max-memory" { most = n.to_u64() } else if x == "--seconds" { o.seconds = n } else if x == "--memory" { o.memory_mb = n.to_u64() } else { o.script_seconds = n }
+                    if x == "--spare" { spare = std.num.max(std.num.min(n.to_u64(), 600), 1) } else if x == "--idle" { idle = std.num.max(std.num.min(n.to_u64(), 86_400), 1) } else if x == "--close-over" { close_over = n.to_u64() } else if x == "--max-memory" { most = n.to_u64() } else if x == "--seconds" { o.seconds = n } else if x == "--memory" { o.memory_mb = n.to_u64() } else { o.script_seconds = n }
                 }
                 _ => { if x.starts_with("--") { return wrong("unknown option $x\n$HELP") }; address = x }
             }
@@ -584,6 +589,7 @@ pub fn main() -> u8 {
         if address.len() == 0 {
             let d = owl.keeper.tabs.new(o, secret, close_over, most)
             d.idle = idle
+            d.spare = spare
             serve(mut d) catch { _ => () }
             d.end()
             return 0

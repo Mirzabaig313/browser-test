@@ -133,7 +133,8 @@ pub fn bytes<'a>(c: Ctx, v: Value) -> Option<&'a mut [u8]> {
     unsafe {
         let o = v as Object;
         let (p, n) = match JSValueGetTypedArrayType(c, v, null_mut()) {
-            10 => return None,
+            // No kind that this interface knows. A Float16Array and a DataView are such too, and then they still have bytes.
+            10 if kind(c, v) != 5 || JSObjectGetTypedArrayBytesPtr(c, o, null_mut()).is_null() => return None,
             9 => (JSObjectGetArrayBufferBytesPtr(c, o, null_mut()), JSObjectGetArrayBufferByteLength(c, o, null_mut())),
             _ => {
                 let p = JSObjectGetTypedArrayBytesPtr(c, o, null_mut());

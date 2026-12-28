@@ -267,7 +267,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (n !== this.o$n || !this.o$sent) return; if (j.error !== undefined) { log('network', `${this.o$url}: ${j.error}`); this.o$end(j.halted ? 'abort' : 'error'); return; }
       if (!e) {
         this.o$upDone = true; if (wants) { const e = { lengthComputable: true, loaded: size, total: size }; for (const k of ['progress', 'load', 'loadend']) fire(this.o$up, k, e, ProgressEvent); }
-        const long = j.head.find((h) => h[0] === 'content-length'), known = !!long && !j.head.some((h) => h[0] === 'content-encoding'); e = { lengthComputable: known, loaded: 0, total: known ? +long[1] || 0 : 0 };
+        const long = j.head.find((h) => h[0] === 'content-length'), known = +long?.[1] > 0 && !j.head.some((h) => h[0] === 'content-encoding'); e = { lengthComputable: known, loaded: 0, total: known ? +long[1] || 0 : 0 };
         this.o$j = j; this.o$list = []; this.o$s = 2; fire(this, 'readystatechange'); if (n !== this.o$n || this.o$s !== 2) return;
       }
       if (bytes?.byteLength && this.o$method !== 'HEAD') { this.o$list.push(bytes); all += bytes.byteLength; }
@@ -384,6 +384,8 @@ constants(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }); handler
 const KIND = /[#&]owl:(js|json|css|text)(\.\d+)?$/, withKind = (url, kind) => (kind ? `${url}${url.includes('#') ? '&' : '#'}owl:${kind}` : url);
 /** The loader only has texts for errors, so the first letter says what it is: 1 it cannot be read, 2 it did not come, 3 a name leads nowhere. */
 const lostWhy = (e) => { if (!(e instanceof Error) || e.constructor !== Error) return e; const n = e.message.charCodeAt(0); if (!(n >= 1 && n <= 3)) return e; const x = new (n === 1 ? SyntaxError : TypeError)(e.message.slice(1)); x.o$gone = n === 2; return x; };
+/** Modules on their way. One that failed may be asked for again: the loader forgets it, as the standard says. */
+const coming = new Set();
 const failedBefore = new Map(), moduleData = new Map(); let lastModule = 0;
 define(W, '__owl_data', { value: (id) => { const x = moduleData.get(id); moduleData.delete(id); return x; } });
 /** A failed module is asked for again the next time, under an address of its own because the loader keeps what it had. */

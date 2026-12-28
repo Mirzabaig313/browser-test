@@ -69,7 +69,9 @@ const prepare = (e, parser) => {
 };
 /** A script that went to another document since it was looked at does not run. */
 const isGone = (e) => e.o$x.home !== undefined && e.o$x.home !== e.o$d;
-const runFile = ({ e, f, url }) => { if (isGone(e)) return; if (f.error !== null || (hasAttr(e, 'integrity') && !(f.whole ??= new Map()).getOrInsertComputed(attr(e, 'integrity'), (m) => f.bytes !== null && isWhole(m, f.bytes)))) { fire(e, 'error'); return; } if (f.bytes !== null) { f.text = native.source(new Uint8Array(f.bytes), f.label, url); free(f); } runClassic(e, f.text, url, 1, true); };
+/** Is it the file that the page meant? Kept, as pages name the same file several times. */
+const isMeant = (f, m) => { const all = f.whole ??= new Map(); let is = all.get(m); if (is === undefined) all.set(m, is = f.bytes !== null && isWhole(m, f.bytes)); return is; };
+const runFile = ({ e, f, url }) => { if (isGone(e)) return; if (f.error !== null || (hasAttr(e, 'integrity') && !isMeant(f, attr(e, 'integrity')))) { fire(e, 'error'); return; } if (f.bytes !== null) { f.text = native.source(new Uint8Array(f.bytes), f.label, url); free(f); } runClassic(e, f.text, url, 1, true); };
 const runClassic = (e, text, url, line, tell) => {
   const old = currentScript, was_ = [writing, written, writer, floor, fromFile]; fromFile = tell; currentScript = rootOf(e).o$host ? null : e; writing = builders.length > 0 && !parsed; written = ''; writer = e; floor = builders.length;
   const was = tally.me; tally.me = kin ? G : null; try { native.run(text, url, line, tell ? url : document.o$base(), tell); } catch (x) { report(x); } tally.me = was;
@@ -102,11 +104,11 @@ tellLoud();
 const asked = new Set();
 const preload = (url, marks) => { if (!url || asked.has(url)) return; owl.want(url, marks); };
 owl.want = (url, marks) => {
-  if (asked.has(url)) return; asked.add(url); marks ??= asking ?? { nonce: lastNonce, free: true }; const at = url.replace(KIND, ''), head = acceptOf(url), key = `cors ${at}`;
-  const json = /owl:json/.test(KIND.exec(url)?.[0]); if (tally.policed && refuses(document, json ? 'connect-src' : /owl:css/.test(KIND.exec(url)?.[0]) ? 'style-src-elem' : 'script-src-elem', at, marks)) { later(() => lostModule(url, 2, `${at}: ${REFUSED.error}`)); return; }
+  if (coming.has(url)) return; coming.add(url); asked.add(url); marks ??= asking ?? { nonce: lastNonce, free: true }; const at = url.replace(KIND, ''), head = acceptOf(url), key = `cors ${at}`;
+  const json = /owl:json/.test(KIND.exec(url)?.[0]); if (tally.policed && refuses(document, json ? 'connect-src' : /owl:css/.test(KIND.exec(url)?.[0]) ? 'style-src-elem' : 'script-src-elem', at, marks)) { later(() => { coming.delete(url); lostModule(url, 2, `${at}: ${REFUSED.error}`); }); return; }
   const f = file(at, 'cors', 'same-origin', 'utf-8', { ...marks, head, ...(json ? { for: undefined } : {}) }); holding++;
   when(f, () => {
-    holding--; if (f.error !== null) { files.delete(key); lostModule(url, 2, `${at}: ${f.error}`); return; }
+    holding--; coming.delete(url); if (f.error !== null) { files.delete(key); lostModule(url, 2, `${at}: ${f.error}`); return; }
     if (marks?.integrity && !isWhole(marks.integrity, f.bytes ?? new ArrayBuffer(0))) { lostModule(url, 2, `${at}: this is not the file that was meant`); return; }
     if (f.bytes === null && at === url) askingFor(marks, at, () => native.deliver(url, f.text, url)); else askingFor(marks, at, () => deliverModule(url, f.type, f.bytes, (text, base) => { const s = new CSSStyleSheet({ baseURL: base }); s.replaceSync(text); return s; }));
     // A module is asked for once. When the page names the file as a plain script as well, it is fetched again.

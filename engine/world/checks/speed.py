@@ -23,6 +23,7 @@ PAGES = {
 }
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True   # else Linux waits 40 to 200 ms between the head and the body
     def do_POST(self): self.rfile.read(int(self.headers.get("content-length") or 0)); self.do_GET()
     def do_GET(self):
         if (g := GONE.get(self.path.strip("/"))):
@@ -61,7 +62,7 @@ def steps(said):
     return [(b[1], (b[0] - a[0]) / 1e6) for a, b in zip(m, m[1:])]
 bad = 0
 # For a trial: a keeper with the switch --late starts the page process only with the answer.
-MODES = [[]] + ([["--late"]] if A.marks and b"--late" in open(A.keeper, "rb").read() else [])
+has = open(A.keeper, "rb").read(); MODES = [[]] + ([["--late"]] if A.marks and b"--late" in has else []) + ([["--spare", "30"]] if b"--spare" in has else [])
 def under(a): return [l.split()[1] for l in subprocess.run(["ps", "-axo", "ppid=,pid=,stat="], capture_output=True, text=True).stdout.splitlines() if l.split()[0] == str(a.p.pid) and "Z" not in l.split()[2]]
 a = Agent()
 for name, want in (("file", 0), ("nothing", 0), ("small", 1), ("away", 1), ("file", 1), ("nothing", 1), ("broken", 1)):
@@ -81,6 +82,11 @@ for name, work in WORK.items():
             t0 = time.perf_counter(); t = work(a); l.append((time.perf_counter() - t0) * 1000)
             if RIGHT[name] not in t: bad += 1; print("BAD", name, t[:200])
             time.sleep(.02)
+    # The agent thinks before it goes on: only then a process that was made ahead is ready.
+    slow = []
+    if "--spare" in MODES[-1]:
+        for _ in range(A.rounds): time.sleep(.3); t0 = time.perf_counter(); work(agents[-1]); slow.append((time.perf_counter() - t0) * 1000)
+        print(f"ok  {name} {' '.join(MODES[-1])}, after a pause: middle {statistics.median(slow):.1f} ms, best {min(slow):.1f}")
     for m, l in zip(MODES, all_): print(f"ok  {name} {' '.join(m)}: middle {statistics.median(l):.1f} ms, best {min(l):.1f}, all {' '.join(f'{x:.0f}' for x in l)}")
     [a.end() for a in agents]
 def crowd(n, m, seconds=3):

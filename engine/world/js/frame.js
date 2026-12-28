@@ -109,7 +109,7 @@ const withFrames = () => {
     const isHtml = !isXml(kind), d = frameDoc(isHtml, kind, set, url); setDoc(box, d, head); if (head) d.o$since = sinceOf(head); if (kind === 'text/html' && /content-security-policy/i.test(text)) native.tLoud('meta'); box.n = n; box.first = box.built = box.done = false; tally.loosened += text.length >>> 6;
     if (kind === 'text/html' && mayRun(box) && (firstCode || RUNS.test(text))) { const w = worldFor(box, false); if (w) { w.begin(text); return; } }
     if (kind === 'text/html') { const b = new Builder(text, null, false, false, d, false, true); d.o$quirks = b.quirks; b.run(); }
-    else if (isHtml) { new Builder('<!DOCTYPE html><pre></pre>', null, false, false, d, false, false).run(); if (text) preInsert(makeText(d, text), d.body.o$f, null); }
+    else if (isHtml) { new Builder('<!DOCTYPE html><pre></pre>', null, false, false, d, false, false).run(); if (text) preInsert(makeText(d, text.replace(/\r\n?/g, '\n')), d.body.o$f, null); }
     else parseInto(d, text);
     flush(); if (box.gone || box.doc !== d) return;
     d.o$ready = 'interactive'; fire(d, 'readystatechange'); fire(d, 'DOMContentLoaded', { bubbles: true });
