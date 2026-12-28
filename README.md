@@ -8,28 +8,31 @@ It measures whether a browser gets the right result, how long that takes, and ho
 
 ## Results
 
-The first public run, on 27 December 2026 on one of GitHub's own computers (Linux, 4 processors), five rounds. The programs are in the order of the alphabet.
+The second public run, on 28 December 2026 on one of GitHub's own computers (Linux, 4 processors), five rounds. The programs are in the order of the alphabet.
 
 | Program | Reading and acting | Pictures and PDF | 3D | Start, ms | Read 60 products, ms | Pages per second, 8 at once | Highest memory, MiB | Real websites |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| agent-browser | 8 of 8 | 4 of 4 | 2 of 3 | 535 | 49.1 | 29.9 | 711 | 19 of 19 |
-| Blood Browser | 8 of 8 | 4 of 4 | 2 of 3 | 22.8 | 3.63 | 190 | 69.7 | 18 of 19 |
-| Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 26.3 | 8.82 | 172 | 76.0 | 18 of 19 |
-| Moli | 8 of 8 | 4 of 4 | 0 of 3 | 47.8 | 16.9 | 36.2 | 152 | 15 of 19 |
-| Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 41.7 | 10.7 | 125 | 84.0 | 19 of 19 |
-| Playwright, full Chromium | 8 of 8 | 4 of 4 | 2 of 3 | 228 | 26.0 | 26.1 | 631 | the measure |
-| Playwright, headless shell | 8 of 8 | 4 of 4 | 3 of 3 | 94.3 | 21.6 | 64.3 | 451 | 19 of 19 |
-| Puppeteer | 8 of 8 | 4 of 4 | 2 of 3 | 259 | 19.6 | 34.1 | 564 | 19 of 19 |
+| agent-browser | 8 of 8 | 4 of 4 | 2 of 3 | 561 | 49.3 | 28.8 | 732 | 19 of 19 |
+| Blood Browser | 8 of 8 | 4 of 4 | 2 of 3 | 26.0 | 5.68 | 133 | 69.1 | 18 of 19 |
+| Bloodwright (raihankhan-rk) | 8 of 8 | 3 of 4 | 2 of 3 | 267 | 30.1 | 23.3 | 658 | 18 of 19 |
+| Bloodwright (Thimorrow) | 8 of 8 | 4 of 4 | 2 of 3 | 139 | 28.1 | 45.9 | 428 | 17 of 19 |
+| Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 33.4 | 11.7 | 134 | 76.0 | 17 of 19 |
+| Moli | 8 of 8 | 4 of 4 | 0 of 3 | 55.5 | 20.7 | 20.7 | 131 | 14 of 19 |
+| Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 47.7 | 14.0 | 96.4 | 84.7 | 18 of 19 |
+| Playwright, full Chromium | 8 of 8 | 4 of 4 | 2 of 3 | 253 | 30.9 | 26.1 | 639 | the measure |
+| Playwright, headless shell | 8 of 8 | 4 of 4 | 3 of 3 | 104 | 25.0 | 53.7 | 463 | 18 of 19 |
+| Puppeteer | 8 of 8 | 4 of 4 | 2 of 3 | 310 | 24.1 | 35.1 | 591 | 18 of 19 |
 
 - **The first three columns** count the tasks that were right on every try. In the columns with times and memory stands the middle value.
 - **Highest memory** is that of the program and everything it started, while it reads six pages.
 - **Real websites**: 19 public pages, each opened once. Counted are those where a program showed at least 80 % of the words that Chrome had shown just before.
-- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer and agent-browser draw it in software (full Chromium on four of five tries), but their screenshots are empty. Only the headless shell shows it. Three.js scenes run in Blood Browser at about one picture a second.
-- **It is one run.** The next ones will show how much the numbers change from computer to computer.
+- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer, agent-browser and the Bloodwright of raihankhan-rk (on four of five tries) draw it in software, but their screenshots are empty. Only the headless shell shows it, when it gets a switch for it; the Bloodwright of Thimorrow uses the same shell, but takes no such switches. Three.js scenes run in Blood Browser at less than one picture a second, in Chromium at three.
+- **Bloodwright.** Two projects have this name. Both start Chromium, so their speed and memory are those of Chromium and of the way they drive it. The one of raihankhan-rk leaves the scroll bar in the picture of a full page, so that the picture is too narrow.
+- **Another computer gives other numbers.** The [first run](runs/2026-12-27.md) had a faster processor, and Blood Browser read 190 pages a second there instead of 133. Compare programs within one run.
 
-[All tables of this run](runs/2026-12-27.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52113255013) has the raw data and pictures.
+[All tables of this run](runs/2026-12-28.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52256512341) has the raw data and pictures.
 
-The two projects named Bloodwright were added on 28 December and are in the next run. Owl Headless is not in this run, because it was not public when the benchmark was written. It will be added with its next version.
+Owl Headless is not in this run yet. It will be added with its next version.
 
 ## What is tested
 
