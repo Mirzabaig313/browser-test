@@ -11,7 +11,9 @@ SITES = """https://en.wikipedia.org/wiki/WebGPU https://news.ycombinator.com/ ht
 https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API https://www.bbc.com/news https://www.theguardian.com/international
 https://docs.python.org/3/library/asyncio-task.html https://react.dev/ https://nodejs.org/en https://www.rust-lang.org/ https://vercel.com/
 https://stripe.com/ https://www.apple.com/ https://www.nasa.gov/ https://arxiv.org/abs/1706.03762 https://www.npr.org/ https://lobste.rs/
-https://tailwindcss.com/ https://threejs.org/examples/webgl_animation_keyframes.html https://webgpu.github.io/webgpu-samples/?sample=rotatingCube""".split()
+https://tailwindcss.com/ https://threejs.org/examples/webgl_animation_keyframes.html https://webgpu.github.io/webgpu-samples/?sample=rotatingCube
+https://www.rottentomatoes.com/ https://www.nasdaq.com/ https://www.homedepot.com/ https://www.vox.com/ https://www.coingecko.com/
+https://www.sofascore.com/ https://www.theverge.com/ https://www.coursera.org/""".split()
 INNER = "document.body ? document.body.innerText : ''"
 
 

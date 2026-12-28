@@ -28,6 +28,10 @@ on:
         default: macos-15
         type: choice
         options: [macos-15, macos-26]
+      built:
+        description: Number of an earlier run whose engine is taken, so that it is not built again
+        default: ''
+        type: string
       patch:
         description: A change to engine/ that is only tried here (git diff, gzip, base64)
         default: ''
@@ -55,6 +59,7 @@ jobs:
           BROWSERS: ${{ inputs.browsers }}
           SYSTEM: ${{ inputs.system }}
           FOLDERS: ${{ inputs.folders }}
+          BUILT: ${{ inputs.built }}
         run: |
           case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
           python3 - <<'P' >> "$GITHUB_OUTPUT"
@@ -65,7 +70,9 @@ jobs:
           # GitHub has few Macs: the slow browsers in two parts, the others in one.
           parts = lambda b: 4 if not mac else 2 if b in ("owl-engine", "lightpanda", "obscura") else 1
           print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts(b)} for p in (1, 2, 3, 4) for b in take if p <= parts(b)]))
-          print("engine=" + ("yes" if "owl-engine" in take else "no"))
+          built = os.environ["BUILT"]
+          if built and not built.isdigit(): sys.exit("built: only a number")
+          print("engine=" + ("yes" if "owl-engine" in take and not built else "no"))
           P
 
   engine:
@@ -113,6 +120,8 @@ jobs:
         if: ${{ matrix.browser == 'owl-engine' }}
         with:
           name: engine
+          run-id: ${{ inputs.built || github.run_id }}
+          github-token: ${{ github.token }}
       - name: The engine
         if: ${{ matrix.browser == 'owl-engine' }}
         run: tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"

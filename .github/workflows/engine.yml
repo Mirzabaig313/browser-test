@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Groups with spaces between: page look net unit; empty for these. And 3d, sites:small, web:0-10, public:0-3 (see engine/checks/group.sh), or build for the programs alone"
+        description: "Groups with spaces between: page look net unit; empty for these. And 3d, sites:small, web:0-10, drawn, public:0-3 (see engine/checks/group.sh), or build for the programs alone"
         default: ''
         type: string
       note:
@@ -42,7 +42,7 @@ jobs:
         env:
           CHECKS: ${{ inputs.checks }}
         run: |
-          case "$CHECKS" in *[!a-z0-9\ :.,=-]*) echo "checks: only names with spaces"; exit 1;; esac
+          case "$CHECKS" in *[!a-zA-Z0-9\ :.,/=-]*) echo "checks: only names with spaces"; exit 1;; esac
           echo "groups=$(python3 -c 'import json,sys; a = sys.argv[1:]; print(json.dumps([] if a == ["build"] else a or ["page","look","net","unit"]))' $CHECKS)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +85,7 @@ jobs:
           GROUP: ${{ matrix.group }}
         run: |
           echo "name=checks-$(printf %s "$GROUP" | tr -c 'a-z0-9.-' _)" >> "$GITHUB_OUTPUT"
-          case "$GROUP" in unit*|sites*)
+          case "$GROUP" in unit*|sites*|drawn*)
             curl -fsSL --retry 4 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz
             echo "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c -
             mkdir -p "$HOME/.blood/toolchains/v0.0.23" "$HOME/.blood/bin" "$RUNNER_TEMP/blood"; tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"

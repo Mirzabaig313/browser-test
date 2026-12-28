@@ -1,7 +1,7 @@
 #!/bin/bash
-# group.sh GROUP PROGRAMS RESULTS   runs one group of checks (page, look, net, 3d, unit), all of it, and ends with 1 when one was bad.
+# group.sh GROUP PROGRAMS RESULTS   runs one group of checks (page, look, net, 3d, unit, hostile), all of it, and ends with 1 when one was bad.
 # Two more groups compare with Chrome for Testing, whose program is in CHROME: sites:small or sites:FILE.txt (looks/checks/sites, layout of
-# recorded websites), web:0-10 (world/checks/websites.py, real websites, beside Lightpanda when its program is in LIGHTPANDA), and public:0-3 or public:17,20:pictures=90 (stage/checks/public, 3D pages; numbers and then options without their --).
+# recorded websites), drawn or drawn:WORD,WORD (looks/checks/drawn, the official tests that compare pictures), web:0-10 (world/checks/websites.py, real websites, beside Lightpanda when its program is in LIGHTPANDA), and public:0-3 or public:17,20:pictures=90 (stage/checks/public, 3D pages; numbers and then options without their --).
 # PROGRAMS has owl-keeper, owl-world and libowl_stage.dylib, and in test/ the keeper that is built for tests.
 group=${1%%:*}; more=${1#"$group"}; more=${more#:}; R=$(cd "$2" && pwd); mkdir -p "$3"; X=$(cd "$3" && pwd); cd "$(dirname "$0")/.."; K=$R/owl-keeper; T=$R/test/owl-keeper; W=world/checks; code=0
 export PYTHONDONTWRITEBYTECODE=1
@@ -12,19 +12,24 @@ g() { # NAME SECONDS COMMAND…
   [ $r = 0 ] || grep -E '^ *(BAD|FAIL)|^ *bad  |Error:|error' "$X/$n.txt" | head -25 | cut -c1-400
 }
 case $group in
-  page) g pages 300 python3 -I $W/pages.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
+  page) g pages 300 python3 -I $W/pages.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
         g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
   look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K" ;;
-  net)  g tabs 300 python3 -I wire/checks/tabs.py "$T"; g ask 400 python3 -I wire/checks/ask.py "$T"; for p in 1 2 3; do g keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; for p in counted many page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;
+  net)  g tabs 300 python3 -I wire/checks/tabs.py "$T"; g ask 400 python3 -I wire/checks/ask.py "$T"; for p in 1 2 3; do g keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; g cuts 400 python3 -I wire/checks/cuts.py "$T"; for p in counted many page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;
   3d)   g check 300 python3 stage/join/check.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   unit) g letters 400 sh looks/build.sh; g looks 600 bash -c 'cd looks && blood test .'; g keeper 600 bash -c "sh keeper/build.sh '$X/../k' && cd '$X/../k/src' && blood test keeper/tests.blood --release"; g page 600 bash -c "python3 page/build.py '$X/../w' && cd page && blood test ."
         mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'; g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml' ;;
+  hostile) g letters 400 sh looks/build.sh; g build 600 python3 page/build.py -t "$X/../owl-world-t"   # what a page could do that has broken out of JavaScript; only this program shows its functions
+        for p in "0 180" "180 360" "360 540" "540 720"; do g "hostile-${p% *}" 900 python3 -I $W/hostile.py "$X/../owl-world-t" world/js $p; done ;;
   sites) case $more in *[!a-z0-9.]*|"") echo "sites:small or sites:FILE.txt"; exit 2 ;; esac
         g letters 400 sh looks/build.sh; echo "paths of this computer in the library: $(strings looks/letters/lib/libowl_letters.a | grep -c "$HOME")"
         g viewer 600 sh looks/checks/sites/build.sh "$R/viewer"; export VIEW="$R/viewer" WORK; WORK=$(mktemp -d)
         l=$more; [ "$l" = small ] || l=looks/checks/sites/$l; g sites 2000 python3 looks/checks/sites/sites.py "$l"; g causes 300 python3 looks/checks/sites/causes.py; cat "$X/sites.txt" "$X/causes.txt" ;;
+  drawn) case $more in *[!a-z0-9A-Z,/-]*) echo "drawn or drawn:WORD,WORD"; exit 2 ;; esac
+        g letters 400 sh looks/build.sh; g viewer 600 sh looks/checks/sites/build.sh "$R/viewer"; export VIEW="$R/viewer" WORK; WORK=$(mktemp -d)
+        g drawn 2400 python3 looks/checks/drawn/drawn.py ${more//,/ }; cat "$X/drawn.txt" ;;
   web)  case $more in [0-9]*-[0-9]*) ;; *) echo "web:FROM-TO"; exit 2 ;; esac
         g web 2300 python3 -I world/checks/websites.py "$K" "$CHROME" "$X/web.json" --from "${more%-*}" --to "${more#*-}" ${LIGHTPANDA:+--beside "$LIGHTPANDA"}; cat "$X/web.txt" ;;
   public) n=${more%%:*}; o=${more#"$n"}; case $more in *[!a-z0-9,:=-]*|"") echo "public:NUMBERS or public:NUMBERS:pictures=90"; exit 2 ;; esac
