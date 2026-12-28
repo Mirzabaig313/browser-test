@@ -231,6 +231,8 @@ do, so the card has a process of its own there, `owl-card`. A 2D canvas is missi
 - Most calls get no answer and nobody waits for them; what was wrong comes with the next turn. Buffers and bind groups of WebGPU get numbers that the card gave before,
   many at once. Known difference: a mistake in the description of a bind group, which a Mac throws at once as
   a `TypeError`, is a `GPUValidationError` there and goes to the page's open error scope.
+- What a script waits for the card is not its time: up to 20 s are taken off for each script, so one that asks the card without an end still ends. A single answer may
+  take 20 s; after that the card counts as gone.
 - On Linux a file of three.js opens no page a second time: the card can come at any time.
 - When `owl-card` ends for any reason, contexts and devices are lost as the standard says, and the page goes on. It is not started again for that page.
 - What `owl-card` cannot do any more when it reads the first byte of a page: `owl-card --check`. It may run memory that it has written, and the page process may not.

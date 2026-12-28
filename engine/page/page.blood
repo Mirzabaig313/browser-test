@@ -5,6 +5,10 @@ namespace owl.world.page
 
 /// How the clock of JavaScriptCore finds the code that looks at it.
 pub extern service Watch {
+    // Linux, `../box/src/line.rs`: how many ms this thread waited for the process of the card since it was asked last, with `true` at the beginning of
+    // a script; whether any thread did so in the last seconds.
+    fn waited(begins: bool) -> u64 = "owl_line_waited"
+    fn lately() -> bool = "owl_line_lately"
     fn limit(group: u64, seconds: f64, f: std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>, data: u64) = "JSContextGroupSetExecutionTimeLimit"
     fn limit_ours(group: u64, seconds: f64, f: std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>, data: u64) = "owl_script_limit"
     @c_symbol("owl_world_too_much") fn code() -> std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>
@@ -65,8 +69,12 @@ pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
         if owl.world.code.FOR_TESTS && owl.world.frame.Sys.getenv(c"OWL_WORLD_SAMPLE").is_some() { complain("[sample] ${owl.world.jsc.place(c).replace("\n", " < ")}") }
         alive(h)
         s = h.get()
+        // The time that the card took is not the time of the script.
+        let waited = if std.os.target() is .Linux { Watch.waited(false) } else { 0u64 }
+        if s.running > 0 && waited > 0 { s.running += waited; h.put(s) }
         let now = owl.world.state.ms()
         if s.top != 0 {
+            if waited > 0 { owl.world.crew.later(s.box, waited) }
             // A worker. Only the page writes to the keeper, and it hears why this one is over.
             let long = owl.world.crew.too_long(h, now)
             if !long && owl.world.frame.memory() <= s.memory.to_f64() { watch(h); return false }
@@ -153,6 +161,7 @@ pub fn enter(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> f64 
     // What Foundation makes on the way, such as the texts of modules, is let go at the end.
     let pool = owl.world.modules.pool()
     let s = h.get()
+    if std.os.target() is .Linux { let _ = Watch.waited(true) }
     s.running = owl.world.state.ms()
     s.stopped = 0
     h.put(s)

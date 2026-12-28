@@ -3,10 +3,10 @@
 //!
 //! Neither side believes what lies in the shared memory. Each counts for itself how far it has written and read, looks at every number that the
 //! other one wrote before it is used, and copies bytes out once before anybody looks at them.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libc::{c_int, c_long};
 
@@ -113,6 +113,12 @@ impl Line {
         unsafe { libc::poll(&mut p, 1, 0) == 0 }
     }
     fn wait(&mut self, ready: impl Fn(&Line) -> bool) -> Result<(), Gone> {
+        let since = Instant::now();
+        let r = self.wait_for(ready);
+        WAITED.set(WAITED.get() + since.elapsed());
+        r
+    }
+    fn wait_for(&mut self, ready: impl Fn(&Line) -> bool) -> Result<(), Gone> {
         for _ in 0..SPINS {
             if ready(self) {
                 return Ok(());
@@ -130,6 +136,7 @@ impl Line {
             }
             if sleep_on(self.bell(self.me), seen, TURN) {
                 waited += TURN;
+                LATELY.store(now(), SeqCst);
             }
             if ready(self) {
                 self.asleep(self.me).store(0, SeqCst);
@@ -280,6 +287,43 @@ const TURNS: u64 = 1 << (64 - TURN_AT);
 fn with(f: impl FnOnce(&mut Line) -> Result<(), Gone>) -> bool {
     LINE.with_borrow_mut(|l| l.as_mut().is_some_and(|l| f(&mut l.line).is_ok()))
 }
+/// Longer than this no wait is taken off the time of one script: a page must not go on for ever by asking the card again and again. As long as the
+/// patience for a single answer.
+const MOST: Duration = PATIENCE;
+const PATIENCE: Duration = Duration::from_secs(20);
+thread_local! {
+    /// How long this thread waited for the card and nobody was told yet, and how much was told since the script began.
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    static TOLD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+/// When some thread was last seen waiting for long, in ms of `now`. 0: never.
+static LATELY: AtomicU64 = AtomicU64::new(0);
+fn now() -> u64 {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+/// How many ms this thread has waited for the card since it was asked last: that is not the time of its script. `begins`: a script begins, and what was
+/// before does not count.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_line_waited(begins: bool) -> u64 {
+    if begins {
+        WAITED.set(Duration::ZERO);
+        TOLD.set(Duration::ZERO);
+        return 0;
+    }
+    let ms = WAITED.get().as_millis() as u64;
+    // What is less than one stays for the next time.
+    WAITED.set(WAITED.get() - Duration::from_millis(ms));
+    let more = Duration::from_millis(ms).min(MOST - TOLD.get());
+    TOLD.set(TOLD.get() + more);
+    more.as_millis() as u64
+}
+/// Whether any thread of this process waited for the card in the last seconds: then a worker that seems to compute without an end may be the one.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_line_lately() -> bool {
+    let l = LATELY.load(SeqCst);
+    l != 0 && now() < l + 2000
+}
 /// Gives this thread a line. The keeper has put the shared memory and the socket at 3 and 4: `wire/src/system/linux.rs`.
 #[unsafe(no_mangle)]
 pub extern "C" fn owl_line_open() -> bool {
@@ -287,7 +331,7 @@ pub extern "C" fn owl_line_open() -> bool {
         if l.is_some() {
             return true;
         }
-        let line = |world| Line::new(3, 4, world, 0, Some(Duration::from_secs(20)));
+        let line = |world| Line::new(3, 4, world, 0, Some(PATIENCE));
         let mut a = all();
         let mut mine = match a.free.pop() {
             Some(m) => m,

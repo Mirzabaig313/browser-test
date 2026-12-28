@@ -1612,7 +1612,8 @@ priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.
         }
         // The page goes elsewhere and has nothing more to say.
         if k.moving.len() > 0 { return Said { n: 0, error: .None, value: "null", last: false, body: [] } }
-        if std.sys.Clock.now() >= end { fail Failed { text: "the page does not answer" } }
+        // A page may wait 20 s for its graphics card, and that is not the time of its script.
+        if std.sys.Clock.now() >= end + (if k.pages.len() > 0 && k.pages[0].child.card > 0 { 20_000_000_000u64 } else { 0u64 }) { fail Failed { text: "the page does not answer" } }
     }
 }
 

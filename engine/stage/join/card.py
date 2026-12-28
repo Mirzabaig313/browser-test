@@ -30,6 +30,10 @@ P = {
       d ??= await (await navigator.gpu.requestAdapter()).requestDevice();
       for (let i = 0; i < 300; i++) {{ const b = d.createBuffer({{ size: 1 << 20, usage: GPUBufferUsage.COPY_DST }}); d.queue.writeBuffer(b, 0, new Uint8Array(1 << 20).fill(7)); }}
       await d.queue.onSubmittedWorkDone(); say('made'); }}</script>""",
+    # A script that waits for the card, once or without an end.
+    "/slow": f"""<body><canvas id=c></canvas><button onclick=once()>Once</button><button onclick=ever()>Ever</button><script>{SAY}
+      const g = c.getContext('webgl'), b = new Uint8Array(4), read = () => {{ g.clearColor(0, 0, 1, 1); g.clear(16384); g.readPixels(0, 0, 1, 1, 6408, 5121, b); }}; read(); say('ready');
+      const once = () => {{ read(); say('waited, and read ' + b); }}, ever = () => {{ for (;;) read(); }}; </script>""",
     "/gone": f"""<body><canvas id=c></canvas><button onclick=more()>More</button><script type=module>{SAY}
       const g = c.getContext('webgl2'); c.addEventListener('webglcontextlost', () => say('context lost')); g.clearColor(1, 0, 0, 1); g.clear(16384);
       const a = await navigator.gpu.requestAdapter(), d = await a.requestDevice(); d.lost.then((l) => say('device lost: ' + l.reason)); say('ready');
@@ -113,6 +117,15 @@ first = own(g.cards()[0][2]) if g.cards() else 0
 for _ in range(5): g.tool("click", item=0)
 time.sleep(1); last = own(g.cards()[0][2]) if g.cards() else 9999
 say("what no script can reach is given back", last < first + 400, f"{first:.0f} MB after 300 of 1 MB, {last:.0f} MB after 1800"); print(f"     {first:.0f} MB after 300 buffers of 1 MB, {last:.0f} MB after 1800"); g.end()
+
+g = Agent("--script-seconds", "1"); g.tool("open", url=U + "/slow")
+if g.cards():
+    card = g.cards()[0][2]; os.kill(card, signal.SIGSTOP); threading.Timer(4, os.kill, (card, signal.SIGCONT)).start()
+    t = g.tool("click", item=0) + g.tool("read"); say("a script that waits 4 s for the card is not ended after 1 s", "waited, and read 0,0,255,255" in t, t)
+    since = time.time(); t = g.tool("click", item=1) + g.tool("read"); took = time.time() - since
+    say("one that asks the card without an end is ended", "was ended" in t and took < 30, (took, t)); print(f"     after {took:.0f} s")
+else: say("/slow has a card", False)
+g.end()
 
 g = Agent(); t = g.tool("open", url=U + "/gone"); say("/gone: ready", "ready" in t and len(g.cards()) == 1, t)
 if g.cards():

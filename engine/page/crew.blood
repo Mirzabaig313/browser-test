@@ -168,7 +168,7 @@ fn read(c: owl.world.jsc.Ctx, l: Letter) -> [owl.world.jsc.Val; 3] needs { owl.w
 
 /// JavaScriptCore can end every script but a loop of WebAssembly that calls nothing. Such a worker would go on for ever.
 /// `going`: some worker may still begin something, so the page must not sleep for long.
-fn look(page: u64) -> (bool, bool) needs { Threads, std.Unsafe } {
+fn look(page: u64) -> (bool, bool) needs { owl.world.page.Watch, Threads, std.Unsafe } {
     let now = owl.world.state.ms()
     let going = false
     let at = page
@@ -176,7 +176,11 @@ fn look(page: u64) -> (bool, bool) needs { Threads, std.Unsafe } {
         let x = hold(at)
         let_go(at, x)
         if x.page != 0 && x.state != 0 {
-            if x.since > 0 && (now > x.since + x.longest + 3000 || (x.stop > 0 && now > x.stop + 3000)) { return (true, true) }
+            if x.since > 0 && (now > x.since + x.longest + 3000 || (x.stop > 0 && now > x.stop + 3000)) {
+                // It may be waiting for the graphics card, which takes up to 20 s: `later` comes only behind that.
+                let waits = if std.os.target() is .Linux { owl.world.page.Watch.lately() } else { false }
+                if !waits || now > x.since + x.longest + 23_000 { return (true, true) }
+            }
             if x.since > 0 || (x.still == 0 && (x.rests == 0 || x.due >= 0.0)) { going = true }
         }
         at = x.next
@@ -284,6 +288,8 @@ pub fn state(h: owl.world.state.Home) -> [f64; 4] needs { Threads, owl.world.fra
 
 /// For a worker: a script begins, or is over with 0.
 fn begins(b: u64, at: u64) needs { Threads, std.Unsafe } { let x = hold(b); x.since = at; let_go(b, x) }
+/// The script of a worker that runs now waited so many ms for the graphics card: that is not its time.
+pub fn later(b: u64, ms: u64) needs { Threads, std.Unsafe } { let x = hold(b); if x.since > 0 { x.since += ms }; let_go(b, x) }
 /// Called while a script of a worker runs, every 5 ms. Has it to end? Each has the limit for itself, and all that run now together may use four
 /// times the limit: beyond that the one that runs longest has to go. A page is never ended for what its workers do.
 pub fn too_long(h: owl.world.state.Home, now: u64) -> bool needs { Threads, std.Unsafe } {
