@@ -84,6 +84,18 @@ test('web-platform-tests: the choice of pages, and what counts', () => {
   const { sum, pages } = compare([file('A', row('dom/1', 'ok', ['x', 0], ['x', 0], ['y', 1], ['z', 0]), row('dom/2', 'ok', ['q', 0]), row('dom/3', 'ok', ['q', 0])), file('B', row('dom/1', 'timeout', ['x', 0], ['own', 0], ['own 2', 0]), row('dom/2', 'nothing'))], 'A');
   assert.equal(pages, 2); assert.deepEqual([sum.all.A.ok, sum.all.A.tests, sum.all.A.whole, sum.all.B.ok, sum.all.B.tests, sum.all.B.whole], [4, 5, 1, 1, 5, 0]);
 });
+test('browserbench.org: an error in a test is the reason only when its time is over', async () => {
+  const run = async (throws, ends) => {
+    let now = 0; const heard = {}, t = { ready: 'true', start: 'begin()', done: 'result()' };
+    const code = new Function('addEventListener', 'performance', 'setTimeout', 'begin', 'result', 'return ' + play(t, '', 60));
+    const text = await Promise.race([code((k, f) => { heard[k] = f }, { now: () => now }, f => { now += 500; if (now < 70000) setImmediate(f) },
+      () => { if (throws) heard.unhandledrejection({ reason: new TypeError('no chart') }) }, () => now >= ends * 1000 ? { score: 5, parts: {}, wrong: [] } : null), new Promise(y => setTimeout(y, 400))]);
+    return text && { ...JSON.parse(text), at: now / 1000 };
+  };
+  assert.deepEqual(await run(true, 50), { score: 5, parts: {}, wrong: [], at: 50 });
+  const late = await run(true, 1e9); assert.deepEqual([late.wrong, late.at > 56 && late.at < 57], [['not finished, and a script threw: no chart'], true]);
+  assert.equal(await run(false, 1e9), undefined);
+});
 test('browserbench.org: scores, parts and percent of Chromium', () => {
   const file = (who, whole, ...parts) => [{ test: 'motionmark', browser: who, titles: { [who]: who, 'playwright-shell': 'C' } }, { who: 'playwright-shell', state: 'ok', score: 100, mib: 1, parts: Object.fromEntries(TESTS.motionmark.parts.map(p => [p, 100])) }, { who, ...whole }, ...parts.map(([part, state, score]) => ({ who, part, state, score, mib: 7 }))].map(r => JSON.stringify(r)).join('\n');
   const none = bench(file('A', { state: 'too slow', wrong: ['x'] }, ['Leaves', 'ok', 50], ['Suits', 'ok', 200], ['Paths', 'wrong'])), whole = bench(file('B', { state: 'ok', score: 50, mib: 9, parts: Object.fromEntries(TESTS.motionmark.parts.map(p => [p, 50])) }));

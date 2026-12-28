@@ -11,6 +11,7 @@
 - **First the whole test, then its parts.** A whole test gives a score only when every part ends well. When it doesn't, each part runs alone, and the table says how many ran and how fast they were, as a share of Chromium.
 - **A percentage counts only the parts that ran.** A program that fails at the hard parts looks better than it is. Read it together with the number of parts.
 - **The same limits for all:** 60 seconds for a part (80 in MotionMark), and 1,536 MiB for a page where a program has such a setting. That is the most that Blood Browser can be given.
+- **Slow or broken?** When a script of a test throws an error, the test often never says that it is over. The time limit stays the same, but the table then names the error and not only the time (since the evening of 28 December 2026, so not yet in the results of that day).
 - **One run.** There are no five rounds as in the main benchmark. Take small differences as a draw.
 
 ## What to know before comparing

@@ -42,12 +42,17 @@ export const TESTS = {
   },
 };
 
-/** Starts the test when it is ready, and gives its result as text. The same for every browser. */
-export const play = (t, before = '') => `new Promise(yes => {
-  let begun = false;
+/** Starts the test when it is ready, and gives its result as text. The same for every browser. `limit`: after so many seconds it is stopped from outside.
+ * A test whose own script throws often never says that it is over. Shortly before the limit, and not sooner, such an error becomes the reason. */
+export const play = (t, before = '', limit = Infinity) => `new Promise(yes => {
+  let begun = false, threw = '';
+  const why = ${wrong}, late = ${Number.isFinite(limit) ? (limit - 4) * 1000 : 'Infinity'};
+  addEventListener('unhandledrejection', e => { threw ||= why(e.reason) || 'an error without a text' });
+  addEventListener('error', e => { if (e.message) threw ||= why(e.error ?? e.message) });
   const say = v => yes(JSON.stringify(v)), look = () => {
     try { if (!begun) { if (${t.ready}) { begun = true; ${before}; ${t.start} } } else { const v = ${t.done}; if (v) return say(v) } }
-    catch (e) { return say({ score: null, parts: {}, wrong: [(${wrong})(e)] }) }
+    catch (e) { return say({ score: null, parts: {}, wrong: [why(e)] }) }
+    if (threw && performance.now() > late) return say({ score: null, parts: {}, wrong: ['not finished, and a script threw: ' + threw] });
     setTimeout(look, 500);
   };
   look();

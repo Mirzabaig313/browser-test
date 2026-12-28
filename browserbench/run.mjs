@@ -77,11 +77,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeFileSync(v.out, JSON.stringify({ test: v.test, commit: t.commit, browser: v.browser, titles: Object.fromEntries(names.map(n => [n, all[n].title])), versions: versions(all), computer: computer(), run: process.env.GITHUB_RUN_ID }) + '\n');
   for (const n of names) {
     const b = all[n], at = web.at + t.page, some = v.only?.split(',');
-    if (!some) { const r = await once(b, block, help, at, play(t), t.minutes * 60); say({ who: n, ...r }); if (r.state === 'ok') continue }
+    if (!some) { const r = await once(b, block, help, at, play(t, '', t.minutes * 60), t.minutes * 60); say({ who: n, ...r }); if (r.state === 'ok') continue }
     // Without a result of the whole test: every part by itself, with its usual number of rounds.
     for (const part of some ?? t.parts) {
       if (performance.now() > last) { say({ who: n, part, state: 'not tried', seconds: 0, mib: 0, wrong: ['no time left'] }); continue }
-      const one = t.one(part), r = await once(b, block, help, at + one.query, play(t, one.before), t.seconds);
+      const one = t.one(part), r = await once(b, block, help, at + one.query, play(t, one.before, t.seconds), t.seconds);
       say({ who: n, part, ...r, parts: undefined, score: r.state === 'ok' ? r.parts[part] ?? r.score : undefined });
     }
   }
