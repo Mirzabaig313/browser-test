@@ -1,7 +1,9 @@
 #!/bin/bash
 # group.sh GROUP PROGRAMS RESULTS   runs one group of checks (page, look, net, 3d, unit), all of it, and ends with 1 when one was bad.
+# Two more groups compare with Chrome for Testing, whose program is in CHROME: sites:small or sites:FILE.txt (looks/checks/sites, layout of
+# recorded websites), and public:0-3 or public:17,20:pictures=90 (stage/checks/public, 3D pages; numbers and then options without their --).
 # PROGRAMS has owl-keeper, owl-world and libowl_stage.dylib, and in test/ the keeper that is built for tests.
-group=$1; R=$(cd "$2" && pwd); mkdir -p "$3"; X=$(cd "$3" && pwd); cd "$(dirname "$0")/.."; K=$R/owl-keeper; T=$R/test/owl-keeper; W=world/checks; code=0
+group=${1%%:*}; more=${1#"$group"}; more=${more#:}; R=$(cd "$2" && pwd); mkdir -p "$3"; X=$(cd "$3" && pwd); cd "$(dirname "$0")/.."; K=$R/owl-keeper; T=$R/test/owl-keeper; W=world/checks; code=0
 export PYTHONDONTWRITEBYTECODE=1
 g() { # NAME SECONDS COMMAND…
   n=$1; s=$2; shift 2; from=$SECONDS
@@ -19,6 +21,14 @@ case $group in
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   unit) g letters 400 sh looks/build.sh; g looks 600 bash -c 'cd looks && blood test .'; g keeper 600 bash -c "sh keeper/build.sh '$X/../k' && cd '$X/../k/src' && blood test keeper/tests.blood --release"; g page 600 bash -c "python3 page/build.py '$X/../w' && cd page && blood test ."
         mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'; g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml' ;;
+  sites) case $more in *[!a-z0-9.]*|"") echo "sites:small or sites:FILE.txt"; exit 2 ;; esac
+        g letters 400 sh looks/build.sh; echo "paths of this computer in the library: $(strings looks/letters/lib/libowl_letters.a | grep -c "$HOME")"
+        g viewer 600 sh looks/checks/sites/build.sh "$R/viewer"; export VIEW="$R/viewer" WORK; WORK=$(mktemp -d)
+        l=$more; [ "$l" = small ] || l=looks/checks/sites/$l; g sites 2000 python3 looks/checks/sites/sites.py "$l"; g causes 300 python3 looks/checks/sites/causes.py; cat "$X/sites.txt" "$X/causes.txt" ;;
+  public) n=${more%%:*}; o=${more#"$n"}; case $more in *[!a-z0-9,:=-]*|"") echo "public:NUMBERS or public:NUMBERS:pictures=90"; exit 2 ;; esac
+        a=(); for x in ${o//:/ }; do a+=("--${x%%=*}"); [ "$x" = "${x#*=}" ] || a+=("${x#*=}"); done
+        g run 2300 python3 stage/checks/public/run.py "$K" "$X/public" "$n" --chrome "$CHROME" "${a[@]}"; g compare 300 node stage/checks/public/look.mjs "$X/public"; cat "$X/run.txt" "$X/compare.txt"
+        log show --last 40m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   *) echo "there is no group $group"; exit 2 ;;
 esac
 exit $code
