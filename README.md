@@ -77,7 +77,9 @@ Every visit has new contents that cannot be known before. An old or invented ans
 
 ## The Owl engine
 
-[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub, and it takes part in [web-platform-tests](wpt/README.md). It is not in the tables above yet.
+[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub. It is not in the table above yet, because it runs only on Macs so far and that table is from Linux.
+
+In [web-platform-tests](wpt/README.md), the tests that the makers of browsers share, it passes 93.0 % in ten folders for reading pages and running their scripts, each folder with the same weight. Chromium's headless shell passes 97.8 %, Moli 93.9 %, Blood Browser 92.9 %, Lightpanda 73.1 %, Obscura 40.7 %. We chose the folders, and the engine is ours: the page there says what that means.
 
 **It is not ready to be used.** Nobody outside has looked at its security. Do not open pages with it where you are signed in. Its licence is in [`engine/README.md`](engine/README.md): MIT or Apache-2.0, and one file under the Mozilla Public License 2.0.
 
