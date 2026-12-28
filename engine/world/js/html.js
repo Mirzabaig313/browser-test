@@ -41,8 +41,15 @@ class HTMLElement extends Element {
   }
 }
 class SVGElement extends Element { get ownerSVGElement() { for (let n = this.o$p; n?.o$t === 1; n = n.o$p) if (n.o$u === SVG && n.o$q === 'svg') return n; return null; } get viewportElement() { return this.ownerSVGElement; } get className() { const e = this; return { get baseVal() { return attr(e, 'class') ?? ''; }, set baseVal(v) { setAttr(e, 'class', str(v)); }, get animVal() { return attr(e, 'class') ?? ''; } }; } get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
-class SVGGraphicsElement extends SVGElement { getBBox() { const r = isLaid(this) ? sizeAsked(6, this) : null; return r?.length ? new DOMRect(...r) : new DOMRect(0, 0, 0, 0); } getCTM() { return null; } getScreenCTM() { return null; } }
-class SVGSVGElement extends SVGGraphicsElement { createSVGRect() { return new DOMRect(0, 0, 0, 0); } createSVGMatrix() { return new DOMMatrix(); } createSVGPoint() { return new DOMPoint(); } getElementById(id) { return this.querySelector('#' + CSS.escape(id)); } }
+/** What `Gauge.ask` gives as a way. Its class is made with the first one, as `DOMMatrix` comes with what draws: a way that cannot be turned around throws. */
+let Way = null;
+const wayFor = (...a) => {
+  if (Way === null) { Way = class SVGMatrix extends DOMMatrix { inverse() { if (!(this.a * this.d - this.b * this.c)) fail('InvalidStateError', 'this matrix cannot be turned around'); return super.inverse(); } }; define(Way.prototype, Symbol.toStringTag, { value: 'SVGMatrix', configurable: true }); }
+  return new Way(...a);
+};
+const drawnWay = (what, e) => { const m = isLaid(e) ? sizeAsked(what, e) : null; return m?.length ? wayFor(m) : wayFor(); };
+class SVGGraphicsElement extends SVGElement { getBBox() { const r = isLaid(this) ? sizeAsked(6, this) : null; return r?.length ? new DOMRect(...r) : new DOMRect(0, 0, 0, 0); } getCTM() { return drawnWay(8, this); } getScreenCTM() { return drawnWay(7, this); } }
+class SVGSVGElement extends SVGGraphicsElement { createSVGRect() { return new DOMRect(0, 0, 0, 0); } createSVGMatrix() { return wayFor(); } createSVGPoint() { return new DOMPoint(); } getElementById(id) { return this.querySelector('#' + CSS.escape(id)); } }
 class MathMLElement extends Element { get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
 
 /** What elements of HTML, SVG and MathML have in common. */

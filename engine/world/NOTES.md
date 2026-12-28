@@ -229,6 +229,7 @@ page is calm, or packs itself for a picture, all of it is given back.
 - A picture without `width` and `height`, down to three windows from the top, is asked for as `for: "size"`: `../keeper/size.blood` reads PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and
   SVG until it knows both numbers, 256 KB at most, and breaks the load off. The page is told these two and nothing else, and only of what `<img>` could have shown it. No `load` comes from it.
   Nobody waits: until then it is 0, as in a browser that still loads. 200 for one page. Pictures in `data:` are not measured.
+- `getScreenCTM` and `getCTM` give the real way from an element of a drawing to the window (`Page.drawn_way`). Charts turn each move of the mouse around with it; with `null` they stopped in the middle. What is not shown has one, too, as in Chrome.
 - `Range` has the frames of its elements and of all its letters (`rangeFrames` in `js/ranges.js`), also the place between two letters. Unlike Chrome: an inline element gives one frame for each line, not one for each text in it; and a place behind a space that a line swallows is there.
 - Frames of the same website are measured, too, each from the first question about something in it, 24 for one page. Their window is as large as the frame, so `@media`, `vw` and `innerWidth` there are those of the frame.
 - Of 20 recorded pages 8 never ask. Work: NPR 0.9 s in 572 rounds, Stripe 0.44 s in 74, GitHub 0.1 s in 3, all others less. Together 1,013 -> 1,058 MB and 17.0 -> 19.1 s

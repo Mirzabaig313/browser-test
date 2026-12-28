@@ -498,6 +498,9 @@ test "what stands in a drawing says where it is" {
         assert p.rect(r) == .Some(looks.geom.Rect.sized(30.0, 10.0, 20.0, 20.0))
         assert p.rect(g) == .Some(looks.geom.Rect.sized(30.0, 10.0, 20.0, 20.0))
         assert p.drawn_frame(g, true) == .Some(looks.geom.Rect.sized(5.0, 5.0, 10.0, 10.0))
+        assert p.drawn_way(r, false) == .Some(looks.geom.Affine { a: 2.0, d: 2.0, e: 20.0 })
+        assert p.drawn_way(svg, false) == .Some(looks.geom.Affine { a: 2.0, d: 2.0 })
+        assert p.drawn_way(div, false) == .None
     }
 }
 

@@ -148,7 +148,7 @@ class Window extends EventTarget { constructor() { illegal(); } }
  * change this, so each name lies on the window itself, made when its first element comes and gone when a script takes the name.
  */
 const usedNames = new Set();
-const namedInWindow = (k) => { const f = numbered > 0 && boxNamed(document, k); if (f) return viewOf(f); const e = byId(document, k); return e && e.o$u === HTML ? e : allElements(document, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0]; };
+const namedInWindow = (k) => { const f = numbered > 0 && boxNamed(document, k); if (f) return viewOf(f); const e = byId(document, k); return e ? e : allElements(document, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0]; };
 nameThe = (k) => { if (k === '' || k in W) return; usedNames.add(k); define(W, k, { get: () => namedInWindow(k), set(v) { usedNames.delete(k); define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }, configurable: true }); };
 forgetName = (k) => { if (usedNames.has(k) && !(namesGiven.has(k) && namedInWindow(k))) { usedNames.delete(k); const d = Object.getOwnPropertyDescriptor(W, k); if (d?.get) delete W[k]; } };
 expose(Window);

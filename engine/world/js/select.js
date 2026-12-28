@@ -15,7 +15,7 @@ const compile = (text) => {
 const matches = (e, text) => compile(text).test(e, e);
 const select = (text, top, first) => {
   const s = compile(text);
-  if (s.id !== null && top.o$t === 9) { if (first) return byId(top, s.id); return native.tId(numberOf(top), s.id, true).map(nodeAt); }
+  if (s.id !== null && top.o$t === 9 && !top.o$quirks) { if (first) return byId(top, s.id); return native.tId(numberOf(top), s.id, true).map(nodeAt); }
   // Pages ask the same again and again before they change anything.
   if (answersAt !== tally.version) { answersAt = tally.version; answers.clear(); }
   const kept = s.plain ? answers.get(s)?.get(top) : undefined;

@@ -46,6 +46,61 @@ fn Draw.spread_frame(mut d: Draw, path: looks.path.Path, m: looks.geom.Affine) {
     d.frame = .Some(r)
 }
 
+/// From the units around an element of a drawing into its own, and what shares count from inside of it. False: it is not shown, and not `hidden` ones are meant, too.
+fn Page.entered(mut p: Page, c: u32, hidden: bool, before: looks.geom.Affine, whole_w: f32, whole_h: f32) -> (bool, looks.geom.Affine, f32, f32) needs { looks.letters.Letters } {
+    let (m, w, h) = (before, whole_w, whole_h)
+    let look = p.s.any_look(mut p.t, mut p.f, c)
+    if look == 0 && !hidden { return (false, m, w, h) }
+    let k = if look != 0 { p.s.looks[look.to_u64()].own.to_u64() } else { 0u64 }
+    if look != 0 && !hidden && p.s.owns[k].display == looks.css.NONE { return (false, m, w, h) }
+    if look != 0 && p.is_moved(k) { m = m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(c, looks.word.TRANSFORM) is .Some(v) { m = m.after(moves_of(v)) }
+    if p.t.svg_tag(c) == looks.word.SVG {
+        m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
+        let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
+        m = m.after(view)
+        w = vw
+        h = vh
+    }
+    (true, m, w, h)
+}
+
+/// The way from the own units of an element of a drawing to the window, or with `near` only to the closest `<svg>` above it. As in Chrome also for what is
+/// not shown; without a place in the page it goes to the outermost `<svg>`. `.None`: it is no such element.
+pub fn Page.drawn_way(mut p: Page, n: u32, near: bool) -> Option<looks.geom.Affine> needs { looks.letters.Letters } {
+    p.refresh()
+    if n == 0 || n.to_u64() >= p.box_of.len() || !p.t.is_element(n) || p.t.node(n).space != .Svg { return .None }
+    let chain: Vec<u32> = []
+    let at = n
+    while at != 0 && p.t.is_element(at) && p.t.node(at).space == .Svg && p.box_of[at.to_u64()] == 0 {
+        if chain.len() > MOST_DEEP.to_u64() { return .None }
+        chain.push(at)
+        at = p.t.shown_up(at)
+    }
+    let (m, w, h) = (looks.geom.Affine {}, 0.0f32, 0.0f32)
+    let b = if at != 0 && p.t.is_element(at) && p.t.svg_tag(at) == looks.word.SVG { p.box_of[at.to_u64()] } else { 0 }
+    if b != 0 && p.boxes[b.to_u64()].kind == .Picture {
+        let x = p.boxes[b.to_u64()]
+        let e = p.sides(x.look, x.room.whole_w)
+        let inside = shrunk(shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e.b), e.p)
+        let (view, vw, vh) = p.fitted_view(at, inside.w(), inside.h())
+        m = if near { view } else { p.way_to(b).after(looks.geom.Affine.moved(inside.x0, inside.y0)).after(view) }
+        w = vw
+        h = vh
+    } else if chain.len() > 0 && p.t.svg_tag(chain[chain.len() - 1]) == looks.word.SVG { let _ = chain.try_pop() }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let c = chain[i]
+        // What is above an inner `<svg>` does not count for those in it, only its own place and view do.
+        let from = if near && i > 0 && p.t.svg_tag(c) == looks.word.SVG { looks.geom.Affine {} } else { m }
+        let (_, next, nw, nh) = p.entered(c, true, from, w, h)
+        m = next
+        w = nw
+        h = nh
+    }
+    .Some(m)
+}
+
 /// How far an element inside of a drawing reaches, without its lines: `own` in its own units, else in points of the page.
 /// `.None`: it is not in a drawing that is shown. A part of a text counts as the whole text.
 pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rect> needs { looks.letters.Letters } {
@@ -75,19 +130,11 @@ pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rec
     if chain.len() == 0 { p.shapes(mut d, n, State {}, w, h, 0) } else {
         let i = chain.len() - 1
         while i > 0 {
-            let c = chain[i]
-            let look = p.s.any_look(mut p.t, mut p.f, c)
-            if look == 0 { return .None }
-            let k = p.s.looks[look.to_u64()].own.to_u64()
-            if p.s.owns[k].display == looks.css.NONE { return .None }
-            if p.is_moved(k) { m = m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(c, looks.word.TRANSFORM) is .Some(v) { m = m.after(moves_of(v)) }
-            if p.t.svg_tag(c) == looks.word.SVG {
-                m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
-                let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
-                m = m.after(view)
-                w = vw
-                h = vh
-            }
+            let (ok, next, nw, nh) = p.entered(chain[i], false, m, w, h)
+            if !ok { return .None }
+            m = next
+            w = nw
+            h = nh
             i -= 1
         }
         if own { d.unmoved = n; m = looks.geom.Affine {} }

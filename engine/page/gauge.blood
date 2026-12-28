@@ -260,9 +260,10 @@ pub fn Gauge.missing(mut g: Gauge, mut d: owl.world.nodes.Desk, down: f64, again
 }
 pub fn Gauge.know(mut g: Gauge, d: owl.world.nodes.Desk, a: u32, w: u32, h: u32) { if a.to_u64() < d.t.atoms.len() && w <= 100_000 && h <= 100_000 { g.v.w.now.know_size(a, w, h) } }
 /// What a script asks for. `what`: 0 `offset*` and `client*`, 1 the frame, 2 the frames of all its pieces, 3 its content for scrolling,
+/// 7 the way from the units of a drawn element to the window, 8 to the closest `<svg>` above it,
 /// 4 the element at a point of the window of this document, 5 the frames of the bytes from `x` to `y` of a text, -1 for its end. Nothing: it has no box.
 pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x: f64, y: f64) -> Vec<f64> needs { looks.letters.Letters } {
-    if n.to_u64() >= d.t.nodes.len() || (what < 4 && !d.t.is_element(n)) { return [] }
+    if n.to_u64() >= d.t.nodes.len() || ((what < 4 || what > 6) && !d.t.is_element(n)) { return [] }
     std.mem.swap(mut d.t, mut g.v.w.now.t)
     if !g.turn(n) { std.mem.swap(mut d.t, mut g.v.w.now.t); return [] }
     let out: Vec<f64> = match what {
@@ -278,6 +279,7 @@ pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x
         3 => { let s = g.v.w.now.scroll(n); [s.w, s.h] }
         5 => g.letters_at(n, x, y)
         6 => if g.v.w.now.drawn_frame(n, true) is .Some(r) { [r.x0.to_f64(), r.y0.to_f64(), r.w().to_f64(), r.h().to_f64()] } else { [] }
+        7 | 8 => if g.v.w.now.drawn_way(n, what == 8) is .Some(m) { [m.a.to_f64(), m.b.to_f64(), m.c.to_f64(), m.d.to_f64(), m.e.to_f64(), m.f.to_f64()] } else { [] }
         _ => [g.v.w.now.at(x.to_f32(), y.to_f32()).to_f64()]
     }
     std.mem.swap(mut d.t, mut g.v.w.now.t)
