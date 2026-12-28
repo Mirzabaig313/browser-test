@@ -137,6 +137,8 @@ const UNMOVED: (f32, f32) = (0.0, 0.0)
 
 /// Everything about one page: its elements, styles, fonts and boxes.
 pub struct Page {
+    /// Paper gets no backgrounds, but where `print-color-adjust` says `exact`: they are white, and light letters darker.
+    pub spares: bool = false
     pub t: looks.tree.Tree
     pub s: looks.css.Styles
     pub f: looks.letters.Fonts

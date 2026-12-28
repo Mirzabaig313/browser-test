@@ -130,6 +130,7 @@ pub struct Shared {
     pub room: Vec<u8> = []
     /// What a script wants to know of requests and does with them. Nothing without `--for-scripts`.
     pub route: owl.keeper.route.Route = owl.keeper.route.Route {}
+    pub shelf: owl.keeper.shelf.Shelf = owl.keeper.shelf.Shelf {}
     /// Bytes that were taken since the memory of this program was looked at, and whether it has no room for more. Then the page is ended.
     pub taken: u64 = 0
     pub full: bool = false

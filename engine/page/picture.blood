@@ -59,6 +59,17 @@ pub struct View {
     is_fitted: bool = false
     pub sheets: u64 = 0
     pub lost: u64 = 0
+    /// The page is written smaller or larger than it is.
+    pub by: f32 = 1.0
+    /// Only these sheets: from and to, counted from 1. None: all.
+    only: Vec<(u32, u32)> = []
+    /// What each sheet has above and below: a document of its own, or 0, the texts in it that hold the number of the sheet and how many there are, and its marks.
+    edge: u32 = 0
+    counts: Vec<(u32, bool)> = []
+    e: looks.lay.Draw = looks.lay.Draw {}
+    /// The number of each sheet that is written, and how many the page has.
+    numbers: Vec<u32> = []
+    of: u32 = 0
 }
 
 /// Points of the longest picture, and bytes of its file: the keeper takes no longer message.
@@ -85,10 +96,10 @@ pub fn side_of(x: f32) -> f32 { if x >= 1.0 && x <= 90000.0 { x } else { 1.0 } }
 /// Points of a picture or a screen for one of the page.
 pub fn dots_of(x: f32) -> f32 { if x >= 1.0 && x <= 4.0 { x } else { 1.0 } }
 
-/// Begins. `w` and `h`: the window.
-pub fn begin(mut d: owl.world.nodes.Desk, w: f32, h: f32) -> View {
+/// Begins. `w` and `h`: the window. `scripts`: those of the page run, so what is there for others is not shown.
+pub fn begin(mut d: owl.world.nodes.Desk, w: f32, h: f32, scripts: bool) -> View {
     let t = std.mem.replace(mut d.t, looks.tree.Tree.none())
-    let s = looks.css.Styles.new(looks.css.Screen { w: side_of(w), h: side_of(h) }, mut t)
+    let s = looks.css.Styles.new(looks.css.Screen { w: side_of(w), h: side_of(h), scripts }, mut t)
     let p = looks.lay.Page.new(move t, move s)
     // It is drawn once, so the files of pictures can go as soon as their points are there.
     p.once = true
@@ -110,7 +121,92 @@ pub fn View.margin(mut v: View, w: f32, h: f32, m: [f32; 4]) {
     v.paper_w = w
     v.paper_h = h
     v.margins = m
-    v.w.now.set_window(side_of((w / 0.75).round()), side_of((h / 0.75).round()))
+    v.w.now.set_window(side_of((w / 0.75 / v.by).round()), side_of((h / 0.75 / v.by).round()))
+}
+/// Backgrounds are left out, in the page and its frames.
+pub fn View.spare(mut v: View) {
+    v.w.now.spares = true
+    for i in 0..v.frames.len() { if v.w.turn_to(v.frames[i].1) { v.w.now.spares = true } }
+    let _ = v.w.turn_to(looks.tree.PAGE)
+}
+/// Only some of the sheets are written: "2 5 7 7" are those from 2 to 5 and 7.
+pub fn View.choose_sheets(mut v: View, list: [u32]) { for i in 0..list.len / 2 { v.only.push((list[i * 2], list[i * 2 + 1])) } }
+
+/// The style of what is around a sheet, before that of the script. It gives the places that were measured in Chrome 161: 20 points from the edge, one thing
+/// beside the other, and letters so small that a script which names no size sees none.
+const EDGES: str = "html { font: 1px sans-serif } body { margin: 0; height: 100vh; display: flex; flex-direction: column; justify-content: space-between } #header, #footer { display: flex; flex: none } #header { padding-top: 20px } #footer { padding-bottom: 20px }\n"
+/// Where the script gives nothing for one of the two.
+const USUAL_ABOVE: str = "<div style='font-size:8pt;width:100%;display:flex;white-space:nowrap'><span class=date style='margin-left:24pt'></span><span class=title style='flex:1;text-align:center;margin:0 24pt 0 29pt;overflow:hidden;text-overflow:ellipsis'></span></div>"
+const USUAL_BELOW: str = "<div style='font-size:8pt;width:100%;display:flex;white-space:nowrap'><span class=url style='flex:1;margin:0 24pt;overflow:hidden;text-overflow:ellipsis'></span><span style='margin-right:24pt'><span class=pageNumber></span>/<span class=totalPages></span></span></div>"
+/// What each sheet has above and below, as a script wrote it. It is a document of its own with nothing of the page in it; no address in it is
+/// asked for, and where it is drawn no scripts run. `words`: for the classes `date`, `title` and `url`. After `margin`. Gives its number, or 0.
+pub fn View.edges(mut v: View, mut d: owl.world.nodes.Desk, above: [u8], below: [u8], words: Vec<Vec<u8>>) -> u32 {
+    if v.edge != 0 || !(v.paper_w > 0.0) { return 0 }
+    let root = d.of_script(9, 0, 0)
+    if root == 0 { return 0 }
+    let html = make(mut d, "html", root)
+    let body = make(mut d, "body", html)
+    let sheet = std.bytes.of_str(EDGES)
+    for i in 0u64..2 {
+        let to = make(mut d, "div", body)
+        if to == 0 { return 0 }
+        d.t.set_attr(to, "id", if i == 0 { "header" } else { "footer" })
+        let own = if i == 0 { above } else { below }
+        let usual = if i == 0 { USUAL_ABOVE } else { USUAL_BELOW }
+        if !(if own.len > 0 { read_in(mut d, own, "h:div", to) } else { read_in(mut d, std.bytes.of_str(usual), "h:div", to) }) { return 0 }
+    }
+    let all: Vec<u32> = []
+    d.t.all_below(body, mut all)
+    let names: Vec<u32> = []
+    for x in ["date", "title", "url", "pageNumber", "totalPages"] { names.push(d.t.atoms.add(x)) }
+    for n in all {
+        // What was in an element that has its text from here is gone.
+        if !d.t.is_element(n) || d.t.document_of(n) != root { continue }
+        if d.t.tag(n) == looks.word.STYLE { sheet.push_bytes(d.t.all_text(n)); sheet.push(10); continue }
+        let which = names.len()
+        for c in d.t.classes_of(n) { for i in 0..names.len() { if names[i] == c { which = i } } }
+        if which == names.len() { continue }
+        let left = d.t.steps()
+        while d.t.first[n.to_u64()] != 0 && left > 0 { left -= 1; let x = d.t.first[n.to_u64()]; d.t.take_out(x) }
+        let text = if which < words.len() { d.text(words[which]) } else { d.text(std.bytes.of_str("0")) }
+        if text == 0 { continue }
+        d.t.add(n, text)
+        if which >= 3 { v.counts.push((text, which == 3)) }
+    }
+    std.mem.swap(mut d.t, mut v.w.now.t)
+    let screen = v.w.now.s.sheets.screen
+    let (w, h) = v.full()
+    screen.w = side_of((w / 0.75).round())
+    screen.h = side_of((h / 0.75).round())
+    if v.w.open(root, screen) && v.w.turn_to(root) {
+        v.w.now.f.tells = true
+        v.e.l.tells = true
+        v.w.now.spares = true
+        v.w.now.add_sheet(1, sheet, [], 0)
+        v.edge = root
+    }
+    let _ = v.w.turn_to(looks.tree.PAGE)
+    std.mem.swap(mut d.t, mut v.w.now.t)
+    v.edge
+}
+fn make(mut d: owl.world.nodes.Desk, name: str, up: u32) -> u32 {
+    if up == 0 { return 0 }
+    let a = d.t.atoms.add(name)
+    let n = d.of_script(1, a, 0)
+    if n != 0 { d.t.add(up, n) }
+    n
+}
+/// The whole sheet in points of the file.
+priv fn View.full(v: View) -> (f32, f32) { (v.paper_w + v.margins[1] + v.margins[3], v.paper_h + v.margins[0] + v.margins[2]) }
+/// Draws what is around the sheet `number`. The tree is with the documents.
+priv fn View.draw_edge(mut v: View, number: u32, of: u32) needs { looks.letters.Letters } {
+    if !v.w.turn_to(v.edge) { return }
+    for (n, own) in v.counts { v.w.now.set_text(n, std.bytes.of_str("${if own { number } else { of }}")) }
+    v.w.now.refresh()
+    let k = looks.pdf.SCALE
+    let (w, h) = (v.w.now.s.sheets.screen.w.to_u64() * k, v.w.now.s.sheets.screen.h.to_u64() * k)
+    v.w.now.draw_at(mut v.e, w, h, 0.0, 0.0, k.to_f32())
+    let _ = v.w.turn_to(looks.tree.PAGE)
 }
 /// Shown as if it went on paper, or not, whatever it is drawn for. Before anything is read.
 pub fn View.medium(mut v: View, print: bool) { v.w.now.s.sheets.screen.print = print }
@@ -336,7 +432,7 @@ priv fn View.choose_paper(mut v: View) needs { looks.letters.Letters } {
 }
 
 /// Writes the next sheet. How many are left; none: `take` gives the file.
-priv fn View.print(mut v: View) -> u64 fails { owl.world.jsc.Refused } {
+pub fn View.print(mut v: View, mut d: owl.world.nodes.Desk) -> u64 needs { looks.letters.Letters } fails { owl.world.jsc.Refused } {
     if v.pdf.len() == 0 {
         v.d.l.finish()
         let k = looks.pdf.SCALE.to_f32()
@@ -346,8 +442,25 @@ priv fn View.print(mut v: View) -> u64 fails { owl.world.jsc.Refused } {
         let high = (v.paper_h / v.paper_w * v.wide.to_f32()).floor().to_u64()
         let (tops, more) = looks.pdf.cuts(v.d.l, v.high, high, forced, keeps)
         v.is_cut = v.is_cut || more || v.d.l.is_cut
+        v.of = tops.len().to_u32()
+        let some: Vec<(u64, u64)> = []
+        for i in 0..tops.len() {
+            let n = i.to_u32() + 1
+            if v.only.len() == 0 || v.only.any({ x => n >= x.0 && n <= x.1 }) { some.push(tops[i]); v.numbers.push(n) }
+        }
+        if some.len() == 0 { fail owl.world.jsc.Refused { why: "none of these sheets is there: the page has only ${v.of}" } }
+        tops = some
         v.pdf.push(looks.pdf.Writer.start(v.paper_w, v.paper_h, v.wide, tops))
         v.pdf[0].margins(v.margins)
+    }
+    if v.edge != 0 {
+        if v.pdf[0].sheet_now() is .Some(i) {
+            std.mem.swap(mut d.t, mut v.w.now.t)
+            v.draw_edge(v.numbers[i], v.of)
+            std.mem.swap(mut d.t, mut v.w.now.t)
+            v.e.l.finish()
+            v.pdf[0].around(mut v.e.l)
+        } else { v.pdf[0].around_over(v.e.l) }
     }
     let left = v.pdf[0].next(mut v.d.l)
     if v.pdf[0].out.len() > MOST_BYTES { fail owl.world.jsc.Refused { why: "the PDF is larger than ${MOST_BYTES / 1_000_000} MB" } }
@@ -367,6 +480,8 @@ pub fn View.draw(mut v: View, mut d: owl.world.nodes.Desk, whole: bool, part: u6
     let out: Vec<(u32, u32, Vec<u8>, Vec<u8>, u32)> = []
     let all: Vec<u32> = [looks.tree.PAGE]
     for (_, root) in v.frames { all.push(root) }
+    // Numbers are as wide as they will be, so the files are those that are needed.
+    if v.edge != 0 { v.draw_edge(1, 1); all.push(v.edge) }
     for root in all {
         if !v.w.turn_to(root) { continue }
         for a in std.mem.replace(mut v.w.now.wanted, []) { let s = v.w.now.t.atoms.text(a); out.push((0, a, looks.css.address_of(s).to_vec(), looks.css.sheet_of(s).to_vec(), root)) }
@@ -448,25 +563,28 @@ pub fn View.file(mut v: View, mut d: owl.world.nodes.Desk, font: bool, a: u32, r
 
 /// Reads SVG into a tree of its own, with the parser for HTML: it knows SVG inside of a page. 0: there is no room.
 fn read_drawing(mut d: owl.world.nodes.Desk, text: [u8]) -> u32 {
-    let (doc, top) = marrow.inside_of(text, "h:div", false, false)
-    if doc.node_count() > marrow.MOST_NODES { return 0 }
     let to = d.of_script(9, 0, 0)
-    if to == 0 { return 0 }
+    if to == 0 || !read_in(mut d, text, "h:div", to) { return 0 }
+    to
+}
+/// Reads HTML into the node `to`. False: there is no room.
+fn read_in(mut d: owl.world.nodes.Desk, text: [u8], context: str, to: u32) -> bool {
+    let (doc, top) = marrow.inside_of(text, context, false, false)
+    if doc.node_count() > marrow.MOST_NODES { return false }
     let g = owl.world.grow.begin(move doc, top, to)
     let answer = to
     loop {
         let (why, n) = owl.world.grow.run(mut g, mut d, answer, 0)
-        if why == owl.world.grow.OVER { return to }
+        if why == owl.world.grow.OVER { return true }
         // Nobody needs to hear of anything here. What is in a template goes where the template is.
         if why == owl.world.grow.MADE && n != 0 { d.t.add(g.top(), n) }
         answer = if n != 0 { n } else { to }
     }
-    to
+    true
 }
 
 /// Paints the next rows into the file. How many are left; none: `take` gives the file.
 pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused } {
-    if v.paper_w > 0.0 { return v.print()? }
     let (w, h) = (v.d.l.w, v.d.l.h)
     if v.png.len() == 0 && v.jpeg.len() == 0 {
         if v.small { if looks.jpeg.Writer.start_at(w, h, v.quality) is .Some(f) { v.jpeg.push(f) } }

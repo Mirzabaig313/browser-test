@@ -110,6 +110,20 @@ pub fn Page.draw_at(mut p: Page, mut d: Draw, w: u64, h: u64, x: f32, y: f32, k:
     d.l.place = looks.geom.Affine {}
 }
 
+/// Letters that would hardly be seen on white, darker by a third of the full light. As in Chrome this begins where a colour is nearer to white than
+/// one that lacks a whole channel.
+fn on_white(ink: u32) -> u32 {
+    let far = 0u32
+    let most = 0u32
+    for by in [0u32, 8, 16] { let c = ink >> by & 255; far += (255 - c) * (255 - c); most = std.num.max(most, c) }
+    if far > 65025 || most == 0 { return ink }
+    let light = most.to_f32() / 255.0
+    let k = std.f32.max(light - 0.33, 0.0) / light
+    let out = ink & 0xFF000000
+    for by in [0u32, 8, 16] { out = out | (((ink >> by & 255).to_f32() * k).round().to_u32() << by) }
+    out
+}
+
 /// The background of the page is that of its root or, if that has none, of its body.
 fn Page.ground(mut p: Page, mut d: Draw, w: u64, h: u64, s: State) needs { looks.letters.Letters } {
     let b = p.root
@@ -122,7 +136,7 @@ fn Page.ground(mut p: Page, mut d: Draw, w: u64, h: u64, s: State) needs { looks
     }
     d.canvas = b
     let x = p.boxes[b.to_u64()]
-    if p.text_of(x.look).hidden { return }
+    if p.text_of(x.look).hidden || (p.spares && !p.text_of(x.look).exact) { return }
     let all = looks.geom.Rect.sized(0.0, 0.0, w.to_f32(), h.to_f32())
     let o = p.s.looks[x.look.to_u64()].own.to_u64()
     d.l.place = looks.geom.Affine {}
@@ -416,6 +430,11 @@ fn Page.decorate(mut p: Page, mut d: Draw, b: u32, look: u32, r: looks.geom.Rect
     let o = p.s.owns[k]
     let current = p.text_of(look).color
     let back = o.back.over(current)
+    if p.spares && !p.text_of(look).exact {
+        // White, as something may lie below it.
+        if back >> 24 != 0 || p.has_pictures(o.backs[0]) { back = 0xFFFFFFFF }
+        o.backs[0] = 0
+    }
     let has_border = e.b[0] > 0.0 || e.b[1] > 0.0 || e.b[2] > 0.0 || e.b[3] > 0.0
     let has_line = o.outline_style != 0 && o.outline > 0.0
     if back >> 24 == 0 && !has_border && o.backs[0] == 0 && o.shadows == 0 && !has_line { return }
@@ -1309,7 +1328,7 @@ fn Page.shaded(mut p: Page, mut d: Draw, c: Tok, s: State) needs { looks.letters
             d.end_group(floor)
         }
     }
-    p.word(mut d, c.a, t, c.x, c.y, s.ink ?? fill_of(t), s)
+    p.word(mut d, c.a, t, c.x, c.y, s.ink ?? (if p.spares && !t.exact { on_white(fill_of(t)) } else { fill_of(t) }), s)
 }
 
 fn Page.all_rules(mut p: Page, mut d: Draw, from: u64, to: u64, s: State, through: bool) needs { looks.letters.Letters } {

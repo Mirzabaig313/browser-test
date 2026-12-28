@@ -436,3 +436,40 @@ test "what is done with a request" {
     assert o.what == .Answer && o.status == 404 && o.body is .Some(b) && b == b"no"
     for bad in [r#"{"do":"other"}"#, r#"{"do":"answer","status":99}"#, r#"{"do":"answer","base64":"%"}"#, r#"{}"#] { assert (try owl.keeper.route.read_order(std.json.Cursor.new(bad))) is .Err(_) }
 }
+
+fn head_of(kind: str, how: str) -> Vec<owl.keeper.rules.Line> {
+    let l: Vec<owl.keeper.rules.Line> = [owl.keeper.rules.Line { name: "content-type", value: kind.clone() }]
+    if how.len() > 0 { l.push(owl.keeper.rules.Line { name: "content-disposition", value: how.clone() }) }
+    l
+}
+fn called(how: str, kind: str, url: str, wanted: str) -> str { owl.keeper.shelf.name_of(url, head_of(kind, how), wanted) }
+
+test "what a file is called" {
+    let u = "http://a.example/x"
+    assert called("attachment; filename=\"plain name.txt\"", "", u, "other") == "plain name.txt"
+    assert called("attachment; filename*=UTF-8''a%20x.txt; filename=old.txt", "", u, "") == "a x.txt"
+    assert called("attachment; filename=old.txt; filename*=UTF-8''new.txt", "", u, "") == "new.txt"
+    assert called("attachment; filename=\"a;b=c.txt\"", "", u, "") == "a;b=c.txt"
+    // Never a folder, never hidden, whoever says it.
+    assert called("attachment; filename=\"../../up/evil.sh\"", "", u, "") == "_.._up_evil.sh"
+    assert called("attachment; filename=\"/etc/passwd\"", "", u, "") == "_etc_passwd"
+    for x in ["..", ".", "...", "", " ", "./", "../", "a/../b"] {
+        for says in [false, true] {
+            let n = called(if says { "attachment; filename=\"$x\"" } else { "" }, "", "http://a.example/$x", x)
+            assert n.len() > 0 && !n.contains("/") && !n.starts_with(".")
+        }
+    }
+    assert called("", "application/pdf", "http://a.example/one/two.pdf?x=/y#z", "") == "two.pdf"
+    assert called("", "text/html; charset=utf-8", "http://a.example/list", "") == "list.html"
+    assert called("", "text/plain", "http://a.example/", "") == "download.txt"
+    assert called("", "", "http://a.example/", "${"x".repeat(5000)}").len() <= 200
+}
+
+test "what is a file and no page" {
+    assert owl.keeper.shelf.is_file(200, head_of("text/html", "attachment"))
+    assert owl.keeper.shelf.is_file(200, head_of("text/html", "ATTACHMENT; filename=a"))
+    assert owl.keeper.shelf.is_file(200, head_of("application/zip", ""))
+    assert !owl.keeper.shelf.is_file(200, head_of("text/html", ""))
+    assert !owl.keeper.shelf.is_file(200, head_of("text/html", "inline; filename=a.html"))
+    assert !owl.keeper.shelf.is_file(404, head_of("text/html", "attachment"))
+}

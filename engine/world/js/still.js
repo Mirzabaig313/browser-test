@@ -65,7 +65,7 @@ const packPage = (e, numbers, paper) => {
     onPaper = paper ?? null;
     const roots = []; lendTo(1, roots); for (const [n, l, t] of moved) native.kScroll(n, l, t); for (const i of under) native.kOver(i);
     for (const [url, b] of blobs) if (b.size <= VIEW_FILE && /^(image\/|font\/|text\/css|$)/i.test(b.type)) native.kFile(url, b.type, b.o$b);
-    const about = stringify({ window: win.size(), base: document.o$base(), set: document.o$set, sheets: roots.map((i) => viewSheets(nodeAt(i))), bases: roots.map((i) => docOf(nodeAt(i)).o$base()) }), f = tally.focus?.o$c ? tally.focus : null;
+    const about = stringify({ title: paper ? document.title : undefined, window: win.size(), base: document.o$base(), set: document.o$set, sheets: roots.map((i) => viewSheets(nodeAt(i))), bases: roots.map((i) => docOf(nodeAt(i)).o$base()) }), f = tally.focus?.o$c ? tally.focus : null;
     return native.kPack(roots.join(' '), e?.o$i ?? 0, f?.o$i ?? 0, !!f && focusSeen(), about, [...(numbers ? items.flatMap((x, i) => withTwins(x).map((t) => `${t.o$i} ${i}`)) : e ? withTwins(e).slice(1).map((t) => `${t.o$i} ${STANDS_IN}`) : []), ...spots.map((x, i) => `${numberOf(x)} ${SPOT + i}`)].join(' '));
   } finally { onPaper = null; native.kEnd(); }
 };

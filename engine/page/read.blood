@@ -8,6 +8,8 @@ pub struct Reader {
     inrow: Vec<u32> = []
     special: Vec<u32> = []
     heads: Vec<u32> = []
+    /// Scripts of the page do not run, so it shows what is in `noscript`.
+    pub shows: bool = false
     /// Atoms: br, li, tr, td, th, dialog, noscript, img.
     tags: [u32; 8] = [0; 8]
     /// Atoms: hidden, popover, open, role, contenteditable, style, alt.
@@ -161,7 +163,7 @@ priv fn Lines.edge(mut l: Lines) { if !l.fresh { l.ending = true } }
 priv fn Reader.kind_of(r: Reader, d: owl.world.nodes.Desk, n: u32) -> u8 {
     let x = d.t.nodes[n.to_u64()]
     if d.is_held(n) { return 3 }
-    if d.is_silent(x.name) || x.name == r.tags[6] { return 2 }
+    if d.is_silent(x.name) || (x.name == r.tags[6] && !r.shows) { return 2 }
     let hot = r.is_hot(x.name, 1) || (x.id != 0 && r.is_hot(x.id, 2))
     let open = false
     for i in 0u64..d.t.attr_count(n) {

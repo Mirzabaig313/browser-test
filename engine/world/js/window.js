@@ -21,6 +21,15 @@ const goTo = (url, post, how) => {
   fire(W, 'beforeunload', { cancelable: true }, W.BeforeUnloadEvent); fireAs(W, document, 'pagehide', { persisted: false }, PageTransitionEvent); fireAs(W, document, 'unload'); saveStores();
   leaving = true; say({ do: 'move', url, kind: post?.kind }, post?.body);
 };
+/** A link with `download`: what is there is kept as a file, and the page stays. False: it is a place to go to, as for every address of another website. */
+const keepFile = (d, url, name) => {
+  const near = /^(blob|data):/i.test(url); if (!near && (!/^https?:/i.test(url) || native.url(url)?.[10] !== native.url(d.o$base())?.[10] || native.url(url)?.[10] !== location.origin)) return false;
+  if (d.o$box?.flags && !d.o$box.flags.has('allow-downloads')) { log('warn', `a frame may not have files kept: ${url.slice(0, 100)}`); return true; }
+  if (!near) { say({ do: 'file', url, name }); return true; }
+  const j = nearby(url, 'file'); if (!j || j.error !== undefined) { log('warn', `the file ${name || 'without a name'} could not be kept: ${j?.error ?? 'nothing is there'}`); return true; }
+  if (j.body.byteLength > 3e7) { log('warn', `the file ${name || 'without a name'} is too large to be kept: over 30 MB`); return true; }
+  say({ do: 'file', url: url.slice(0, 200), name, type: j.head.find((h) => lower(h[0]) === 'content-type')?.[1] ?? '' }, new Uint8Array(j.body)); return true;
+};
 /** A window of its own, which the keeper opens as a tab. As in a browser, only what a person did leads to one: here the agent, once for each time it acts. */
 const newWindow = (url) => {
   if (live && /^about:blank$/i.test(url)) { live.window(url); return; }
@@ -131,7 +140,7 @@ const isFarLink = (e) => {
     firstAt = tally.version; firstLinks = new Set(); let letters = 0;
     for (let n = document.body; n && letters < 2000;) {
       if (n.o$t === 3) { const l = n.o$s.trim().length; if (l) letters += Math.max(l, 40); } else if (is(n, 'a', 'area')) firstLinks.add(n);
-      n = n.o$t === 1 && is(n, 'script', 'style', 'noscript', 'template', 'svg') ? past(n, document) : after(n, document);
+      n = n.o$t === 1 && (is(n, 'script', 'style', 'template', 'svg') || (is(n, 'noscript') && !win.plain)) ? past(n, document) : after(n, document);
     }
   }
   return !firstLinks.has(e) && rootOf(e) === document && (join(attr(e, 'href') ?? '', document.o$base()) ?? '').startsWith(location.origin + '/');

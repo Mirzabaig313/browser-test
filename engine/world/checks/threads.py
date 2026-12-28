@@ -46,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
 # 223, 145 and 175 MB. Three limits of their own, with a sixth more; all others are the same on both systems.
 if sys.platform == "linux":
     for name, size in (("bytes", 260), ("drop", 170), ("endless", 205)): PAGES[name] = PAGES[name][:4] + (size,)
+# No function of a Mac's JavaScriptCore ends WebAssembly that computes, also when it calls something: there the page ends and says so.
+if sys.platform == "darwin": PAGES["wasm"] = PAGES["wasm"][:1] + (None,) + PAGES["wasm"][2:]
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); bad = 0
 for name, (_, want, more, most, size) in PAGES.items():
     if len(sys.argv) > 2 and name not in sys.argv[2:]: continue

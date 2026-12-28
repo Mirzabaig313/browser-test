@@ -652,7 +652,7 @@ const press = (e) => {
   if (is(e, 'button')) { const id = attr(e, 'popovertarget') ?? attr(e, 'commandfor'), to = id && byId(e.o$d, id); if (to) { const how = lower(attr(e, 'popovertargetaction') ?? attr(e, 'command') ?? 'toggle'); if (how === 'show-modal') to.showModal?.(); else if (how === 'close') to.close?.(); else if (how.startsWith('show')) { if (!to.o$x?.popover) to.showPopover?.(); } else if (how.startsWith('hide')) { if (to.o$x?.popover) to.hidePopover?.(); } else if (how.startsWith('toggle')) to.togglePopover?.(); } }
 };
 const DEEDS = {
-  a: { act(e, event) { const beside = event.metaKey || event.shiftKey || event.ctrlKey; if (!hasWindow(e.o$d)) return; const h = attr(e, 'href') ?? e.o$a[findAttrNS(e, XLINK, 'href') + 1], u = join(h, e.o$d.o$base()); if (u) leadTo(e.o$d, beside ? '_blank' : attr(e, 'target'), u, undefined, undefined, true); } },
+  a: { act(e, event) { const beside = event.metaKey || event.shiftKey || event.ctrlKey; if (!hasWindow(e.o$d)) return; const h = attr(e, 'href') ?? e.o$a[findAttrNS(e, XLINK, 'href') + 1], u = join(h, e.o$d.o$base()); if (u && !(hasAttr(e, 'download') && keepFile(e.o$d, u, attr(e, 'download')))) leadTo(e.o$d, beside ? '_blank' : attr(e, 'target'), u, undefined, undefined, true); } },
   button: { act: press },
   input: {
     before(e) { if (e.type === 'checkbox') { const was = { on: e.o$x?.on, half: e.indeterminate }; setOn(e, !isOn(e)); e.indeterminate = false; return was; } if (e.type === 'radio') { const was = { radio: radios(e).find(isOn) ?? null, on: isOn(e) }; setOn(e, true); return was; } return null; },

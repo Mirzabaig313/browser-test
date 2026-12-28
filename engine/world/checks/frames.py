@@ -80,7 +80,7 @@ if not ONLY or "text" in ONLY:
     check("what the agent reads", want in out and "## In the frame" in out and out.index("first") < out.index("(frame: /deep/c.html)") < out.index("third") < out.index("(end of the frame)") < out.rindex("(end of the frame)") < out.index("after"), out)
     out, _, _ = run("/hostile.html"); check("what the agent reads of closed ones", "(frame: http://localhost:1/x)" in out and "inline" in out and "never" not in out and "(frame: data:)" in out and "<p>data" not in out, out)
 if not ONLY or "loop" in ONLY:
-    sizes = [run(f"/loop.html?n={n}", "done")[2].get("page_most_mb", 999) for n in (20, 400)]; check(f"made and dropped: 20 take {sizes[0]} MB, 400 take {sizes[1]} MB", sizes[1] < sizes[0] + 6)
+    sizes = [run(f"/loop.html?n={n}", "done")[2].get("page_most_mb", 999) for n in (20, 400)]; check(f"made and dropped: 20 take {sizes[0]} MB, 400 take {sizes[1]} MB", 0 < sizes[1] < sizes[0] + 6)
 if not ONLY or "row" in ONLY:
     # One after the other with nothing between them but `load`: each must not hold the one before.
     code = """(async()=>{for(let i=0;i<200;i++){const e=document.createElement('iframe');e.srcdoc='<script>1</'+'script>';const l=new Promise(y=>e.onload=y);document.body.append(e);await l;e.contentWindow.big=new Array(2e4).fill(1.5);e.remove()}return 'done'})()"""

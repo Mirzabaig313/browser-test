@@ -45,7 +45,15 @@ pub struct Writer {
     pub lost: u64 = 0
     pub is_cut: bool = false
     is_done: bool = false
+    /// The object with the fonts and pictures that is meant now, and what belongs to the other list: see `around`.
+    uses: u64 = 3
+    other: Other = Other {}
+    /// What goes around the next sheet, or 0; and the pictures in it by what they show, as the marks are others for each sheet.
+    edge: u64 = 0
+    same: std.Map<u64, u64> = std.Map.new()
 }
+/// Letters and pictures are numbered by their list, so a second list has numbers of its own.
+priv struct Other { codes: Vec<u32> = [], used: Vec<u32> = [], known: std.Map<u64, u64> = std.Map.new(), painted: Vec<bool> = [], uses: u64 = 0 }
 
 /// What is written for one sheet, or for a part that is put down as one.
 priv struct Ink {
@@ -96,6 +104,39 @@ pub fn Writer.start(w: f32, h: f32, wide: u64, tops: Vec<(u64, u64)>) -> Writer 
 
 /// White around each sheet: above, on the right, below and on the left, in points of the file.
 pub fn Writer.margins(mut p: Writer, m: [f32; 4]) { p.full = [p.w + m[1] + m[3], p.h + m[0] + m[2]]; p.from = [m[3], m[2]] }
+
+/// Is there a sheet that `next` writes now? Its number, counted from 0.
+pub fn Writer.sheet_now(p: Writer) -> Option<u64> { if p.is_done || p.sheets.len() >= p.tops.len() || (p.out.len() > MOST_BYTES && p.sheets.len() > 0) { .None } else { .Some(p.sheets.len()) } }
+
+/// What is in the margins of the next sheet, over what the sheet itself shows, as in Chrome: another list, as large as the whole sheet. Always the same one.
+pub fn Writer.around(mut p: Writer, mut l: looks.list.List) {
+    if p.other.uses == 0 { p.other.uses = p.reserve() }
+    p.exchange()
+    p.painted = to_paint(l)
+    p.known = std.Map.new()
+    let c = Ink { area: looks.geom.IRect { x0: 0, y0: 0, x1: l.w.to_i32(), y1: l.h.to_i32() } }
+    let top = std.mem.replace(mut p.top, 0.0)
+    let area = c.area
+    p.marks(mut c, mut l, area)
+    p.top = top
+    p.edge = p.form(c, "", "/Matrix[${p.full[0] / std.num.max(l.w, 1).to_f32()} 0 0 ${-p.full[1] / std.num.max(l.h, 1).to_f32()} 0 ${p.full[1]}]")
+    p.exchange()
+}
+/// After the last sheet, before `next` ends the file.
+pub fn Writer.around_over(mut p: Writer, l: looks.list.List) {
+    if p.other.uses == 0 || p.is_done { return }
+    p.exchange()
+    p.resources(l)
+    p.exchange()
+    p.other = Other {}
+}
+priv fn Writer.exchange(mut p: Writer) {
+    std.mem.swap(mut p.codes, mut p.other.codes)
+    std.mem.swap(mut p.used, mut p.other.used)
+    std.mem.swap(mut p.known, mut p.other.known)
+    std.mem.swap(mut p.painted, mut p.other.painted)
+    std.mem.swap(mut p.uses, mut p.other.uses)
+}
 
 pub fn Writer.many(p: Writer) -> u64 { p.sheets.len() }
 
@@ -155,6 +196,7 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
     let area = looks.geom.IRect { x0: 0, y0: top.to_i32(), x1: l.w.to_i32(), y1: end.to_i32() }
     p.top = top.to_f32()
     let c = Ink {}
+    if p.edge > 0 { say(mut c.text, "q\n") }
     put(mut c.text, p.k, 7)
     say(mut c.text, "0 0 ")
     put(mut c.text, -p.k, 7)
@@ -176,6 +218,20 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
     }
     p.box(mut c, area)
     say(mut c.text, "W n\n")
+    p.marks(mut c, mut l, area)
+    if p.edge > 0 { say(mut c.text, "Q /X${p.edge} Do\n"); p.edge = 0 }
+    let (text, sheet) = (p.reserve(), p.reserve())
+    p.stream(text, "", c.text, false)
+    p.object(sheet)
+    say(mut p.out, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
+    put(mut p.out, p.full[0], 2)
+    put(mut p.out, p.full[1], 2)
+    say(mut p.out, "]/Resources 3 0 R/Contents $text 0 R>>\nendobj\n")
+    p.sheets.push(sheet)
+}
+
+/// Writes all marks that touch `area`.
+priv fn Writer.marks(mut p: Writer, mut c: Ink, mut l: looks.list.List, area: looks.geom.IRect) {
     let up: Vec<Ink> = []
     let (i, n) = (0u64, l.ops.len())
     while true {
@@ -216,14 +272,6 @@ priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) 
         }
     }
     while up.try_pop() is .Some(outer) { let inner = std.mem.replace(mut c, outer); p.put_down(mut c, inner) }
-    let (text, sheet) = (p.reserve(), p.reserve())
-    p.stream(text, "", c.text, false)
-    p.object(sheet)
-    say(mut p.out, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
-    put(mut p.out, p.full[0], 2)
-    put(mut p.out, p.full[1], 2)
-    say(mut p.out, "]/Resources 3 0 R/Contents $text 0 R>>\nendobj\n")
-    p.sheets.push(sheet)
 }
 
 priv fn ground(op: looks.list.Op) -> Option<(looks.geom.IRect, u32)> {
@@ -240,17 +288,23 @@ priv fn belongs(l: looks.list.List, w: u32, seen: u64, high: u64) -> bool {
 
 /// What was written apart goes down as one.
 priv fn Writer.put_down(mut p: Writer, mut c: Ink, inner: Ink) {
+    let n = p.form(inner, "/Group<</S/Transparency/I true>>", "")
+    say(mut c.text, "q ")
+    p.how(mut c, inner.alpha, inner.blend)
+    say(mut c.text, "/X$n Do Q\n")
+}
+
+/// Marks that are put down as one. The number of the object.
+priv fn Writer.form(mut p: Writer, inner: Ink, group: str, place: str) -> u64 {
     let n = p.reserve()
     let head: Vec<u8> = []
-    say(mut head, "/Type/XObject/Subtype/Form/Group<</S/Transparency/I true>>/Resources 3 0 R/BBox[")
+    say(mut head, "/Type/XObject/Subtype/Form$group$place/Resources ${p.uses} 0 R/BBox[")
     let a = inner.area
     for v in [a.x0.to_f32(), a.y0.to_f32() - p.top, a.x1.to_f32(), a.y1.to_f32() - p.top] { put(mut head, v, 1) }
     head.push(']')
     p.stream(n, std.text.from_utf8_lossy(head), inner.text, false)
     p.objects.push(n)
-    say(mut c.text, "q ")
-    p.how(mut c, inner.alpha, inner.blend)
-    say(mut c.text, "/X$n Do Q\n")
+    n
 }
 
 /// Its place in `BLENDS`. What only adds up or masks has no name in PDF.
@@ -519,8 +573,18 @@ priv fn Writer.picture(mut p: Writer, l: looks.list.List, n: u32, m: looks.geom.
     .Some(o)
 }
 
-/// Writes points as an object, as JPEG when they have many colours. Their cover is a picture of its own.
+/// Writes points as an object, once for each sheet that shows them around it.
 priv fn Writer.points(mut p: Writer, x: looks.pixels.Pixels) -> u64 {
+    if p.uses == 3 { return p.write_points(x) }
+    let sum = x.w << 32 | x.h
+    for v in x.data { sum = looks.atoms.join(sum, v.to_u64()) }
+    if p.same.lookup(sum) is .Some(n) { return n }
+    let n = p.write_points(x)
+    p.same.insert(sum, n)
+    n
+}
+/// As JPEG when they have many colours. Their cover is a picture of its own.
+priv fn Writer.write_points(mut p: Writer, x: looks.pixels.Pixels) -> u64 {
     let n = p.reserve()
     let (cover, mask) = ("", 0u64)
     if !x.is_opaque {
@@ -613,8 +677,8 @@ priv fn Writer.word(mut p: Writer, mut c: Ink, l: looks.list.List, n: u64) {
     c.last = if is_level { .Some((m.e + pen * m.a, m.f, size)) } else { .None }
 }
 
-/// The fonts, what all sheets use, and the end of the file.
-priv fn Writer.end(mut p: Writer, l: looks.list.List) {
+/// The fonts and all else that marks use, for the object `uses`.
+priv fn Writer.resources(mut p: Writer, l: looks.list.List) {
     let fonts: Vec<u64> = []
     for f in 0..(p.used.len() + LETTERS - 1) / LETTERS {
         let (from, to) = (f * LETTERS, std.num.min((f + 1) * LETTERS, p.used.len()))
@@ -657,7 +721,8 @@ priv fn Writer.end(mut p: Writer, l: looks.list.List) {
         say(mut p.out, "<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar ${to - from}/Widths[$widths]/Encoding<</Type/Encoding/Differences[1$names]>>/CharProcs<<$procs>>/Resources<<>>/ToUnicode $table 0 R>>\nendobj\n")
         fonts.push(font)
     }
-    p.object(3)
+    let n = p.uses
+    p.object(n)
     say(mut p.out, "<</Font<<")
     for i in 0..fonts.len() { say(mut p.out, "/F$i ${fonts[i]} 0 R") }
     say(mut p.out, ">>/XObject<<")
@@ -671,6 +736,11 @@ priv fn Writer.end(mut p: Writer, l: looks.list.List) {
     }
     for b in 0u64..16 { if p.blends[b] { say(mut p.out, "/B$b<</BM/${BLENDS[b]}>>") } }
     say(mut p.out, ">>>>\nendobj\n")
+}
+
+/// What all sheets use, and the end of the file.
+priv fn Writer.end(mut p: Writer, l: looks.list.List) {
+    p.resources(l)
     p.object(2)
     say(mut p.out, "<</Type/Pages/Count ${p.sheets.len()}/Kids[")
     for i in 0..p.sheets.len() { let n = p.sheets[i]; say(mut p.out, "$n 0 R ") }
@@ -727,10 +797,11 @@ pub fn cuts(l: looks.list.List, total: u64, high: u64, forced: Vec<u32>, keeps: 
         let weight = match op.kind { .Word(_) => 3u32, .Fill { fill, .. } => if fill is .Tile(_) { 12u32 } else { 0u32 }, _ => 0u32 }
         let b = op.bounds
         if b.y1 <= 0 || b.is_empty() { continue }
-        // The ground of the page is no reason for another sheet when it goes only a little further.
+        // The ground of the page is no reason for another sheet when it goes only a little further. A word always is, also one whose box reaches the end.
         let end = b.y1.to_u64()
-        if op.kind is .Word(_) { end -= std.num.min(end, b.h() * 3 / 10) }
-        if b.y1.to_u64() < total { low = std.num.max(low, end) }
+        let is_word = op.kind is .Word(_)
+        if is_word { end -= std.num.min(end, b.h() * 3 / 10) }
+        if is_word || end < total { low = std.num.max(low, std.num.min(end, total)) }
         if weight > 0 { all.push((std.num.max(b.y0, 0).to_u32(), b.y1.to_u32(), weight)) }
     }
     low = std.num.max(low, total - std.num.min(total, high / 20))

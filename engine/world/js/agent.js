@@ -10,7 +10,7 @@ let twins = new Map();
 /** Hidden, as far as the element itself, an attribute or a rule in the page says. */
 const isAway = (e) => {
   const tag = e.o$q; if (SILENT.has(tag)) return true;
-  if (hasAttr(e, 'hidden') || (hasAttr(e, 'popover') && !e.o$x?.popover) || (tag === 'dialog' && !hasAttr(e, 'open')) || tag === 'noscript') return true;
+  if (hasAttr(e, 'hidden') || (hasAttr(e, 'popover') && !e.o$x?.popover) || (tag === 'dialog' && !hasAttr(e, 'open')) || (tag === 'noscript' && !win.plain)) return true;
   return mayHide(e) && (saidOf(e, 'display') === 'none' || saidOf(e, 'visibility') === 'hidden');
 };
 const GAPS = /[\0-\x20\x7f\x80-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, UNSEEN = /[\u00ad\u034f\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]|\udb40[\udc00-\uddff]/g;
@@ -75,7 +75,7 @@ const readPage = () => {
     for (let i = Tf[numberOf(top)]; i > 0;) {
       const kind = Tw[i] & 15; if (kind !== 1) { if (kind === 3 || kind === 4) { if (++steps > 1000000) return; sayAll(lettersAt(i)); } i = Tn[i]; continue; }
       if (objects[i] === undefined && !fresh && !mute && pre === 0 && rules !== null && !isAround(i) && (rules ??= hidingIn(rootOf(top)).keys) !== null) {
-        const s = native.tRead(i, rules, ending || line.length === 0), at = s.indexOf('\n'), [to, block, stop] = s.slice(0, at).split(' ').map(Number); bad = stop;
+        const s = native.tRead(i, rules, ending || line.length === 0, !!win.plain), at = s.indexOf('\n'), [to, block, stop] = s.slice(0, at).split(' ').map(Number); bad = stop;
         if (at + 1 < s.length) { flushLine(); lines.push({ ready: s.slice(at + 1) }); } if (block) ending = true; if (to !== i) { i = to; continue; }
       }
       walk(nodeAt(i), deep); i = Tn[i];

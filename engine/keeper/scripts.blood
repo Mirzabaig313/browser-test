@@ -21,7 +21,8 @@ pub const TOOLS: str = r##"{"tools":[
 {"name":"screenshot","description":"Gives a picture of the window, the full page, an element or an area.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"full":{"type":"boolean"},"whole":{"type":"boolean"},"area":{"type":"string","description":"x,y,width,height"},"large":{"type":"boolean"},"png":{"type":"boolean"},"save":{"type":"string"},"paper":{"type":"string"},"replace":{"type":"boolean"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":[]}},
 {"name":"before","description":"Sets a script that runs in every page before the page's own.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
 {"name":"state","description":"Gives the cookies and the localStorage of the user of the tab, after it has taken in those that are given. For pages that load from now on.","inputSchema":{"type":"object","properties":{"cookies":{"type":"array"},"origins":{"type":"array"},"clear":{"type":"boolean","description":"First takes all away"}},"required":[]}},
-{"name":"pdf","description":"Gives the page as PDF. Lengths are like 1cm, 0.5in, 20px or 36pt.","inputSchema":{"type":"object","properties":{"paper":{"type":"string","description":"A4 (as without it), Letter, Legal, Tabloid, Ledger, A0 to A6, or a width and a height"},"margins":{"type":"string","description":"One for all sides, or above, right, below and left"},"landscape":{"type":"boolean"},"own":{"type":"boolean","description":"The size that the page names in @page counts"}},"required":[]}},
+{"name":"pdf","description":"Gives the page as PDF. Lengths are like 1cm, 0.5in, 20px or 36pt.","inputSchema":{"type":"object","properties":{"paper":{"type":"string","description":"A4 (as without it), Letter, Legal, Tabloid, Ledger, A0 to A6, or a width and a height"},"margins":{"type":"string","description":"One for all sides, or above, right, below and left"},"landscape":{"type":"boolean"},"own":{"type":"boolean","description":"The size that the page names in @page counts"},"edges":{"type":"boolean","description":"Something stands in the upper and the lower margin of each sheet: date, title, address and number, or what above and below say"},"above":{"type":"string","description":"HTML for the upper margin of each sheet. Elements with the class date, title, url, pageNumber or totalPages get that text. It runs no scripts and loads nothing; pictures can be data:"},"below":{"type":"string","description":"The same for the lower margin"},"scale":{"type":"number","description":"How large the page is written, 0.1 to 2"},"sheets":{"type":"string","description":"Only these, such as 1-3, 5"},"background":{"type":"boolean","description":"false: backgrounds are left out, but where print-color-adjust is exact"}},"required":[]}},
+{"name":"download","description":"Gives a file that a page led to. The line owl/download has its number, address and name, and owl/downloaded says that it is here, or why not.","inputSchema":{"type":"object","properties":{"n":{"type":"integer"},"path":{"type":"string","description":"The file is written there, a whole path; without it the answer has base64"},"drop":{"type":"boolean","description":"It is not needed any more: takes it away, after it was written when there is a path"}},"required":["n"]}},
 {"name":"upload","description":"Chooses files for a field that takes files. An empty list takes them away.","inputSchema":{"type":"object","properties":{"on":{"type":"string"},"files":{"type":"array","description":"Each with name, type and base64"},"answer":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["on","files"]}},
 {"name":"request","description":"Sends a request of its own, with the cookies of the user, and gives status, url, head and base64.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string"},"head":{"type":"object"},"text":{"type":"string"},"base64":{"type":"string"},"time":{"type":"integer","minimum":0,"maximum":600000}},"required":["url"]}},
 {"name":"tabs","description":"Lists the tabs.","inputSchema":{"type":"object","properties":{},"required":[]}},
@@ -75,6 +76,32 @@ fn points(t: str) -> f64 fails { owl.keeper.Failed } {
     if !(n >= 0.0 && n * k <= 2400.0) { fail wrong("a length is from 0 to 2400 points") }
     n * k
 }
+/// A number, or 0 where none stands.
+priv fn decimal(x: std.json.Cursor) -> f64 {
+    let b = x.raw() catch { _ => return 0.0 }
+    std.num.parse_f64(std.text.from_utf8_lossy(b).trim()) catch { _ => 0.0 }
+}
+/// Sheets as a person names them, "1-3, 5, 8-", in pairs of from and to.
+fn ranges(t: str) -> Vec<u64> fails { owl.keeper.Failed } {
+    let out: Vec<u64> = []
+    for part in t.split(",") {
+        let x = part.trim()
+        if x.len() == 0 { continue }
+        let at = (try x.find("-")).ok()
+        let (a, b) = if at is .Some(i) { (x[0..i].trim().clone(), x[i + 1..x.len()].trim().clone()) } else { (x.clone(), x.clone()) }
+        let from = if a.len() == 0 && b.len() > 0 { 1u64 } else { std.num.parse_u64(a) catch { _ => fail wrong("sheets: use numbers such as 1-3, 5") } }
+        let to = if b.len() == 0 { MOST_SHEETS } else { std.num.parse_u64(b) catch { _ => fail wrong("sheets: use numbers such as 1-3, 5") } }
+        if from == 0 || to < from { fail wrong("sheets: they count from 1, and the smaller number comes first") }
+        out.push(std.num.min(from, MOST_SHEETS))
+        out.push(std.num.min(to, MOST_SHEETS))
+    }
+    if out.len() > 400 { fail wrong("sheets: these are too many ranges") }
+    out
+}
+const MOST_SHEETS: u64 = 100_000
+/// Bytes of HTML for one margin, with the pictures in it.
+const MOST_EDGE: u64 = 4_000_000
+
 /// The sizes, in inches, are taken from Playwright, Copyright (c) Microsoft Corporation, under the Apache License 2.0 (LICENSE-APACHE-2.0).
 fn paper(name: str) -> [f64; 2] fails { owl.keeper.Failed } {
     let (w, h): (f64, f64) = match std.text.ascii_lower_str(name) {
@@ -185,8 +212,26 @@ fn work(mut k: owl.keeper.Keeper, tab: u64, name: str, a: Option<std.json.Cursor
             for w in owl.keeper.policy.words(text(a, "margins")) { m.push(points(w)?) }
             let margins: [f64; 4] = match m.len() { 0 => [0.0; 4], 1 => [m[0], m[0], m[0], m[0]], 4 => [m[0], m[1], m[2], m[3]], _ => fail wrong("margins: one length, or four") }
             if sheet[0] - margins[1] - margins[3] < 72.0 || sheet[1] - margins[0] - margins[2] < 72.0 { fail wrong("margins: they leave no room on the sheet") }
-            let p = k.picture(owl.keeper.Show { full: true, paper: .Some(sheet), margins, own: owl.keeper.program.flag(a, "own") })?
+            let scale = 1.0f64
+            if a is .Some(c) && (c.get_field("scale") catch { _ => .None }) is .Some(x) { scale = decimal(x) }
+            if !(scale >= 0.1 && scale <= 2.0) { fail wrong("scale: a number from 0.1 to 2") }
+            let background = if a is .Some(c) && (c.opt_bool("background") catch { _ => .None }) is .Some(v) { v } else { true }
+            let (above, below) = (text(a, "above"), text(a, "below"))
+            if above.len() > MOST_EDGE || below.len() > MOST_EDGE { fail wrong("above and below: at most ${MOST_EDGE / 1_000_000} MB each") }
+            let p = k.picture(owl.keeper.Show { full: true, paper: .Some(sheet), margins, own: owl.keeper.program.flag(a, "own"), scale, background, sheets: ranges(text(a, "sheets"))?, edges: owl.keeper.program.flag(a, "edges") || above.len() > 0 || below.len() > 0, above, below })?
             return "{\"sheets\":${p.sheets},\"base64\":\"${std.enc.base64_str(p.png, .Standard)}\"}"
+        }
+        "download" => {
+            let n = number(a, "n") ?? 0
+            let path = text(a, "path")
+            // Only what the script says. The name that a page or a website gave is never used here.
+            if path.len() > 0 && !path.starts_with("/") { fail wrong("path: a whole path is needed, from / on") }
+            let drop = owl.keeper.program.flag(a, "drop")
+            let .Some(f) = k.file(n, drop && path.len() == 0) else { fail wrong("there is no file $n: it did not come, or it was dropped") }
+            if path.len() == 0 { return "{\"size\":${f.bytes.len()}${if drop { "" } else { ",\"base64\":\"${std.enc.base64_str(f.bytes, .Standard)}\"" }}}" }
+            std.sys.Fs.write(path, f.bytes) catch { _ => fail wrong("the file cannot be written there") }
+            if drop { let _ = k.file(n, true) }
+            return "{\"size\":${f.bytes.len()}}"
         }
         "route" => {
             if text(a, "do").len() == 0 { k.drop_rules(text(a, "url")) } else if !k.add_rule(rule(a)?) { fail wrong("there are ${owl.keeper.route.RULES} rules already") }
@@ -294,7 +339,10 @@ pub fn call(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) 
         let n = d.now
         let new = d.id()
         d.enter()
+        // A window that turns out to be a file belongs to the tab that opened it.
+        d.tabs[n].k.files_for(tab)
         let came = try d.tabs[n].k.open_window(w)
+        d.tabs[n].k.files_for(0)
         d.leave()
         let _ = d.told()
         if came is .Err(e) { let why = e.text.clone(); d.undo(); d.tell("the page opened a window, and nothing came there: $why") }

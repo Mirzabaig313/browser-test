@@ -164,6 +164,7 @@ priv fn Desk.last_used(d: Desk) -> u64 { let b: u64 = 0; for i in 0..d.tabs.len(
 /// Takes a tab away. When it was the active one, the one that was used last before it is that now.
 priv fn Desk.drop(mut d: Desk, i: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     d.tabs[i].k.close()
+    d.tabs[i].k.drop_wishes()
     let user = d.tabs[i].user
     let was = i == d.now
     let _ = d.tabs.try_remove(i)

@@ -3,7 +3,7 @@
 
   python3 -I checks/scripts.py PROGRAM [NAME...]          the engine, with --for-scripts
   python3 -I checks/scripts.py --playwright [CHROME]      the same steps with Playwright, which must give the same answers"""
-import base64, json, os, re, subprocess, sys, threading, time
+import base64, json, os, re, subprocess, sys, tempfile, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LIST = """<!DOCTYPE html><title>List</title><h1>Things</h1>
@@ -35,13 +35,24 @@ console.log('hello',{a:1});console.warn('careful');setTimeout(()=>{throw new Err
 Promise.all([get('/data?x=1'),get('/data?x=2',{method:'POST',body:'sent'})]).then(l=>{p.textContent=l.join('|')})</script>"""
 FILES = """<!DOCTYPE html><input type=file id=one onchange="o.push('change '+this.files.length)" oninput="o.push('input')"><input type=file id=many multiple><input id=text><script>window.o=[]</script>"""
 PLAIN = """<!DOCTYPE html><title>Plain</title><p id=p onclick="this.textContent='clicked'">as it came</p><noscript><b>no scripts here</b></noscript><script>p.textContent='changed'</script><style>@media print{h1{display:none}}@media screen{h2{display:none}}</style><h1>screen</h1><h2>print</h2>"""
+GIVEN = {"/named": 'attachment; filename="plain name.txt"', "/marks": "attachment; filename*=UTF-8''gr%C3%BC%C3%9Fe%20x.txt; filename=old.txt", "/bare": "attachment", "/up": 'attachment; filename="../../up/evil.sh"', "/odd": 'attachment; filename="a/b\\\\c:d*e?.txt"',
+         "/dot": "attachment; filename=.hidden", "/shown": 'inline; filename="in.txt"', "/bytes": None, "/pack": None, "/text": None, "/missing": "attachment; filename=lost.txt"}
+KIND = {"/bytes": "application/octet-stream", "/pack": "application/zip"}
+LINKS = """<!DOCTYPE html><title>Links</title>""" + "".join(f'<p><a id=l{i} href="{x}">{i}</a></p>' for i, x in enumerate(GIVEN)) + """
+<a id=as href=/text download=mine.md>as</a> <a id=plain href=/text download>plain</a> <a id=both href=/named download=mine.md>both</a> <a id=page href=/list download>page</a> <a id=data href="data:text/plain,hello" download=data.txt>data</a> <a id=noname href="data:application/json,{}" download=noend>data</a>
+<a id=none href=/missing download=x.txt>none</a> <a id=blank href=/named target=_blank>blank</a> <a id=path href=/text download="a/b:c.txt">path</a> <a id=ruled href=/ruled>ruled</a> <a id=far download=other.md>far</a><button id=made>made</button><button id=moves>moves</button><button id=later>later</button>
+<script>far.href='http://localhost:'+location.port+'/text';moves.onclick=()=>{location='/named'};later.onclick=()=>setTimeout(()=>as.click(),300);
+made.onclick=()=>{const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['made here'],{type:'text/csv'}));a.download='made.csv';a.click()}</script>"""
 SENT = []
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode(); path = self.path.split("?")[0]; SENT.append((self.command, self.path, body, self.headers.get("x-more")))
-        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/seen": SEEN, "/drawn": DRAWN, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
-        b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", "text/plain" if path == "/data" else "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/seen": SEEN, "/drawn": DRAWN, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/links": LINKS, "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
+        if path in GIVEN: p = None if path == "/missing" else "file bytes"
+        b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", KIND.get(path, "text/plain" if path == "/data" or path in GIVEN else "text/html"))
+        if GIVEN.get(path): self.send_header("Content-Disposition", GIVEN[path])
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     do_POST = do_PUT = do_GET
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); BASE = f"http://127.0.0.1:{s.server_address[1]}"
 class Wrong(Exception): pass
@@ -101,6 +112,13 @@ class Engine:
     def state(self): return json.loads(self.call("state"))
     def fresh(self, state): self.call("state", clear=True, **state)
     def pdf(self, **a): return base64.b64decode(json.loads(self.call("pdf", **a))["base64"])
+    def file(self, on):
+        """Clicks, and gives name, address and bytes of the file that comes."""
+        self.lines.clear(); self.call("click", on=on); end = time.time() + 5
+        while not (l := [x for x in self.lines if x["what"] == "downloaded"]) and time.time() < end: self.call("wait", ms=50)
+        if not l: return "no file"
+        d = next(x for x in self.lines if x["what"] == "download" and x["n"] == l[0]["n"])
+        return d["name"], d["url"].replace(BASE, ""), None if "why" in l[0] else base64.b64decode(json.loads(self.call("download", n=d["n"]))["base64"]).decode()
     def upload(self, on, *files): self.call("upload", on=on, files=[{"name": n, "type": t, "base64": base64.b64encode(b).decode()} for n, t, b in files])
     def request(self, path, **a): r = json.loads(self.call("request", url=BASE + path, **a)); return r["status"], base64.b64decode(r["base64"]).decode()
     def media(self, m): self.call("look", media=m)
@@ -160,10 +178,16 @@ class Play:
     def unroute(self): self.g.unroute_all()
     def state(self): return self.g.context.storage_state()
     def fresh(self, state): self.g = self.b.new_context(storage_state=state).new_page()
-    def pdf(self, paper=None, margins=None, landscape=None, own=None):
+    def file(self, on):
+        from playwright.sync_api import Error
+        try:
+            with self.g.expect_download(timeout=5000) as q: self.g.click(on)
+        except Error: return "no file"
+        d = q.value; return d.suggested_filename, d.url.replace(BASE, ""), None if d.failure() else open(d.path()).read()
+    def pdf(self, paper=None, margins=None, landscape=None, own=None, edges=False, above=None, below=None, scale=None, sheets=None, background=True):
         m = (margins or "0").split(); m = m if len(m) == 4 else m * 4
         size = {"width": paper.split()[0], "height": paper.split()[1]} if " " in (paper or "") else {"format": paper or "A4"}
-        return self.g.pdf(**size, margin=dict(zip(("top", "right", "bottom", "left"), m)), landscape=landscape, prefer_css_page_size=own, print_background=True)
+        return self.g.pdf(**size, margin=dict(zip(("top", "right", "bottom", "left"), m)), landscape=landscape, prefer_css_page_size=own, print_background=background, display_header_footer=edges or bool(above or below), header_template=above, footer_template=below, scale=scale, page_ranges=sheets)
     def upload(self, on, *files): self.do(lambda: self.on(on).set_input_files([{"name": n, "mimeType": t, "buffer": b} for n, t, b in files]))
     def request(self, path, method="GET", head=None, text=None): r = self.g.context.request.fetch(BASE + path, method=method, headers=head, data=text); return r.status, r.text()
     def media(self, m): self.g.emulate_media(media=m or 'null')
@@ -271,9 +295,66 @@ if part("tongue"):
     b.page_as(language="de-DE", zone="Asia/Tokyo"); b.open("/list")
     says("the language", lambda: b.script("return [navigator.language,navigator.languages.join(),(1234.5).toLocaleString(),new Intl.NumberFormat().format(0.5),new Intl.DateTimeFormat().resolvedOptions().locale,new Date(0).toLocaleDateString()]"), ["de-DE", "de-DE", "1.234,5", "0,5", "de-DE", "1.1.1970"])
     says("the time zone", lambda: b.script("return [new Date(0).getHours(),Intl.DateTimeFormat().resolvedOptions().timeZone]"), [9, "Asia/Tokyo"]); b.open("/tongue"); says("what the website is told", lambda: b.get("body", "text"), lambda g: g.startswith("de-DE")); b.page_as()
+def texts(p):
+    """What stands on each sheet: words of a line without the gaps, points from the left and from above, size, colour. Enough of PDF for what the engine and Chrome write."""
+    objects = {int(m[1]): m[2] for m in re.finditer(rb"(?:^|\n)(\d+) 0 obj\b(.*?)\nendobj", p, re.S)}
+    def head(n): return objects[n].split(b"stream", 1)[0]
+    def data(n):
+        h, s = objects[n].split(b"stream", 1); s = s.lstrip(b"\r").removeprefix(b"\n"); return zlib.decompressobj().decompress(s) if b"/FlateDecode" in h else s[:s.rindex(b"endstream")]
+    def named(h, what):
+        """Names and numbers of the objects under `what`, which may be an object of its own."""
+        if m := re.search(rb"/Resources\s+(\d+) 0 R", h): h = head(int(m[1]))
+        m = re.search(rb"/" + what + rb"\s*(?:(\d+) 0 R|<<(.*?)>>)", h, re.S); return {} if not m else {a.decode(): int(b_) for a, b_ in re.findall(rb"/(\w+)\s+(\d+) 0 R", head(int(m[1])) if m[1] else m[2])}
+    fonts = {}
+    def font(n):
+        if n in fonts: return fonts[n]
+        m = re.search(rb"/ToUnicode\s+(\d+) 0 R", head(n)); t = data(int(m[1])) if m else b""; c = {}; say = lambda x: bytes.fromhex(x.decode()).decode("utf-16-be", "replace")
+        for block in re.findall(rb"beginbfchar(.*?)endbfchar", t, re.S):
+            for a, z in re.findall(rb"<(\w+)>\s*<(\w+)>", block): c[int(a, 16)] = say(z)
+        for block in re.findall(rb"beginbfrange(.*?)endbfrange", t, re.S):
+            for a, z, to in re.findall(rb"<(\w+)>\s*<(\w+)>\s*<(\w+)>", block):
+                for i in range(int(a, 16), int(z, 16) + 1): c[i] = chr(int(to, 16) + i - int(a, 16))
+        return fonts.setdefault(n, (c, 2 if b"/Type0" in head(n) else 1, 0.001 if b"/Type3" in head(n) else 1))
+    mul = lambda a, z: (a[0] * z[0] + a[1] * z[2], a[0] * z[1] + a[1] * z[3], a[2] * z[0] + a[3] * z[2], a[2] * z[1] + a[3] * z[3], a[4] * z[0] + a[5] * z[2] + z[4], a[4] * z[1] + a[5] * z[3] + z[5])
+    def walk(h, text, m, out, deep=0):
+        own, forms, up, args, color, now, size, tm, line = named(h, b"Font"), named(h, b"XObject"), [], [], (0, 0, 0), None, 1, (1, 0, 0, 1, 0, 0), None
+        for x in re.findall(rb"\((?:\\.|[^\\)])*\)|<<.*?>>|<[0-9a-fA-F\s]*>|\[|\]|/[^\s/<>\[\]()]+|[-+.\d]+|[A-Za-z*'\"]+", text, re.S):
+            if x[:1] in b"(<[]/+-.0123456789": args.append(x); continue
+            n = [float(a) for a in args if a[:1] in b"+-.0123456789"]; op = x.decode()
+            if op == "q": up.append((m, color))
+            elif op == "Q" and up: m, color = up.pop()
+            elif op == "cm": m = mul(n, m)
+            elif op in ("rg", "g"): color = tuple(round(v * 255) for v in (n if op == "rg" else n * 3))
+            elif op == "Tf": now, size = font(own[args[0][1:].decode()]), n[-1]
+            elif op == "BT": tm = (1, 0, 0, 1, 0, 0)
+            elif op == "Tm": tm = n
+            elif op in ("Td", "TD"): tm = mul((1, 0, 0, 1, *n), tm)
+            elif op in ("Tj", "TJ") and now:
+                raw = b"".join(bytes.fromhex(a[1:-1].decode()) if a[:1] == b"<" else re.sub(rb"\\([0-7]{1,3}|.)", lambda k: bytes([int(k[1], 8) & 255]) if k[1][:1].isdigit() else {b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(k[1], k[1]), a[1:-1], flags=re.S) for a in args if a[:1] in b"<(")
+                t = "".join(now[0].get(int.from_bytes(raw[i:i + now[1]], "big"), "") for i in range(0, len(raw), now[1])); at = mul(tm, m); out.append((t, at[4], at[5], abs(at[3]) * abs(size) + (abs(at[1]) * abs(size) if not at[3] else 0), color))
+            elif op == "Do" and deep < 9 and (k := forms.get(args[-1][1:].decode())) and b"/Form" in head(k):
+                g = re.search(rb"/Matrix\s*\[([^\]]*)\]", head(k)); walk(head(k) if b"/Resources" in head(k) else h, data(k), mul([float(v) for v in g[1].split()], m) if g else m, out, deep + 1)
+            args = []
+        return out
+    all_ = []; kids = [int(k) for k in re.findall(rb"(\d+) 0 R", re.search(rb"/Type\s*/Pages.*?/Kids\s*\[(.*?)\]", p, re.S)[1])]
+    def leaves(ks): return [y for k in ks for y in (leaves([int(z) for z in re.findall(rb"(\d+) 0 R", re.search(rb"/Kids\s*\[(.*?)\]", head(k), re.S)[1])]) if b"/Kids" in head(k) else [k])]
+    for n in leaves(kids):
+        h = head(n); high = float(re.search(rb"/MediaBox\s*\[([^\]]*)\]", h)[1].split()[3]); lines = []
+        for t, x, y, z, c in walk(h, data(int(re.search(rb"/Contents\s*\[?\s*(\d+) 0 R", h)[1])), (1, 0, 0, 1, 0, 0), []):
+            t = re.sub(r"\s", "", t)
+            if not t: continue
+            if (l := next((l for l in lines if abs(l[2] - (high - y)) < 0.6 and abs(l[3] - z) < 0.3 and l[4] == c), None)): l[5].append((x, t))
+            else: lines.append([0, 0, high - y, z, c, [(x, t)]])
+        all_.append([("".join(t for _, t in sorted(l[5], key=lambda q: q[0])), min(l[5])[0], l[2], l[3], l[4]) for l in lines])
+    return all_
+def near(want, by=2.5):
+    """Texts at these places, give or take what another font makes of it."""
+    return lambda got: isinstance(got, list) and all(any(t == w[0] and all(abs(a - z) <= by for a, z in zip((x, y), w[1:3])) and abs(size - w[3]) < 0.3 for t, x, y, size, _ in got) for w in want)
 if part("plain"):
     b.page_as(scripts=False); b.open("/plain"); says("scripts that do not run", lambda: b.get("#p", "text"), "as it came"); says("nor those of attributes", lambda: (b.click("#p"), b.get("#p", "text"))[1], "as it came"); says("what is there in their place", lambda: b.count("noscript >> b"), 1)
-    says("those of the script itself do", lambda: b.script("return 1+1"), 2); b.page_as(); b.open("/plain"); says("they run again", lambda: b.get("#p", "text"), "changed")
+    says("it can be seen", lambda: (b.visible("noscript"), b.visible("noscript >> b"), b.get("noscript >> b", "box")["width"] > 50, "no scripts here" in b.get("body", "inner"), b.script("return matchMedia('(scripting: none)').matches")), (True, True, True, True, True))
+    says("on paper, too", lambda: any("noscriptshere" in x[0] for x in texts(b.pdf())[0]), True)
+    says("those of the script itself do", lambda: b.script("return 1+1"), 2); b.page_as(); b.open("/plain"); says("they run again", lambda: b.get("#p", "text"), "changed"); says("and nothing in their place", lambda: (b.visible("noscript"), any("noscript" in x[0] for x in texts(b.pdf())[0])), (False, False))
 def boxes(p): return [tuple(round(float(x) / 4) for x in m.split()[2:4]) for m in re.findall(rb"/MediaBox\s*\[([^\]]*)\]", p)]
 if part("pdf"):
     b.content("<style>body{margin:0}div{height:1100px;background:#cde}</style><div>one</div>")
@@ -282,4 +363,38 @@ if part("pdf"):
     b.open("/seen"); says("a margin with a name", lambda: len(boxes(b.pdf(own=True))), 9)
     b.content("<style>@page{size:640px 480px;margin:0}@media print{p{display:none}}body{margin:0}div{height:900px}</style><p>on the screen</p><div>one</div>")
     says("the size of the page's own", lambda: boxes(b.pdf(own=True)), [(120, 90)] * 2); says("otherwise only how it lies counts", lambda: boxes(b.pdf(paper="Letter")), [(198, 153)] * 2)
+if part("edges"):
+    b.open("/list"); b.content("<title>The title</title><style>body{margin:0}</style><p style='margin:0'>Body text</p><div style='height:2500px'></div>end"); m = "100px 40px 80px 60px"; ten = lambda t: f"<div style='font-size:10px'>{t}</div>"; count = ten("<b class=pageNumber>x</b>/<b class=totalPages></b>")
+    p = texts(b.pdf(margins=m, above=ten("Head"), below=ten("Foot"))); says("a header and a footer", lambda: p[0], near([("Head", 0, 21.75, 7.5), ("Foot", 0, 826.5, 7.5), ("Bodytext", 45, 85.5, 12)])); says("on each sheet", lambda: [[x[0] for x in l if x[0] in ("Head", "Foot")] for l in p], [["Head", "Foot"]] * 3)
+    says("the classes", lambda: [x[0] for x in texts(b.pdf(margins=m, above=ten("<i class=title>was here</i>|<i class='x pageNumber'></i>|<i class=totalPages></i>"), below="<i></i>"))[1]], lambda g: "Thetitle|2|3" in "".join(g))
+    says("the date and the address", lambda: "".join(x[0] for x in texts(b.pdf(margins=m, above=ten("<i class=date></i>"), below=ten("<i class=url></i>")))[0]), lambda g: re.search(r"\d+/\d+/\d\d,\d+:\d\d[AP]M", g) and "/" in g)
+    says("without a size nobody can read it", lambda: [round(x[3], 2) for x in texts(b.pdf(margins=m, above="small", below="<i></i>"))[0] if x[2] < 60], lambda g: g and set(g) == {0.75})
+    says("the usual ones", lambda: ["".join(x[0] for x in sorted(l, key=lambda x: x[2:3] + x[1:2])) for l in texts(b.pdf(margins=m, edges=True))], lambda g: isinstance(g, list) and len(g) == 3 and all("Thetitle" in x and x.endswith(f"{i + 1}/3") for i, x in enumerate(g)))
+    says("one beside the other", lambda: texts(b.pdf(margins=m, above=ten("one") + ten("two"), below=ten("<style>div{color:#f00}</style>red")))[0], lambda g: any(x[0] == "onetwo" and x[4] == (255, 0, 0) for x in g) and any(x[0] == "red" for x in g))
+    SENT.clear(); says("no script runs, and nothing is loaded", lambda: [x[0] for x in texts(b.pdf(margins=m, above=ten("still") + f"<script>document.querySelector('div').textContent='ran'</script><img src='{BASE}/pic.png' style='width:9px;height:9px'><style>div{{background:url({BASE}/b.png)}}</style>", below="<img src=x onerror=\"document.title='ran'\">"))[0] if x[2] < 60] + [x[1] for x in SENT], ["still"])
+    # Chrome's process ends at an `@import` in a header.
+    if not play: SENT.clear(); says("nor a sheet or a frame", lambda: [x[0] for x in texts(b.pdf(margins=m, above=ten("still") + f"<style>@import '{BASE}/a.css';</style><link rel=stylesheet href='{BASE}/l.css'><iframe src='{BASE}/inner'></iframe><object data='{BASE}/inner'></object><iframe srcdoc='inside'></iframe>", below="<i></i>"))[0] if x[2] < 60] + [x[1] for x in SENT], ["still"])
+    says("a picture that comes along", lambda: len(re.findall(rb"/Subtype\s*/Image", b.pdf(margins=m, above="<img style='width:40px;height:20px' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\" fill=\"red\"/></svg>'>", below="<i></i>"))) <= 3, True)
+    says("on its side", lambda: texts(b.pdf(margins=m, landscape=True, above=ten("Head"), below=ten("Foot")))[0], near([("Head", 0, 21.75, 7.5), ("Foot", 0, 579.75, 7.5)]))
+    says("over the page", lambda: [x[0] for x in texts(b.pdf(above=ten("Head"), below=ten("Foot")))[0]], lambda g: "Head" in g and "Foot" in g)
+    says("a smaller page", lambda: (lambda g: (len(g), round([x for x in g[0] if x[0] == "Bodytext"][0][3], 1), round([x for x in g[0] if x[0] == "Head"][0][3], 1)))(texts(b.pdf(margins=m, scale=0.5, above=ten("Head"), below="<i></i>"))), (2, 6.0, 7.5)); says("a larger one", lambda: len(texts(b.pdf(margins=m, scale=1.5))), 5)
+    for r, w in (("2-3", ["2/3", "3/3"]), ("3-", ["3/3"]), ("-2", ["1/3", "2/3"]), ("2", ["2/3"]), ("1-9", ["1/3", "2/3", "3/3"]), ("1,1-2", ["1/3", "2/3"])): says(f"sheets {r}", lambda: ["".join(x[0] for x in l if x[2] < 60) for l in texts(b.pdf(margins=m, sheets=r, above=count, below="<i></i>"))], w)
+    for r in ("9", "3-1", "x", "0"): says(f"sheets {r}", lambda: len(b.pdf(sheets=r)), fails("wrong"))
+    b.content("<style>body{margin:0;background:#def}p{margin:0}</style><p style='color:#fff'>white</p><p style='color:#888'>grey</p><p style='color:#ff0'>yellow</p><p style='color:#0f0'>green</p><p style='color:#36c'>blue</p><p style='color:#eee;print-color-adjust:exact'>exact</p>"); ink = lambda **a: {x[0]: x[4] for x in texts(b.pdf(**a))[0]}
+    says("with backgrounds letters are as they are", ink, {"white": (255,) * 3, "grey": (136,) * 3, "yellow": (255, 255, 0), "green": (0, 255, 0), "blue": (51, 102, 204), "exact": (238,) * 3})
+    says("and without them darker", lambda: ink(background=False), lambda g: isinstance(g, dict) and all(abs(a - z) <= 1 for k, w in {"white": (171,) * 3, "grey": (52,) * 3, "yellow": (171, 171, 0), "green": (0, 255, 0), "blue": (51, 102, 204), "exact": (238,) * 3}.items() for a, z in zip(g[k], w)))
+if part("files"):
+    b.open("/links"); names = ["plain name.txt", "gr\u00fc\u00dfe x.txt", "bare.txt", "_.._up_evil.sh", "a_b_c_d_e_.txt", "hidden", None, "bytes", "pack.zip"]
+    for i, (path, name) in enumerate(zip(GIVEN, names)):
+        if name: says(f"a file: {path[1:]}", lambda: b.file(f"#l{i}"), (name, path, "file bytes"))
+    says("the page is still there", lambda: (b.url(), b.title()), ("/links", "Links"))
+    for on, want in (("as", ("mine.md", "/text", "file bytes")), ("plain", ("text.txt", "/text", "file bytes")), ("both", ("plain name.txt", "/named", "file bytes")), ("page", ("list.html", "/list", LIST)), ("data", ("data.txt", "data:text/plain,hello", "hello")), ("noname", ("noend.json", "data:application/json,{}", "{}")),
+                     ("none", ("lost.txt", "/missing", None)), ("blank", ("plain name.txt", "/named", "file bytes")), ("path", ("a_b_c.txt", "/text", "file bytes")), ("moves", ("plain name.txt", "/named", "file bytes")), ("later", ("mine.md", "/text", "file bytes"))): says(f"a file from #{on}", lambda: b.file("#" + on), want)
+    says("one that the page made", lambda: (lambda g: (g[0], g[1][:5], g[2]))(b.file("#made")), ("made.csv", "blob:", "made here"))
+    b.route("**/ruled", "answer", head={"content-type": "text/csv", "content-disposition": "attachment; filename=r.csv"}, text="by the script"); says("one from a rule", lambda: b.file("#ruled"), ("r.csv", "/ruled", "by the script")); b.unroute()
+    says("the page never went away", lambda: (b.url(), b.title()), ("/links", "Links"))
+    if not play:
+        says("in words that a script knows", lambda: b.open("/named"), fails("a file to download")); to = os.path.join(tempfile.mkdtemp(), "own"); b.lines.clear(); b.call("click", on="#l3"); n = next(x["n"] for x in b.lines if x["what"] == "download")
+        says("saved where the script says", lambda: (b.call("download", n=n, path=to, drop=True), open(to).read(), os.listdir(os.path.dirname(to)))[1:], ("file bytes", ["own"])); says("and gone here", lambda: b.call("download", n=n), fails("no file")); says("no path that hangs on a folder", lambda: b.call("download", n=n, path="own"), fails("whole path")); os.remove(to); os.rmdir(os.path.dirname(to))
+    says("text is shown and not kept", lambda: (b.file("#l6"), b.url()), ("no file", "/shown")); b.open("/links"); says("nor what another website has", lambda: b.file("#far"), "no file"); says("an address that is a file", lambda: b.open("/named"), fails("wrong"))
 b.end(); s.shutdown(); print("all as wanted" if not bad else f"{bad} bad"); sys.exit(bool(bad))

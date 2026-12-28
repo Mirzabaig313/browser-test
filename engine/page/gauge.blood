@@ -24,7 +24,7 @@ pub struct Gauge {
 const MOST_FRAMES: u64 = 24
 
 
-pub fn begin(mut d: owl.world.nodes.Desk, w: f32, h: f32) -> Gauge { Gauge { v: owl.world.picture.begin(mut d, w, h) } }
+pub fn begin(mut d: owl.world.nodes.Desk, w: f32, h: f32, scripts: bool) -> Gauge { Gauge { v: owl.world.picture.begin(mut d, w, h, scripts) } }
 
 /// What the window and the screen are now. True: it was another one, so all sheets must be read again.
 pub fn Gauge.window(mut g: Gauge, mut d: owl.world.nodes.Desk, w: f32, h: f32, scale: f32, dark: bool, touch: bool, still: bool, print: bool) -> bool {

@@ -56,6 +56,10 @@ const LATELY: u64 = 10_000
 const ASKS: u64 = 20
 const ASK: u64 = 500
 const NOTHING: str = "the website sent nothing for it"
+/// A script knows these words: the page that is open stays, as in every browser.
+const IS_FILE: str = "no page came from there but a file to download"
+/// Files that a page may ask for at once with `<a download>`.
+const WISHES: u64 = 20
 const WENT: str = "the page went on to another one by itself"
 const UNKNOWN: str = "nothing was done: this page is not the one that was read last, or it was loaded anew. Its numbers are not known: read the page again"
 
@@ -260,6 +264,8 @@ const SILENT: u64 = 10_000_000_000
 
 pub struct Blocked { pub host: str, pub count: u64 }
 
+/// A file that a page wants to have kept. `n`: its number, when it has a name.
+struct Wish { load: owl.keeper.load.Load, wanted: str, end: u64, n: u64 = 0, name: str = "" }
 /// A move to another page, as a script or a click wants it.
 struct Move { at: owl.keeper.place.Place, kind: str = "", body: Option<Vec<u8>> = .None }
 
@@ -287,6 +293,8 @@ pub struct Keeper {
     stores: Vec<Store> = []
     past: Vec<str> = []
     moving: Vec<Move> = []
+    /// Files that the page wants to have kept (`<a download>`), and what it calls them.
+    wishes: Vec<Wish> = []
     /// The page says that nothing goes on any more.
     calm: bool = false
     /// The last wait for that ended because the time was up.
@@ -317,6 +325,8 @@ pub struct Keeper {
     /// Something was done in this page, or it came by a form: loading it again would lose that.
     touched: bool = false
     pub view: owl.keeper.view.View = owl.keeper.view.View {}
+    /// The page that is open runs without its own scripts.
+    plain: bool = false
     /// As the page that is open was told.
     shown: owl.keeper.view.View = owl.keeper.view.View {}
     pub post: Post = Post {}
@@ -503,6 +513,11 @@ priv fn deliver_frame(mut p: Page, mut s: owl.keeper.load.Shared, move r: Run) n
         // Asked again here, with where it really came from.
         if owl.keeper.load.owner(at, r.load.got.local) != owl.keeper.load.owner(p.at, p.local) { why = "it is of another website than the page" }
         else if status == 204 || status == 205 { why = NOTHING }
+        else if s.shelf.is_on && owl.keeper.shelf.is_file(status, head) {
+            // The frame leads to a file. A script gets it, and the page does not.
+            why = IS_FILE
+            owl.keeper.shelf.put(mut s, at.href(), owl.keeper.shelf.name_of(at.href(), head, ""), std.mem.replace(mut body, []))
+        }
         else if !owl.keeper.rules.is_page(head) || std.text.ascii_lower_str(owl.keeper.rules.first(head, "content-disposition") ?? "").trim().starts_with("attachment") { why = "no page came from there but a file" }
         else {
             csp = owl.keeper.hints.policies(at, owl.keeper.rules.all(head, "content-security-policy"), body)
@@ -1079,6 +1094,8 @@ priv fn Keeper.go(mut k: Keeper, move first: Move, from: Option<owl.keeper.place
         let ask = owl.keeper.load.Ask {
             at: next.at.clone(), method: if post { "POST" } else { "GET" }, body: next.body.clone(), head: if post { [owl.keeper.rules.Line { name: "Content-Type", value: next.kind.clone() }] } else { [] }
             from: who.clone(), near: is_near, kind: .Document, include: true, policy: policy.clone()
+            // It may turn out to be a file.
+            large: k.shared.shelf.is_on
         }
         if k.live { k.arrive(ask, end)?; return }
         k.fetch_page(ask, end)?
@@ -1117,6 +1134,8 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
     let card = ""
     let asked = false
     let why = ""
+    // It is a file and no page, for a script: its number and its name.
+    let (kept, called) = (0u64, "")
     loop {
         owl.keeper.wire.Flow.heard()
         let more = true
@@ -1127,8 +1146,16 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                     if l.got.status >= 400 { k.shared.wrong("failed request: ${l.got.status}", l.ask.at.href()) }
                     // The page that is open stays, as in every browser.
                     if l.got.status == 204 || l.got.status == 205 { why = NOTHING; break }
+                    if k.shared.shelf.is_on && owl.keeper.shelf.is_file(l.got.status, l.got.head) {
+                        called = owl.keeper.shelf.name_of(l.ask.at.href(), l.got.head, "")
+                        kept = owl.keeper.shelf.begins(mut k.shared, l.ask.at.href(), called)
+                        for c in mut ready { let _ = c.stop(false) }
+                        ready.clear()
+                        asked = true
+                        continue
+                    }
                     if !owl.keeper.rules.is_page(l.got.head) {
-                        why = "no page came from there but a file to download (${owl.keeper.rules.cut(owl.keeper.rules.first(l.got.head, "content-type") ?? "", 60)}), which is not possible here"
+                        why = "$IS_FILE (${owl.keeper.rules.cut(owl.keeper.rules.first(l.got.head, "content-type") ?? "", 60)}), which is not possible here"
                         break
                     }
                     let name = k.card_name(owl.keeper.load.owner(l.ask.at, l.got.local), false)
@@ -1179,6 +1206,13 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
         k.decided = false
     }
     l.stop()
+    if kept > 0 {
+        let body: Vec<u8> = []
+        std.mem.swap(mut body, mut l.got.body)
+        owl.keeper.shelf.ends(mut k.shared, kept, l.ask.at.href(), called, body, if why == "." { "" } else { why })
+        k.tell()
+        why = IS_FILE
+    }
     // No page came: a file, an error, or nothing.
     for c in mut ready { let _ = c.stop(false) }
     if why != "." || new.len() == 0 {
@@ -1232,6 +1266,7 @@ priv fn Keeper.begin(mut k: Keeper, move p: Page) needs { owl.keeper.wire.Flow, 
     new.child.say("${head[0..head.len() - 1]},\"view\":${k.view.json()}$live,\"store\":$store}", body, false)
     k.pages.push(new)
     k.shown = k.view.clone()
+    k.plain = k.view.plain
     k.calm = false
     k.moving.clear()
     k.said = .None
@@ -1334,7 +1369,7 @@ pub fn Keeper.add_state(mut k: Keeper, c: std.json.Cursor) needs { std.sys.Clock
         }
     }
 }
-pub fn Keeper.listens(mut k: Keeper, move w: owl.keeper.route.Watch, tab: u64) { k.shared.route.watch = w; k.shared.route.tab = tab }
+pub fn Keeper.listens(mut k: Keeper, move w: owl.keeper.route.Watch, tab: u64) { k.shared.route.watch = w; k.shared.route.tab = tab; k.shared.shelf.is_on = k.o.scripts; k.shared.shelf.tab = 0 }
 pub fn Keeper.add_rule(mut k: Keeper, move r: owl.keeper.route.Rule) -> bool { if k.shared.route.rules.len() >= owl.keeper.route.RULES { return false }; let _ = try k.shared.route.rules.insert(0, r); true }
 pub fn Keeper.drop_rules(mut k: Keeper, url: str) { k.shared.route.rules.retain({ r => url.len() > 0 && r.url != url }) }
 pub fn Keeper.rest(k: Keeper, still: bool) needs { std.sys.ProcSys } { if k.pages.get_view(0) is .Some(p) { p.child.rest(still) } }
@@ -1369,8 +1404,67 @@ pub fn Keeper.window(mut k: Keeper) -> Option<Window> {
 }
 pub fn Keeper.open_window(mut k: Keeper, w: Window) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } { k.go(Move { at: w.at.clone() }, .Some(w.from.clone()), w.near)? }
 
-/// Goes where the page wants to go, if it does.
+/// Goes on with the files that the page wants to have kept, beside all else that it does. It hears nothing of them. True: something came.
+priv fn Keeper.step_wishes(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, std.sys.Clock } {
+    let some = false
+    let i = 0u64
+    while i < k.wishes.len() {
+        let why = ""
+        loop {
+            match k.wishes[i].load.step(mut k.shared) {
+                .Nothing => break
+                .Headers => { k.name_wish(i); if k.wishes[i].load.got.status >= 400 { why = "the website answered ${k.wishes[i].load.got.status}"; break } }
+                .Piece(m) => k.wishes[i].load.got.body.push_bytes(k.shared.room.view_of()[0..m])
+                .Done => { why = "."; break }
+                .Failed(e) => { why = if e.len() == 0 { "it failed" } else { e.clone() }; break }
+            }
+            some = true
+        }
+        if why.len() == 0 && std.sys.Clock.now() >= k.wishes[i].end { why = k.wishes[i].load.late() }
+        if why.len() == 0 { i += 1; continue }
+        some = true
+        k.name_wish(i)
+        let .Some(w) = k.wishes.try_remove(i) else { break }
+        w.load.stop()
+        let body: Vec<u8> = []
+        std.mem.swap(mut body, mut w.load.got.body)
+        owl.keeper.shelf.ends(mut k.shared, w.n, w.load.ask.at.href(), w.name, body, if why == "." { "" } else { why })
+    }
+    some
+}
+/// Now it is known what it is called, and the script hears of it.
+priv fn Keeper.name_wish(mut k: Keeper, i: u64) {
+    if k.wishes[i].n > 0 { return }
+    let url = k.wishes[i].load.ask.at.href()
+    let name = owl.keeper.shelf.name_of(url, k.wishes[i].load.got.head, k.wishes[i].wanted)
+    k.wishes[i].n = owl.keeper.shelf.begins(mut k.shared, url, name)
+    k.wishes[i].name = name
+}
+/// Waits until all of them are here.
+priv fn Keeper.fetch_wishes(mut k: Keeper) needs { owl.keeper.wire.Flow, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    while k.wishes.len() > 0 && !k.post.is_stopped() {
+        owl.keeper.wire.Flow.heard()
+        let some = k.step_wishes()
+        k.tell()
+        if some || k.wishes.len() == 0 { continue }
+        let (now, end) = (std.sys.Clock.now(), k.wishes[0].end)
+        owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), if end > now { std.num.min((end - now) / 1_000_000 + 1, 1000) } else { 1 })
+    }
+}
+/// The tab goes, and with it what was still on its way.
+pub fn Keeper.drop_wishes(mut k: Keeper) needs { owl.keeper.wire.Flow } { for w in mut k.wishes { w.load.stop() }; k.wishes.clear() }
+/// A file that lies here, by its number. `away`: it is not needed any more.
+pub fn Keeper.file(mut k: Keeper, n: u64, away: bool) -> Option<owl.keeper.shelf.File> {
+    let i = k.shared.shelf.files.find_index({ f => f.n == n })?
+    if away { return k.shared.shelf.files.try_remove(i) }
+    .Some(k.shared.shelf.files[i].clone())
+}
+/// Who hears of files that come instead of a page. 0: the tab at work.
+pub fn Keeper.files_for(mut k: Keeper, tab: u64) { k.shared.shelf.tab = tab }
+
+/// Fetches the files that the page wants to have kept, and goes where it wants to go, if it does.
 priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    k.fetch_wishes()
     let .Ok(m) = try k.moving.pop() else { return false }
     k.moving.clear()
     let before = k.url()
@@ -1382,7 +1476,7 @@ priv fn Keeper.follow(mut k: Keeper) -> bool needs { owl.keeper.wire.Flow, owl.k
         let text = e.text.clone()
         // The old page is there still, and goes on.
         if k.pages.len() > 0 { let _ = try k.ask("\"do\":\"stay\"") }
-        if k.pages.len() > 0 && text.contains(NOTHING) { return false }
+        if k.pages.len() > 0 && (text.contains(NOTHING) || (k.shared.shelf.is_on && text.contains(IS_FILE))) { return false }
         fail Failed { text }
     }
     k.past.push(before)
@@ -1613,6 +1707,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     owl.keeper.wire.Flow.heard()
     let again = drive(mut k.pages[0], mut k.shared)
     pump(mut k.pages[0], mut k.shared, k.o.seconds)
+    if k.wishes.len() > 0 && k.step_wishes() { again = true }
     // What has just begun has to send its request before anybody waits.
     if k.pages[0].runs.any({ r => r.load.is_new() }) { again = true }
     let had = k.pages[0].child.pieces > WAITING
@@ -1778,6 +1873,28 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
             if m.body.len() > UP { fail Failed { text: "the page sends a form with more than ${UP / 1_000_000} MB" } }
             k.moving.push(if kind is .Some(x) { Move { at, kind: if owl.keeper.rules.is_simple("content-type", x) { x.clone() } else { form }, body: .Some(m.body.clone()) } } else { Move { at } })
         }
+        // A click on `<a download>`. What another website has it may not name, so that is only a place to go to: the page knows this, too.
+        "file" => {
+            let url = text(j, "url")
+            let name = owl.keeper.rules.cut(text(j, "name"), 1000)
+            let at = owl.keeper.place.read(url) catch { _ => return }
+            if at.is_web() {
+                let from: Option<str> = if who == 0 { .Some(k.pages[0].at.origin.clone()) } else if k.pages[0].doc(who) is .Some(d) { .Some(d.at.origin.clone()) } else { .None }
+                if from != .Some(at.origin.clone()) { return }
+                if !k.shared.shelf.is_on { k.moving.clear(); k.moving.push(Move { at }); return }
+                if k.wishes.len() >= WISHES { return }
+                let end = after(k.o.seconds)
+                let ask = owl.keeper.load.Ask { at, from: .Some(k.pages[0].at.clone()), near: k.pages[0].local, kind: .Document, include: true, policy: k.pages[0].policy.clone(), large: true }
+                k.wishes.push(Wish { load: owl.keeper.load.begin(ask, end), wanted: name, end })
+                return
+            }
+            // `blob:` and `data:` are in the page only, so it sends the bytes along.
+            if !k.shared.shelf.is_on { return }
+            let head: Vec<owl.keeper.rules.Line> = [owl.keeper.rules.Line { name: "content-type", value: text(j, "type") }]
+            let body: Vec<u8> = []
+            std.mem.swap(mut body, mut m.body)
+            owl.keeper.shelf.put(mut k.shared, url, owl.keeper.shelf.name_of("", head, name), body)
+        }
         "calm" => {
             k.stats = "null"
             if (j.get_field("stats") catch { _ => .None }) is .Some(s) { k.stats = raw(s) }
@@ -1921,7 +2038,9 @@ pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u6
     /// Width and height of a sheet, in points of 1/72 inch: a PDF of the whole page and no picture.
     pub paper: Option<[f64; 2]> = .None
     /// White around each sheet: above, on the right, below and on the left. `own`: the page may say how large its sheets are (`@page`).
-    pub margins: [f64; 4] = [0.0; 4], pub own: bool = false }
+    pub margins: [f64; 4] = [0.0; 4], pub own: bool = false
+    /// How large the page is written, and which sheets, as pairs of from and to; none: all. `above`, `below`: HTML of a script for the margins of each sheet.
+    pub scale: f64 = 1.0, pub background: bool = true, pub sheets: Vec<u64> = [], pub edges: bool = false, pub above: str = "", pub below: str = "" }
 /// A PNG or JPEG, and what the agent has to know of it.
 pub struct Picture { pub png: Vec<u8>, pub note: str, pub w: u64, pub h: u64, pub sheets: u64 = 0 }
 
@@ -1931,12 +2050,15 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     k.meet()?
     if show.item is .Some(_) && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
     // On paper a point of the page is 1/96 inch, as everywhere on the web.
-    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: ((s[0] - show.margins[1] - show.margins[3]) / 0.75).round().to_u64(), h: ((s[1] - show.margins[0] - show.margins[2]) / 0.75).round().to_u64(), still: true, media: k.view.media.clone() }) } else { .None }
+    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: ((s[0] - show.margins[1] - show.margins[3]) / 0.75 / show.scale).round().to_u64(), h: ((s[1] - show.margins[0] - show.margins[2]) / 0.75 / show.scale).round().to_u64(), still: true, media: k.view.media.clone(), plain: k.plain }) } else { .None }
+    let seen = k.view.clone()
+    seen.plain = k.plain
     let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if sheet is .Some(s) { ",\"paper\":[${s.w},${s.h}]" } else { "" }}${if show.item is .Some(n) { ",\"item\":$n" } else if show.on.len() > 0 { ",\"on\":${std.json.encode(show.on)}" } else { "" }}")?
     if piece.body.len() == 0 && piece.value != "null" { fail Failed { text: "no picture could be taken: the page process gave nothing to draw" } }
     if piece.body.len() == 0 || k.pages.len() == 0 { fail Failed { text: "no picture could be taken: the page is leading elsewhere" } }
     if piece.body.len() > PIECE { fail Failed { text: "no picture could be taken: the page is too large for one" } }
-    let child = owl.keeper.child.start(k.o.program, ["--draw"]) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "no picture could be taken: the process for it did not start: $why" } }
+    // The time on a sheet is that of the tab.
+    let child = owl.keeper.child.start(k.o.program, if show.edges && k.view.zone.len() > 0 { ["--draw", "TZ=${k.view.zone}"] } else { ["--draw"] }) catch { owl.keeper.child.NotStarted { why } => fail Failed { text: "no picture could be taken: the process for it did not start: $why" } }
     // A keeper of its own, so that nothing which that process says is taken for a word of the page. Cookies, cache and rules are those of the page.
     let d = new(k.o.clone(), [])
     let at = k.pages[0].at.clone()
@@ -1947,9 +2069,10 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     let area = if show.area is .Some(a) { ",\"area\":[${a[0]},${a[1]},${a[2]},${a[3]}]" } else { "" }
     let body: Vec<u8> = []
     std.mem.swap(mut body, mut piece.body)
-    let view = k.view.clone()
-    if show.dense > 0.0 { view.scale = show.dense }
-    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg},\"quality\":${show.quality}$area,\"view\":${if sheet is .Some(s) { s.json() } else { view.json() }}${if show.paper is .Some(s) { ",\"paper\":[${s[0]},${s[1]}],\"margins\":[${show.margins[0]},${show.margins[1]},${show.margins[2]},${show.margins[3]}],\"own\":${show.own}" } else { "" }},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
+    if show.dense > 0.0 { seen.scale = show.dense }
+    let ends: Vec<str> = []
+    for x in show.sheets { ends.push("$x") }
+    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg},\"quality\":${show.quality}$area,\"view\":${if sheet is .Some(s) { s.json() } else { seen.json() }}${if show.paper is .Some(s) { ",\"paper\":[${s[0]},${s[1]}],\"margins\":[${show.margins[0]},${show.margins[1]},${show.margins[2]},${show.margins[3]}],\"own\":${show.own},\"scale\":${show.scale},\"background\":${show.background},\"sheets\":\"${std.text.join(ends, " ")}\"${if show.edges { ",\"edges\":[${std.json.encode(show.above)},${std.json.encode(show.below)}],\"url\":${std.json.encode(k.url())}" } else { "" }}" } else { "" }},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
     let begun = std.sys.Clock.now()
     let went = try d.drawn(if show.item is .Some(_) || show.on.len() > 0 { "the item" } else { "the page" }, show)
     d.explain("the picture of ${k.pages[0].at.whole()}", begun)

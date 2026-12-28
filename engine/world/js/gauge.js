@@ -169,7 +169,7 @@ const layNow = (d, look) => {
   const begun = native.now(), waited = sheetWait; if (tally.policed) shutStyles();
   if (gauge === null) {
     if (!document.o$view || !document.documentElement || native.tCount() > GAUGE_NODES) return false;
-    native.gBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''), ...win.size());
+    native.gBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''), ...win.size(), !win.plain);
     const p = pageOf(document, 1); setGauge({ dirty: new Set(), hosts: new Set(), pages: new Map([[document, p]]), count: 0, at: -1, styles: -1, seen: -1, seenStyles: -1, over: [] }); tally.dirty = gauge.dirty;
     lendTree(p, 1);
   } else if (follow) {

@@ -310,7 +310,7 @@ const GONE = new Set('script style template head title meta link base datalist n
 const displayOf = (e) => {
   if (e.o$u !== HTML) return 'inline';
   const n = e.o$q;
-  if (GONE.has(n) || (n === 'noscript' && e.o$d.o$view) || (n === 'dialog' && !hasAttr(e, 'open')) || (n === 'input' && lower(attr(e, 'type') ?? '') === 'hidden') || (hasAttr(e, 'popover') && !e.o$x?.popover) || (n === 'audio' && !hasAttr(e, 'controls'))) return 'none';
+  if (GONE.has(n) || (n === 'noscript' && e.o$d.o$view && !win.plain) || (n === 'dialog' && !hasAttr(e, 'open')) || (n === 'input' && lower(attr(e, 'type') ?? '') === 'hidden') || (hasAttr(e, 'popover') && !e.o$x?.popover) || (n === 'audio' && !hasAttr(e, 'controls'))) return 'none';
   if (hasAttr(e, 'hidden')) return 'none';
   return DISPLAY[n] ?? (INLINE.has(n) || n.includes('-') ? 'inline' : 'block');
 };
@@ -399,7 +399,7 @@ const matchesMedia = (s) => lower(s).split(',').some((q) => {
       case 'min-aspect-ratio': case 'max-aspect-ratio': case 'aspect-ratio': { const [a, b = 1] = (v ?? '').split('/').map(parseFloat); return v === undefined || (k[1] === 'i' ? ww * b >= wh * a : k[1] === 'a' ? ww * b <= wh * a : ww * b === wh * a); }
       case 'orientation': return v === (wh >= ww ? 'portrait' : 'landscape'); case 'hover': case 'any-hover': return win.touch ? v === 'none' : v === undefined || v === 'hover'; case 'pointer': case 'any-pointer': return v === undefined || v === (win.touch ? 'coarse' : 'fine');
       case 'prefers-color-scheme': return v === (win.dark ? 'dark' : 'light'); case 'prefers-reduced-motion': return v === undefined ? win.still : v === (win.still ? 'reduce' : 'no-preference'); case 'prefers-contrast': case 'prefers-reduced-transparency': case 'prefers-reduced-data': return v === 'no-preference'; case 'forced-colors': case 'inverted-colors': return v === 'none';
-      case 'color': case 'min-color': return true; case 'display-mode': return v === 'browser'; case 'scripting': return v === 'enabled'; case 'update': return v === 'fast'; case 'resolution': return dots(v) === win.scale; case 'min-resolution': case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dots(v) <= win.scale; case 'max-resolution': case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dots(v) >= win.scale;
+      case 'color': case 'min-color': return true; case 'display-mode': return v === 'browser'; case 'scripting': return v === (win.plain ? 'none' : 'enabled'); case 'update': return v === 'fast'; case 'resolution': return dots(v) === win.scale; case 'min-resolution': case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dots(v) <= win.scale; case 'max-resolution': case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dots(v) >= win.scale;
     }
     return false;
   };

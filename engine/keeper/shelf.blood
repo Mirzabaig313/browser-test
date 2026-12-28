@@ -1,0 +1,148 @@
+/// Files that a page led to, for a script that uses pages (`--for-scripts`). They lie here, in memory, until the script takes them. What a page or a
+/// website calls such a file is only told: no path is ever made of it here. The script says where a file goes, if anywhere.
+namespace owl.keeper.shelf
+
+/// Files and bytes at a time. The keeper itself may not take more than 300 MB.
+const FILES: u64 = 100
+const BYTES: u64 = 100_000_000
+/// Letters of a name.
+const NAME: u64 = 200
+
+pub struct File { pub n: u64, pub url: str, pub name: str, pub bytes: Vec<u8> }
+pub struct Shelf {
+    /// Files are taken at all. An agent that reads pages gets none.
+    pub is_on: bool = false
+    pub files: Vec<File> = []
+    /// The tab that hears of them, when it is not the one at work: a window that turns out to be a file never becomes a tab. 0: the one at work.
+    pub tab: u64 = 0
+}
+
+/// Is this a file to be kept, and nothing to be shown? What comes with an error is none.
+pub fn is_file(status: u16, head: Vec<owl.keeper.rules.Line>) -> bool {
+    if status >= 400 { return false }
+    if !owl.keeper.rules.is_page(head) { return true }
+    let kind = std.text.ascii_lower_str(parts(owl.keeper.rules.first(head, "content-disposition") ?? "")[0].trim())
+    kind.len() > 0 && kind != "inline" && !kind.contains("=")
+}
+
+/// The parts of a header between its semicolons; those in quotes count as letters.
+priv fn parts(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, i, quoted) = (0u64, 0u64, false)
+    let b: [u8] = t
+    while i < b.len {
+        if quoted && b[i] == '\\' { i += 2; continue }
+        if b[i] == '"' { quoted = !quoted }
+        if b[i] == ';' && !quoted { out.push(t[from..i].clone()); from = i + 1 }
+        i += 1
+    }
+    out.push(t[from..t.len()].clone())
+    out
+}
+/// `%41` and the like as what they stand for.
+priv fn decoded(t: str) -> str {
+    let b: [u8] = t
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < b.len {
+        if b[i] == '%' && i + 2 < b.len && digit(b[i + 1]) < 16 && digit(b[i + 2]) < 16 { out.push(digit(b[i + 1]) * 16 + digit(b[i + 2])); i += 3; continue }
+        out.push(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
+
+/// The name in `Content-Disposition` (RFC 6266), or nothing.
+priv fn said(line: str) -> str {
+    let plain = ""
+    for p in parts(line) {
+        let .Some(at) = (try p.find("=")).ok() else { continue }
+        let (key, v) = (std.text.ascii_lower_str(p[0..at].trim()), p[at + 1..p.len()].trim().clone())
+        if key == "filename*" {
+            // The set of letters, a language that nobody needs, and the name.
+            let .Some(a) = (try v.find("'")).ok() else { continue }
+            let rest = v[a + 1..v.len()].clone()
+            let .Some(z) = (try rest.find("'")).ok() else { continue }
+            if std.text.ascii_lower_str(v[0..a].trim()) == "utf-8" { let n = decoded(rest[z + 1..rest.len()]); if n.len() > 0 { return n } }
+        }
+        if key == "filename" && plain.len() == 0 {
+            if v.starts_with("\"") {
+                let b: [u8] = v
+                let out: Vec<u8> = []
+                let i = 1u64
+                while i < b.len && b[i] != '"' { if b[i] == '\\' && i + 1 < b.len { i += 1 }; out.push(b[i]); i += 1 }
+                plain = std.text.from_utf8_lossy(out)
+            } else { plain = v }
+            plain = decoded(plain)
+        }
+    }
+    plain
+}
+
+/// What a file is called: as its headers say, or `wanted` by the page, or after its address. It is one name, with nothing in it that means a folder.
+pub fn name_of(url: str, head: Vec<owl.keeper.rules.Line>, wanted: str) -> str {
+    let name = said(owl.keeper.rules.first(head, "content-disposition") ?? "")
+    if name.trim().len() == 0 { name = wanted.clone() }
+    if name.trim().len() == 0 && (url.starts_with("http:") || url.starts_with("https:")) {
+        let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
+        let path = url[(url.find("://") ?? 0) + 3..std.num.max(end, (url.find("://") ?? 0) + 3)].clone()
+        if (try path.rfind("/")).ok() is .Some(i) { name = decoded(path[i + 1..path.len()]) }
+    }
+    let kind = std.text.ascii_lower_str(parts(owl.keeper.rules.first(head, "content-type") ?? "")[0].trim())
+    clean(name, kind)
+}
+/// Endings for a name that has none.
+priv fn ending(kind: str) -> str {
+    match kind { "text/plain" => ".txt", "text/html" => ".html", "text/csv" => ".csv", "text/css" => ".css", "application/json" => ".json", "application/pdf" => ".pdf", "application/zip" => ".zip", "application/xml" | "text/xml" => ".xml", "image/png" => ".png", "image/jpeg" => ".jpg", "image/gif" => ".gif", "image/webp" => ".webp", "image/svg+xml" => ".svg", _ => "" }
+}
+/// Also for a system where more than `/` parts folders.
+priv fn clean(name: str, kind: str) -> str {
+    let b: [u8] = name.trim()
+    let out: Vec<u8> = []
+    for c in b { out.push(if c < 32 || c == 127 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { '_' } else { c }) }
+    // Nothing hidden, and not the folder itself or the one above it. Chrome does the same.
+    let has_end = false
+    for c in out { if c == '.' { has_end = true } }
+    let from = 0u64
+    while from < out.len() && (out[from] == '.' || out[from] == ' ') { from += 1 }
+    out = out[from..out.len()].to_vec()
+    while out.len() > 0 && (out[out.len() - 1] == '.' || out[out.len() - 1] == ' ') { let _ = out.try_pop() }
+    let t = std.text.from_utf8_lossy(out)
+    if t.len() == 0 { t = "download"; has_end = false }
+    if !has_end { t = "$t${ending(kind)}" }
+    if t.len() <= NAME { return t }
+    // The end says what it is.
+    let end = if (try t.rfind(".")).ok() is .Some(i) && t.len() - i < 20 { t[i..t.len()].clone() } else { "" }
+    "${owl.keeper.rules.cut(t, NAME - end.len()).trim()}$end"
+}
+
+/// A file begins to come. Gives its number.
+pub fn begins(mut s: owl.keeper.load.Shared, url: str, name: str) -> u64 {
+    let n = s.route.next()
+    tell(mut s, "download", ",\"n\":$n,\"url\":${std.json.encode(owl.keeper.rules.cut(url, 4000))},\"name\":${std.json.encode(name)}")
+    n
+}
+/// It is here, or it is not: `why`.
+pub fn ends(mut s: owl.keeper.load.Shared, n: u64, url: str, name: str, move bytes: Vec<u8>, why: str) {
+    let why = why.clone()
+    if why.len() == 0 {
+        let size = bytes.len()
+        for f in s.shelf.files { size += f.bytes.len() }
+        if s.shelf.files.len() >= FILES || size > BYTES { why = "there is no room for it: at most $FILES files and ${BYTES / 1_000_000} MB lie here until they are taken" }
+    }
+    if why.len() > 0 { tell(mut s, "downloaded", ",\"n\":$n,\"why\":${std.json.encode(why)}"); return }
+    tell(mut s, "downloaded", ",\"n\":$n,\"size\":${bytes.len()}")
+    s.shelf.files.push(File { n, url: url.clone(), name: name.clone(), bytes })
+}
+priv fn tell(mut s: owl.keeper.load.Shared, what: str, fields: str) {
+    let at = s.route.tab
+    if s.shelf.tab > 0 { s.route.tab = s.shelf.tab }
+    s.route.tell(what, fields)
+    s.route.tab = at
+}
+/// All at once: one that is here already.
+pub fn put(mut s: owl.keeper.load.Shared, url: str, name: str, move bytes: Vec<u8>) {
+    let n = begins(mut s, url, name)
+    ends(mut s, n, url, name, bytes, "")
+}

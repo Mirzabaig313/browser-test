@@ -68,3 +68,24 @@ test "a file begins and ends as it must" {
     assert has(p.out, b"/Count 2/Kids[")
     assert has(p.out, b"/ToUnicode")
 }
+
+test "what is around the sheets has letters of its own" {
+    let l = lines(600, 20)
+    let e = lines(400, 1)
+    let p = looks.pdf.Writer.start(500.0, 600.0, 400, [(0u64, 300u64), (300u64, 600u64)])
+    p.margins([50.0, 0.0, 50.0, 0.0])
+    let many = 0
+    loop {
+        if p.sheet_now() is .Some(i) { assert i == many; many += 1; p.around(mut e) } else { p.around_over(e) }
+        if p.next(mut l) == 0 { break }
+    }
+    assert many == 2 && p.many() == 2 && p.sheet_now().is_none()
+    // One object with fonts for the page, and one for what is around it.
+    assert has(p.out, b"/Resources 3 0 R/Contents") && has(p.out, b"/Resources 4 0 R")
+}
+
+test "the last line is not lost" {
+    // It reaches the end of the page, and goes only a little over the first sheet.
+    let (tops, more) = looks.pdf.cuts(lines(590, 20), 590, 580, [], [])
+    assert !more && tops.len() == 2 && tops[1].1 == 590
+}

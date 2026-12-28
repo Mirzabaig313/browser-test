@@ -177,7 +177,7 @@ const writeHtml = (i, only, doc, o, out, root) => {
         else if (Tf[i] !== 0) { i = Tf[i]; continue; }
         out.push('</', name, '>');
       }
-    } else if (k === 3 || k === 4) { const p = Tp[i], name = isHtmlAt(p) ? nameAt(p) : ''; out.push(RAW.has(name) || (name === 'noscript' && doc.o$view) ? lettersAt(i) : quoteText(lettersAt(i))); }
+    } else if (k === 3 || k === 4) { const p = Tp[i], name = isHtmlAt(p) ? nameAt(p) : ''; out.push(RAW.has(name) || (name === 'noscript' && doc.o$view && !win.plain) ? lettersAt(i) : quoteText(lettersAt(i))); }
     else if (k === 8) out.push('<!--', lettersAt(i), '-->');
     else if (k === 7) out.push('<?', n.o$q, ' ', n.o$s, '?>');
     else if (k === 10) out.push('<!DOCTYPE ', n.o$q, '>');

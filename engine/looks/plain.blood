@@ -1,11 +1,13 @@
-/// The styles every page starts with, after the rendering chapter of the HTML standard.
 namespace looks.css
 
+/// Only where scripts run.
+pub const SCRIPTS_SHEET: str = "noscript { display: none }"
+/// The styles every page starts with, after the rendering chapter of the HTML standard.
 pub const PLAIN_SHEET: str = r#"
 html, body, address, article, aside, blockquote, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure,
 footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, listing, main, menu, nav, ol, optgroup, option, p, plaintext,
 pre, search, section, summary, ul, xmp, frameset, frame { display: block }
-area, base, basefont, datalist, head, link, meta, noembed, noframes, noscript, param, rp, script, style, template, title,
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
 [hidden], input[type=hidden], dialog:not([open]) { display: none }
 [hidden=until-found], embed[hidden] { display: inline }
 slot { display: contents }

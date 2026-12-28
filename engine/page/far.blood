@@ -68,8 +68,9 @@ fn num(q: owl.world.jsc.Asked, i: u64) -> u32 needs { owl.world.jsc.Js, std.Unsa
 }
 fn full() -> owl.world.jsc.Refused { owl.world.jsc.Refused { why: "there are too many nodes" } }
 
-/// tRead(node, rules that hide something, no line is begun)
+/// tRead(node, rules that hide something, no line is begun, scripts of the page do not run)
 fn read(d: owl.world.nodes.Desk, mut r: owl.world.read.Reader, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    r.shows = q.flag(3)
     owl.world.jsc.make_text(q.c, r.read(d, num(q, 0), q.text(1), q.flag(2)))
 }
 
@@ -303,7 +304,7 @@ fn gauge(mut d: owl.world.nodes.Desk, mut g: Vec<owl.world.gauge.Gauge>, h: owl.
         if h.get().draws != 0 || g.len() > 0 { fail owl.world.jsc.Refused { why: "it has begun already" } }
         d.t.set_quirks(looks.tree.PAGE, q.flag(0))
         d.t.set_low_lines(looks.tree.PAGE, q.flag(1))
-        g.push(owl.world.gauge.begin(mut d, q.number(2).to_f32(), q.number(3).to_f32()))
+        g.push(owl.world.gauge.begin(mut d, q.number(2).to_f32(), q.number(3).to_f32(), q.flag(4)))
         return owl.world.jsc.Js.undefined(c)
     }
     if g.len() == 0 { fail owl.world.jsc.Refused { why: "nothing is measured now" } }
@@ -370,10 +371,10 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         if v.len() > 0 { fail owl.world.jsc.Refused { why: "there is a picture already" } }
         let b = data(q, 0)
         let r = owl.world.still.unpack(mut d, b)?
-        v.push(owl.world.picture.begin(mut d, q.number(1).to_f32(), q.number(2).to_f32()))
+        v.push(owl.world.picture.begin(mut d, q.number(1).to_f32(), q.number(2).to_f32(), !q.flag(10)))
         v[0].show_as(q.number(3).to_f32(), q.flag(4), q.flag(5), q.flag(6))
         if q.has(8) { v[0].put_on(q.number(7).to_f32(), q.number(8).to_f32()) }
-        // One more: what kind of screen it is all the same, print or not.
+        // Two more: what kind of screen it is all the same, print or not; and whether the page ran without its scripts.
         if q.has(9) { v[0].medium(q.flag(9)) }
         for (n, root) in r.frames { v[0].frame(mut d, n, root) }
         v[0].scrolls = r.scrolls.clone()
@@ -425,7 +426,7 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         5 => { let b = data(q, 2); if v[0].file(mut d, num(q, 0) == 1, num(q, 1), num(q, 4), move b, q.flag(3)) { 1 } else { 0 } }
         // pPaint(rows): how many are left, or the file
         6 => {
-            let left = v[0].paint(num(q, 0).to_u64())?
+            let left = if v[0].paper_w > 0.0 { v[0].print(mut d)? } else { v[0].paint(num(q, 0).to_u64())? }
             rest(h)
             if left == 0 { return owl.world.jsc.make_buffer(c, v[0].take()) }
             left
@@ -435,8 +436,16 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         // pSize(): width, height, where it begins, how long all is, in how many parts, whether something was left out, how many numbers found no room, the scale in thousandths, how many numbers are on it and how
         // many of these lie on another item, where it begins: in the window, or in the page when it shows more than that; and of a PDF its sheets and how many parts are missing in it
         8 => { if q.flag(0) { v[0].large = true }; if q.flag(1) { v[0].small = true; if q.has(2) { v[0].quality = num(q, 2) } }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32(), v[0].sheets.to_u32(), v[0].lost.to_u32()]) }
-        // pWindow(width, height, points for one of the page), or pWindow(width, height, 0, margins of a sheet: above, right, below, left), all in points of a PDF
-        10 => if q.has(6) { v[0].margin(q.number(0).to_f32(), q.number(1).to_f32(), [q.number(3).to_f32(), q.number(4).to_f32(), q.number(5).to_f32(), q.number(6).to_f32()]); 0 } else { v[0].show_in(q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32()); 0 }
+        // pWindow(width, height, points for one of the page), or pWindow(width, height, 0, margins of a sheet: above, right, below, left), all in points of a PDF. More of a sheet may follow: how large the page
+        // is written, which sheets, that backgrounds are left out, and what is above and below on each: HTML, HTML, date, title, address. Gives the number of the document with that, or 0
+        10 => if q.has(8) {
+            let by = q.number(7).to_f32()
+            if by >= 0.1 && by <= 2.0 { v[0].by = by }
+            v[0].margin(q.number(0).to_f32(), q.number(1).to_f32(), [q.number(3).to_f32(), q.number(4).to_f32(), q.number(5).to_f32(), q.number(6).to_f32()])
+            v[0].choose_sheets(numbers(q, 8))
+            if q.flag(9) { v[0].spare() }
+            if q.has(14) { v[0].edges(mut d, q.text(10), q.text(11), [q.text(12), q.text(13), q.text(14)]).to_u64() } else { 0 }
+        } else if q.has(6) { v[0].margin(q.number(0).to_f32(), q.number(1).to_f32(), [q.number(3).to_f32(), q.number(4).to_f32(), q.number(5).to_f32(), q.number(6).to_f32()]); 0 } else { v[0].show_in(q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32()); 0 }
         // pWhere(): for each element that the mouse may be sent to and that is seen in the picture its number, left, top, width, height
         _ => return list(c, v[0].where(mut d))
     }

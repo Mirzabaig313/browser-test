@@ -144,6 +144,8 @@ pub struct Text {
     pub list_inside: bool = false
     pub rtl: bool = false
     pub hidden: bool = false
+    /// `print-color-adjust`: its colours stay also where paper gets no backgrounds.
+    pub exact: bool = false
     pub collapse: bool = false
     pub caption_below: bool = false
     /// The mouse goes through it.
@@ -319,7 +321,7 @@ pub enum Prop {
     // Taken over by children.
     Direction, FontSize, FontFamily, FontWeight, FontStyle, FontCaps, LineHeight, Color, Accent, TextFill
     LetterSpacing, WordSpacing, TextAlign, TextAlignLast, TextJustify, Hyphens, AutoSpace, Smoothing, TextIndent, TextTransform, WhiteCollapse, WrapMode, WrapStyle, WordBreak, OverflowWrap, LineBreak, TabSize
-    ListType, ListImage, ListPosition, Visibility, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
+    ListType, ListImage, ListPosition, Visibility, PrintColor, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
     Fill, Stroke, StrokeWidth, FillRule, ClipRule, FillOpacity, StrokeOpacity, LineCap, LineJoin, DashArray, DashOffset, MiterLimit
     // Not taken over.
     Display, Position, Float, Clear, BoxSizing, OverflowX, OverflowY, Gutter, BarWidth, ZIndex, Opacity, Zoom, Filter, BackdropFilter, MixBlend, Isolation, BackFixed
@@ -414,6 +416,7 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .ListImage => s.t.list_image = match v { .Text(n) => n, _ => 0 }
         .ListPosition => s.t.list_inside = as_on(v)
         .Visibility => s.t.hidden = !(v == Val.Word(0))
+        .PrintColor => s.t.exact = v == Val.Word(1)
         .BorderCollapse => s.t.collapse = as_on(v)
         .SpacingX => s.t.gap_x = as_num(v)
         .SpacingY => s.t.gap_y = as_num(v)
@@ -653,6 +656,7 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .ListImage => texted(s.t.list_image)
         .ListPosition => flag(s.t.list_inside)
         .Visibility => flag(s.t.hidden)
+        .PrintColor => flag(s.t.exact)
         .BorderCollapse => flag(s.t.collapse)
         .SpacingX => .Num(s.t.gap_x)
         .SpacingY => .Num(s.t.gap_y)

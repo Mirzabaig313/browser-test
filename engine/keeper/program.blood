@@ -198,7 +198,7 @@ fn wrong_with(tools: str, name: str, a: Option<std.json.Cursor>) -> str {
                 }
                 let kind = p.opt_str("type")? ?? ""
                 let v = f.value
-                let fits = match kind { "string" => v.kind()? == .Str, "object" => v.kind()? == .Object, "array" => v.kind()? == .Array, "boolean" => v.kind()? == .Bool, _ => v.kind()? == .Number && (try v.as_i64()).ok() is .Some(_) }
+                let fits = match kind { "string" => v.kind()? == .Str, "object" => v.kind()? == .Object, "array" => v.kind()? == .Array, "boolean" => v.kind()? == .Bool, "number" => v.kind()? == .Number, _ => v.kind()? == .Number && (try v.as_i64()).ok() is .Some(_) }
                 if !fits { return "$n must be of type $kind" }
                 if kind != "integer" { continue }
                 let i = v.as_i64()?
