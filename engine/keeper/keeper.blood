@@ -1609,16 +1609,20 @@ priv fn Keeper.ask_for(mut k: Keeper, what: str, more: f64) -> Said needs { owl.
 
 /// What a picture is to show: the window, the whole page or a numbered item. `marks`: with the numbers of items on it. `large`: up to four times as sharp. `area`: x, y, width and height of a
 /// piece of the window. `part`: one part of what is long, or 0 for all of it in one picture.
-pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None, pub jpeg: bool = false }
+pub struct Show { pub full: bool = false, pub part: u64 = 0, pub item: Option<u64> = .None, pub marks: bool = false, pub large: bool = false, pub area: Option<[f64; 4]> = .None, pub jpeg: bool = false
+    /// Width and height of a sheet, in points of 1/72 inch: a PDF of the whole page and no picture.
+    pub paper: Option<[f64; 2]> = .None }
 /// A PNG or JPEG, and what the agent has to know of it.
-pub struct Picture { pub png: Vec<u8>, pub note: str, pub w: u64, pub h: u64 }
+pub struct Picture { pub png: Vec<u8>, pub note: str, pub w: u64, pub h: u64, pub sheets: u64 = 0 }
 
 /// Takes a picture of the page as it is now. The page only packs itself into one piece. Another process, which ends with the picture, draws that
 /// and gets the files that it needs. So whatever goes wrong there leaves the page as it was.
 pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed } {
     k.meet()?
     if show.item is .Some(_) && k.pages.len() > 0 && !k.numbered { fail Failed { text: UNKNOWN } }
-    let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if show.item is .Some(n) { ",\"item\":$n" } else { "" }}")?
+    // On paper a point of the page is 1/96 inch, as everywhere on the web.
+    let sheet: Option<owl.keeper.view.View> = if show.paper is .Some(s) { .Some(owl.keeper.view.View { w: (s[0] / 0.75).round().to_u64(), h: (s[1] / 0.75).round().to_u64(), still: true }) } else { .None }
+    let piece = k.ask_all("\"do\":\"picture\",\"marks\":${show.marks}${if sheet is .Some(s) { ",\"paper\":[${s.w},${s.h}]" } else { "" }}${if show.item is .Some(n) { ",\"item\":$n" } else { "" }}")?
     if piece.body.len() == 0 && piece.value != "null" { fail Failed { text: "no picture could be taken: the page process gave nothing to draw" } }
     if piece.body.len() == 0 || k.pages.len() == 0 { fail Failed { text: "no picture could be taken: the page is leading elsewhere" } }
     if piece.body.len() > PIECE { fail Failed { text: "no picture could be taken: the page is too large for one" } }
@@ -1632,11 +1636,12 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
     let area = if show.area is .Some(a) { ",\"area\":[${a[0]},${a[1]},${a[2]},${a[3]}]" } else { "" }
     let body: Vec<u8> = []
     std.mem.swap(mut body, mut piece.body)
-    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg}$area,\"view\":${k.view.json()},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
+    d.pages[0].child.say("{\"do\":\"draw\",\"n\":1,\"full\":${show.full},\"part\":${show.part},\"large\":${show.large},\"jpeg\":${show.jpeg}$area,\"view\":${if sheet is .Some(s) { s.json() } else { k.view.json() }}${if show.paper is .Some(s) { ",\"paper\":[${s[0]},${s[1]}]" } else { "" }},\"memory_mb\":${k.o.memory_mb},\"script_seconds\":${k.o.script_seconds}}", body, false)
     let begun = std.sys.Clock.now()
     let went = try d.drawn(if show.item is .Some(_) { "the item" } else { "the page" }, show)
     d.explain("the picture of ${k.pages[0].at.whole()}", begun)
-    if d.pages.get_view(0) is .Some(p) { if k.pages.len() > 0 { k.pages[0].map = p.map.clone() } }
+    // Places in a PDF are none for the mouse.
+    if show.paper.is_none() && d.pages.get_view(0) is .Some(p) { if k.pages.len() > 0 { k.pages[0].map = p.map.clone() } }
     if d.pages.get_view(0) is .Some(p) { for b in p.blocked { for _ in 0u64..b.count { k.pages[0].refused(b.host) } } }
     d.close()
     std.mem.swap(mut d.shared, mut k.shared)
@@ -1645,8 +1650,8 @@ pub fn Keeper.picture(mut k: Keeper, show: Show) -> Picture needs { owl.keeper.w
             let all: Vec<str> = []
             if p.note.len() > 0 { all.push(p.note.clone()) }
             if show.marks { let c = std.json.Cursor.new(piece.value); let n = numbers_note(yes(c, "unread"), count(c, "had"), count(c, "has")); if n.len() > 0 { all.push(n) } }
-            k.seen(show.marks)
-            Picture { png: p.png.clone(), note: std.text.join(all, "\n"), w: p.w, h: p.h }
+            if show.paper.is_none() { k.seen(show.marks) }
+            Picture { png: p.png.clone(), note: std.text.join(all, "\n"), w: p.w, h: p.h, sheets: p.sheets }
         }
         .Err(e) => fail Failed { text: "no picture could be taken: ${if d.fault { "the process that draws it failed" } else { owl.keeper.rules.cut(e.text, 500) }}. The page itself is as it was" }
     }
@@ -1662,6 +1667,11 @@ priv fn Keeper.drawn(mut k: Keeper, what: str, show: Show) -> Picture needs { ow
         k.turn(end)?
         if k.said is .Some(s) {
             if s.error is .Some(e) { let text = e.clone(); fail Failed { text } }
+            if show.paper is .Some(_) {
+                if !std.bytes.starts_with(s.body, b"%PDF-1.7\n") { fail Failed { text: "what was written is no PDF" } }
+                let c = std.json.Cursor.new(s.value)
+                return Picture { png: s.body.clone(), note: paper_note(c), w: 0, h: 0, sheets: std.num.min(count(c, "sheets"), 1000u64) }
+            }
             // The numbers in the file, not those beside it. In a JPEG they stand where `looks/jpeg.blood` puts them.
             let two = owl.keeper.rules.big(s.body, SIZE_AT)
             let is_good = if show.jpeg { std.bytes.starts_with(s.body, b"\xff\xd8\xff\xe0") && owl.keeper.rules.big(s.body, SIZE_AT - 5) >> 16 == 0xffc0 } else { std.bytes.starts_with(s.body, b"\x89PNG\r\n\x1a\n") }
@@ -1686,6 +1696,14 @@ priv fn numbers_note(is_new: bool, had: u64, has: u64) -> str {
     if is_new { return "This page had not been read since it was loaded: the numbers on the picture are new and are the ones to use now." }
     if has <= had { return "" }
     "${if has - had == 1 { "Number $had is" } else { "Numbers $had to ${has - 1} are" }} new since the page was read. The others are the same."
+}
+/// What the agent has to know of a PDF.
+priv fn paper_note(c: std.json.Cursor) -> str {
+    let out: Vec<str> = []
+    if yes(c, "cut") { out.push("The page is longer than a PDF may be here: its end is missing.") }
+    if count(c, "lost") > 0 { out.push("${count(c, "lost")} effects or pictures could not be written.") }
+    if count(c, "missing") > 0 { out.push("${count(c, "missing")} files for it did not come, so something may be missing.") }
+    std.text.join(out, " ")
 }
 /// In words, from numbers only: nothing else that the process says comes to the agent.
 priv fn note_of(c: std.json.Cursor, what: str, large: bool, whole: bool) -> str {

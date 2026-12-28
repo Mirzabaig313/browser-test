@@ -1,0 +1,762 @@
+/// Writes what was drawn as a PDF: the list of marks that is painted for a picture, cut into sheets. Text stays text: each letter is written once as its
+/// outline (a font of type 3) with what it stands for, and is set wherever it is used, so no font file of a stranger goes in. What PDF has no words for,
+/// such as shadows and blurs, is painted and goes in as a picture.
+namespace looks.pdf
+
+/// Points of the list for each point of the page: edges lie on whole points of the list.
+pub const SCALE: u64 = 4
+pub const MOST_SHEETS: u64 = 200
+/// The file does not grow beyond this; further sheets are left out.
+pub const MOST_BYTES: u64 = 30_000_000
+/// Letters of one font. The number 0 is not used.
+const LETTERS: u64 = 255
+/// Points of one painted part.
+const MOST_PAINTED: u64 = 12_000_000
+
+const BLENDS: [str; 16] = ["Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn", "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"]
+
+pub struct Writer {
+    pub out: Vec<u8> = []
+    /// Where each object begins. The first three are the root, the list of sheets, and what all sheets use.
+    places: Vec<u64> = [0, 0, 0, 0]
+    /// A sheet in points of the file, and points of the file for one of the list.
+    w: f32
+    h: f32
+    k: f32
+    /// From where to where each sheet goes, in points of the list.
+    tops: Vec<(u64, u64)>
+    sheets: Vec<u64> = []
+    /// For each letter of the list its number here, counted from 1; and the letters in that order.
+    codes: Vec<u32> = []
+    used: Vec<u32> = []
+    /// Pictures and painted parts that are there already.
+    known: std.Map<u64, u64> = std.Map.new()
+    objects: Vec<u64> = []
+    alphas: Vec<bool> = []
+    blends: Vec<bool> = []
+    /// Groups that have to be painted, by their number in the list.
+    painted: Vec<bool> = []
+    /// Where the sheet that is written now begins.
+    top: f32 = 0.0
+    /// Parts that could not be written as they are.
+    pub lost: u64 = 0
+    pub is_cut: bool = false
+    is_done: bool = false
+}
+
+/// What is written for one sheet, or for a part that is put down as one.
+priv struct Ink {
+    text: Vec<u8> = []
+    /// The colour that holds now, if it is known.
+    color: u32 = 0
+    is_known: bool = false
+    /// How the group is put down that this is the inside of.
+    alpha: u32 = 255
+    blend: looks.blend.Blend = .Normal
+    area: looks.geom.IRect = looks.geom.IRect {}
+    /// Groups inside that need nothing of their own.
+    plain: u64 = 0
+    /// Where the last word ended: x and y in the list, and the size of its letters.
+    last: Option<(f32, f32, f32)> = .None
+}
+
+priv fn say(mut out: Vec<u8>, s: str) { out.push_bytes(std.bytes.of_str(s)) }
+
+/// A number with at most `digits` places behind the point, and a space.
+priv fn put(mut out: Vec<u8>, v: f32, digits: u64) {
+    if !std.f32.is_finite(v) || std.f32.abs(v) > 1.0e9 { say(mut out, "0 "); return }
+    let by: u64 = 1
+    for _ in 0..digits { by *= 10 }
+    let all = (std.f32.abs(v).to_f64() * by.to_f64() + 0.5).to_u64()
+    if v < 0.0 && all > 0 { out.push('-') }
+    say(mut out, "${all / by}")
+    let rest = all % by
+    if rest > 0 {
+        out.push('.')
+        while rest > 0 { by /= 10; out.push(48 + (rest / by).to_u8()); rest %= by }
+    }
+    out.push(' ')
+}
+
+const HEX: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
+priv fn hex(mut out: Vec<u8>, v: u32, digits: u32) { for i in 0..digits { out.push(HEX[(v >> (4 * (digits - 1 - i)) & 15).to_u64()]) } }
+
+/// Begins a file. `w` and `h`: a sheet in points of the file. `wide`: its width in points of the list. `tops`: what goes on each sheet.
+pub fn Writer.start(w: f32, h: f32, wide: u64, tops: Vec<(u64, u64)>) -> Writer {
+    let p = Writer { w, h, k: w / std.num.max(wide, 1).to_f32(), tops: tops.clone() }
+    p.alphas = Vec.filled(256, false)
+    p.blends = Vec.filled(16, false)
+    say(mut p.out, "%PDF-1.7\n%")
+    p.out.push_bytes([0xE2, 0xE3, 0xCF, 0xD3, 10])
+    p
+}
+
+pub fn Writer.many(p: Writer) -> u64 { p.sheets.len() }
+
+priv fn Writer.reserve(mut p: Writer) -> u64 { p.places.push(0); p.places.len() - 1 }
+priv fn Writer.object(mut p: Writer, n: u64) { p.places[n] = p.out.len(); say(mut p.out, "$n 0 obj\n") }
+
+/// An object with bytes. `more`: what else its head says. They are packed here if that is not done yet.
+priv fn Writer.stream(mut p: Writer, n: u64, more: str, data: [u8], is_packed: bool) {
+    p.object(n)
+    if !is_packed && data.len() > 60 {
+        let small = looks.png.packed(data)
+        say(mut p.out, "<<$more/Filter/FlateDecode/Length ${small.len()}>>\nstream\n")
+        p.out.push_bytes(small)
+    } else {
+        say(mut p.out, "<<$more/Length ${data.len()}>>\nstream\n")
+        p.out.push_bytes(data)
+    }
+    say(mut p.out, "\nendstream\nendobj\n")
+}
+
+/// Writes the next sheet; after the last one the end. How many are left; 0: the file is whole.
+pub fn Writer.next(mut p: Writer, mut l: looks.list.List) -> u64 {
+    if p.is_done { return 0 }
+    if p.sheets.len() == 0 { p.painted = to_paint(l) }
+    if p.sheets.len() < p.tops.len() {
+        if p.out.len() > MOST_BYTES && p.sheets.len() > 0 { p.is_cut = true } else {
+            let (top, end) = p.tops[p.sheets.len()]
+            p.sheet(mut l, top, end)
+            return p.tops.len() - p.sheets.len() + 1
+        }
+    }
+    p.end(l)
+    p.is_done = true
+    0
+}
+
+/// Groups that have to be painted: those with effects, and those in which something is a mask for the rest.
+priv fn to_paint(l: looks.list.List) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(l.layers.len(), false)
+    let open: Vec<u64> = []
+    for op in l.ops {
+        match op.kind {
+            .Group(n) => {
+                let g = n.to_u64()
+                if l.layers[g].effects.len() > 0 { out[g] = true }
+                if l.layers[g].blend == .Keep && open.len() > 0 { out[open[open.len() - 1]] = true }
+                open.push(g)
+            }
+            .End => { let _ = open.try_pop() }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn Writer.sheet(mut p: Writer, mut l: looks.list.List, top: u64, end: u64) {
+    let area = looks.geom.IRect { x0: 0, y0: top.to_i32(), x1: l.w.to_i32(), y1: end.to_i32() }
+    p.top = top.to_f32()
+    let c = Ink {}
+    put(mut c.text, p.k, 7)
+    say(mut c.text, "0 0 ")
+    put(mut c.text, -p.k, 7)
+    say(mut c.text, "0 ")
+    put(mut c.text, p.h, 3)
+    say(mut c.text, "cm\n")
+    // The colour behind all of the page also fills what is left of a sheet.
+    if l.ops.len() > 0 {
+        let first = l.ops[0]
+        if ground(first) is .Some((b, x)) {
+            if b.x0 <= 0 && b.y0 <= 0 && b.x1 >= l.w.to_i32() && b.y1 >= l.h.to_i32() {
+                p.color(mut c, x)
+                say(mut c.text, "0 0 ")
+                put(mut c.text, l.w.to_f32(), 1)
+                put(mut c.text, p.h / p.k + 1.0, 1)
+                say(mut c.text, "re f\n")
+            }
+        }
+    }
+    p.box(mut c, area)
+    say(mut c.text, "W n\n")
+    let up: Vec<Ink> = []
+    let (i, n) = (0u64, l.ops.len())
+    while true {
+        i = l.next(i, area)
+        if i >= n { break }
+        let (at, op) = (i, l.ops[i])
+        i += 1
+        let seen = op.bounds.meet(area)
+        match op.kind {
+            .Uncut => { say(mut c.text, "Q\n"); c.is_known = false }
+            .End => {
+                if c.plain > 0 { c.plain -= 1; say(mut c.text, "Q\n"); c.is_known = false; continue }
+                let .Some(outer) = up.try_pop() else { continue }
+                let inner = std.mem.replace(mut c, outer)
+                p.put_down(mut c, inner)
+            }
+            .Cut { shape, end } => {
+                if seen.is_empty() { i = std.num.max(end, at) + 1; continue }
+                say(mut c.text, "q\n")
+                let odd = p.shape(mut c, l, shape)
+                say(mut c.text, if odd { "W* n\n" } else { "W n\n" })
+            }
+            .Group(g) => {
+                let k = g.to_u64()
+                let (alpha, blend, last) = (std.num.min(l.layers[k].alpha, 255u32), l.layers[k].blend, std.num.max(l.layers[k].end, at))
+                if seen.is_empty() || blend == .Keep { if blend == .Keep && !seen.is_empty() { p.lost += 1 }; i = last + 1; continue }
+                if p.painted[g.to_u64()] {
+                    if p.paint(mut l, at, last + 1, op.bounds, 2) is .Some(o) { p.show(mut c, o, 255, blend); i = last + 1; continue }
+                    p.lost += 1
+                }
+                if alpha == 255 && blend == .Normal { c.plain += 1; say(mut c.text, "q\n"); continue }
+                up.push(std.mem.replace(mut c, Ink { alpha, blend, area: seen }))
+            }
+            .Fill { shape, fill } => if !seen.is_empty() { p.fill(mut c, mut l, at, op.bounds, shape, fill) }
+            .Word(w) => if !seen.is_empty() && belongs(l, w, seen.h(), op.bounds.h()) { p.word(mut c, l, w.to_u64()) }
+            .Mask { .. } => { if seen.is_empty() { continue }; if p.paint(mut l, at, at + 1, op.bounds, 1) is .Some(o) { p.show(mut c, o, 255, .Normal) } else { p.lost += 1 } }
+            .Soft(_) => { if seen.is_empty() { continue }; if p.paint(mut l, at, at + 1, op.bounds, SCALE.to_i32()) is .Some(o) { p.show(mut c, o, 255, .Normal) } else { p.lost += 1 } }
+        }
+    }
+    while up.try_pop() is .Some(outer) { let inner = std.mem.replace(mut c, outer); p.put_down(mut c, inner) }
+    let (text, sheet) = (p.reserve(), p.reserve())
+    p.stream(text, "", c.text, false)
+    p.object(sheet)
+    say(mut p.out, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
+    put(mut p.out, p.w, 2)
+    put(mut p.out, p.h, 2)
+    say(mut p.out, "]/Resources 3 0 R/Contents $text 0 R>>\nendobj\n")
+    p.sheets.push(sheet)
+}
+
+priv fn ground(op: looks.list.Op) -> Option<(looks.geom.IRect, u32)> {
+    if op.kind is .Fill { shape, fill } { if shape is .Box(b) { if fill is .Color(x) { return .Some((b, x)) } } }
+    .None
+}
+
+/// The room of a word is larger than its letters. One that reaches onto a sheet with less than a third of it has nothing there to be seen,
+/// and programs would read it twice. `seen`: how much of its height `high` is on the sheet.
+priv fn belongs(l: looks.list.List, w: u32, seen: u64, high: u64) -> bool {
+    let m = l.words[w.to_u64()].m
+    m.b != 0.0 || m.c != 0.0 || seen * 10 >= high * 3
+}
+
+/// What was written apart goes down as one.
+priv fn Writer.put_down(mut p: Writer, mut c: Ink, inner: Ink) {
+    let n = p.reserve()
+    let head: Vec<u8> = []
+    say(mut head, "/Type/XObject/Subtype/Form/Group<</S/Transparency/I true>>/Resources 3 0 R/BBox[")
+    let a = inner.area
+    for v in [a.x0.to_f32(), a.y0.to_f32() - p.top, a.x1.to_f32(), a.y1.to_f32() - p.top] { put(mut head, v, 1) }
+    head.push(']')
+    p.stream(n, std.text.from_utf8_lossy(head), inner.text, false)
+    p.objects.push(n)
+    say(mut c.text, "q ")
+    p.how(mut c, inner.alpha, inner.blend)
+    say(mut c.text, "/X$n Do Q\n")
+}
+
+/// Its place in `BLENDS`. What only adds up or masks has no name in PDF.
+priv fn number_of(b: looks.blend.Blend) -> u64 {
+    match b { .Multiply => 1, .Screen => 2, .Overlay => 3, .Darken => 4, .Lighten => 5, .ColorDodge => 6, .ColorBurn => 7, .HardLight => 8, .SoftLight => 9, .Difference => 10, .Exclusion => 11, .Hue => 12, .Saturation => 13, .Color => 14, .Luminosity => 15, _ => 0 }
+}
+
+priv fn Writer.how(mut p: Writer, mut c: Ink, alpha: u32, blend: looks.blend.Blend) {
+    let a = std.num.min(alpha, 255u32)
+    if a != 255 || blend != .Normal { p.alphas[a.to_u64()] = true; say(mut c.text, "/A$a gs ") }
+    if blend != .Normal { let b = number_of(blend); p.blends[b] = true; say(mut c.text, "/B$b gs ") }
+}
+
+/// Colours of the list are multiplied with their cover; here they are not.
+priv fn bare(x: u32) -> (u32, u32, u32, u32) {
+    let a = x >> 24
+    if a == 0 { return (0, 0, 0, 0) }
+    (whole(x & 255, a), whole(x >> 8 & 255, a), whole(x >> 16 & 255, a), a)
+}
+priv fn whole(v: u32, a: u32) -> u32 { std.num.min((v * 255 + a / 2) / a, 255u32) }
+
+priv fn Writer.color(mut p: Writer, mut c: Ink, x: u32) {
+    if c.is_known && c.color == x { return }
+    let (r, g, b, a) = bare(x)
+    p.alphas[a.to_u64()] = true
+    if !c.is_known || c.color >> 24 != a { say(mut c.text, "/A$a gs ") }
+    for v in [r, g, b] { put(mut c.text, v.to_f32() / 255.0, 3) }
+    say(mut c.text, "rg\n")
+    c.color = x
+    c.is_known = true
+}
+
+priv fn Writer.box(p: Writer, mut c: Ink, b: looks.geom.IRect) {
+    put(mut c.text, b.x0.to_f32(), 1)
+    put(mut c.text, b.y0.to_f32() - p.top, 1)
+    put(mut c.text, (b.x1 - b.x0).to_f32(), 1)
+    put(mut c.text, (b.y1 - b.y0).to_f32(), 1)
+    say(mut c.text, "re ")
+}
+
+/// The corners of a loop that is an upright box, and whether it goes round clockwise.
+priv fn box_of(l: looks.list.List, k: u64) -> Option<(looks.geom.Rect, bool)> {
+    let (from, to) = l.pieces.loops[k]
+    if to != from + 4 { return .None }
+    let (a, b, c, d) = (l.pieces.points[from], l.pieces.points[from + 1], l.pieces.points[from + 2], l.pieces.points[from + 3])
+    let lies = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x
+    let stands = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y
+    if !lies && !stands { return .None }
+    let r = looks.geom.Rect { x0: std.f32.min(a.x, c.x), y0: std.f32.min(a.y, c.y), x1: std.f32.max(a.x, c.x), y1: std.f32.max(a.y, c.y) }
+    .Some((r, (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) > 0.0))
+}
+
+/// A border is a box with a hole. Where one of its sides has no width, readers of PDF still draw a thin line there, so it is written as its sides.
+priv fn Writer.frame(p: Writer, mut c: Ink, l: looks.list.List, first: u64, end: u64) -> bool {
+    if end != first + 2 { return false }
+    let .Some((o, one)) = box_of(l, first) else { return false }
+    let .Some((i, two)) = box_of(l, first + 1) else { return false }
+    if one == two || i.is_empty() || i.x0 < o.x0 || i.y0 < o.y0 || i.x1 > o.x1 || i.y1 > o.y1 { return false }
+    if i.x0 > o.x0 && i.y0 > o.y0 && i.x1 < o.x1 && i.y1 < o.y1 { return false }
+    let is_there = false
+    for (x, y, w, h) in [(o.x0, o.y0, o.x1 - o.x0, i.y0 - o.y0), (o.x0, i.y1, o.x1 - o.x0, o.y1 - i.y1), (o.x0, i.y0, i.x0 - o.x0, i.y1 - i.y0), (i.x1, i.y0, o.x1 - i.x1, i.y1 - i.y0)] {
+        if w <= 0.0 || h <= 0.0 { continue }
+        is_there = true
+        put(mut c.text, x, 2)
+        put(mut c.text, y - p.top, 2)
+        put(mut c.text, w, 2)
+        put(mut c.text, h, 2)
+        say(mut c.text, "re\n")
+    }
+    is_there
+}
+
+/// Writes an outline. True: every second one in it is a hole.
+priv fn Writer.shape(p: Writer, mut c: Ink, l: looks.list.List, s: looks.list.Shape) -> bool {
+    match s {
+        .Box(b) => { p.box(mut c, b); false }
+        .Path(n) => {
+            let f = l.flats[n.to_u64()]
+            if p.frame(mut c, l, f.first, f.end) { return false }
+            for k in f.first..f.end {
+                let (from, to) = l.pieces.loops[k]
+                for i in from..to {
+                    let q = l.pieces.points[i]
+                    put(mut c.text, q.x, 2)
+                    put(mut c.text, q.y - p.top, 2)
+                    say(mut c.text, if i == from { "m " } else { "l " })
+                }
+                say(mut c.text, "h\n")
+            }
+            f.odd
+        }
+    }
+}
+
+priv fn Writer.fill(mut p: Writer, mut c: Ink, mut l: looks.list.List, at: u64, bounds: looks.geom.IRect, s: looks.list.Shape, fill: looks.ink.Fill) {
+    if fill is .Color(x) {
+        if x >> 24 == 0 { return }
+        p.color(mut c, x)
+        let odd = p.shape(mut c, l, s)
+        say(mut c.text, if odd { "f*\n" } else { "f\n" })
+        return
+    }
+    say(mut c.text, "q\n")
+    let odd = p.shape(mut c, l, s)
+    say(mut c.text, if odd { "W* n\n" } else { "W n\n" })
+    let one: Option<(u32, looks.geom.Affine, u32)> = .None
+    if fill is .Tile(n) { one = l.inks.single(n) }
+    if one is .Some(x) {
+        if p.picture(l, x.0, x.1) is .Some(o) {
+            let (w, h) = (l.inks.pictures[x.0.to_u64()].w.to_f32(), l.inks.pictures[x.0.to_u64()].h.to_f32())
+            p.lay(mut c, o, x.1.after(looks.geom.Affine { a: w, d: -h, f: h }), x.2, .Normal)
+        } else { p.lost += 1 }
+    } else {
+        let step: i32 = if fill is .Wash(_) { SCALE.to_i32() } else { 2 }
+        if p.fills(l, at, bounds, fill, step) is .Some(o) { p.show(mut c, o, 255, .Normal) } else { p.lost += 1 }
+    }
+    say(mut c.text, "Q\n")
+    c.is_known = false
+}
+
+/// A picture that is in the file: its object, and where it lies in the list.
+priv struct Shown { object: u64, area: looks.geom.IRect }
+
+priv fn Writer.show(mut p: Writer, mut c: Ink, o: Shown, alpha: u32, blend: looks.blend.Blend) {
+    p.lay(mut c, o.object, looks.geom.Affine { a: (o.area.x1 - o.area.x0).to_f32(), d: -(o.area.y1 - o.area.y0).to_f32(), e: o.area.x0.to_f32(), f: o.area.y1.to_f32() }, alpha, blend)
+}
+/// Puts a picture down. `m` leads from a square of one point, with its first row on top, to the list.
+priv fn Writer.lay(mut p: Writer, mut c: Ink, object: u64, m: looks.geom.Affine, alpha: u32, blend: looks.blend.Blend) {
+    say(mut c.text, "q ")
+    p.how(mut c, alpha, blend)
+    // One that has no cover of its own would take that of the last colour.
+    if alpha == 255 && blend == .Normal { p.alphas[255] = true; say(mut c.text, "/A255 gs ") }
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f - p.top] { put(mut c.text, v, 3) }
+    say(mut c.text, "cm /X$object Do Q\n")
+}
+
+/// The first free place in `known` for painted parts; pictures have the places below.
+const PAINTED: u64 = 1u64 << 63
+
+priv fn Writer.keep(mut p: Writer, at: u64, x: looks.pixels.Pixels, area: looks.geom.IRect) -> Option<Shown> {
+    let n = p.points(x)
+    p.known.insert(PAINTED | at, n)
+    .Some(Shown { object: n, area })
+}
+/// Where a part begins and ends, if it is made of squares of `step` points.
+priv fn squared(b: looks.geom.IRect, step: i32) -> looks.geom.IRect {
+    looks.geom.IRect { x0: b.x0 / step * step, y0: b.y0 / step * step, x1: (b.x1 + step - 1) / step * step, y1: (b.y1 + step - 1) / step * step }
+}
+
+/// A gradient or a pattern as a picture of what is seen of it.
+priv fn Writer.fills(mut p: Writer, l: looks.list.List, at: u64, bounds: looks.geom.IRect, fill: looks.ink.Fill, step: i32) -> Option<Shown> {
+    let area = squared(bounds, step)
+    if p.known.lookup(PAINTED | at) is .Some(n) { return .Some(Shown { object: n, area }) }
+    let (w, h, s) = (area.w() / step.to_u64(), area.h() / step.to_u64(), step.to_u64())
+    if w == 0 || h == 0 || w * h > MOST_PAINTED { return .None }
+    let data: Vec<u32> = Vec.with_capacity(w * h)
+    let row: Vec<u32> = Vec.filled(area.w(), 0)
+    let is_opaque = l.inks.is_opaque(fill)
+    for y in 0..h {
+        l.inks.row(fill, area.x0, area.y0 + (y * s + s / 2).to_i32(), mut row.view_of_mut())
+        for x in 0..w { data.push(row[x * s + s / 2]) }
+    }
+    p.keep(at, looks.pixels.Pixels { w, h, data, is_opaque }, area)
+}
+
+/// Paints the marks from `from` to `to` for themselves. `step`: points of the list for one of the picture.
+priv fn Writer.paint(mut p: Writer, mut l: looks.list.List, from: u64, to: u64, bounds: looks.geom.IRect, step: i32) -> Option<Shown> {
+    let area = squared(bounds, step)
+    if p.known.lookup(PAINTED | from) is .Some(n) { return .Some(Shown { object: n, area }) }
+    let s = step.to_u64()
+    let (w, h) = (area.w() / s, area.h() / s)
+    if w == 0 || h == 0 || w * h > MOST_PAINTED || to > l.ops.len() { return .None }
+    // Words become shapes, so all places in the list change.
+    let ops: Vec<looks.list.Op> = []
+    let open: Vec<u64> = []
+    let ends: Vec<(u64, u64)> = []
+    for i in from..to {
+        let op = l.ops[i]
+        match op.kind {
+            .Word(n) => {
+                let word = l.words[n.to_u64()]
+                for k in word.first..word.first + word.len {
+                    let q = l.letters[k]
+                    let place = std.mem.replace(mut l.place, word.m.after(looks.geom.Affine.moved(q.x, q.y)))
+                    let path = std.mem.replace(mut l.signs[q.sign.to_u64()].path, looks.path.Path {})
+                    if l.shape(path) is .Some(x) { let b = l.bounds(x).meet(op.bounds); if !b.is_empty() { ops.push(looks.list.Op { bounds: b, kind: .Fill { shape: x, fill: .Color(word.ink) } }) } }
+                    l.signs[q.sign.to_u64()].path = path
+                    l.place = place
+                }
+            }
+            .Cut { .. } => { open.push(ops.len()); ops.push(op) }
+            .Group(n) => { open.push(ops.len()); ends.push((n.to_u64(), l.layers[n.to_u64()].end)); ops.push(op) }
+            .Uncut | .End => {
+                if open.try_pop() is .Some(at) {
+                    let end = ops.len()
+                    if ops[at].kind is .Cut { shape, .. } { ops[at].kind = .Cut { shape, end } }
+                    if ops[at].kind is .Group(n) { l.layers[n.to_u64()].end = end }
+                }
+                ops.push(op)
+            }
+            _ => ops.push(op)
+        }
+    }
+    let outer: Option<(u64, looks.blend.Blend)> = .None
+    if l.ops[from].kind is .Group(n) { outer = .Some((n.to_u64(), l.layers[n.to_u64()].blend)); l.layers[n.to_u64()].blend = .Normal }
+    let all = std.mem.replace(mut l.ops, ops)
+    let steps = std.mem.replace(mut l.steps, [])
+    let (b, good, is_opaque) = (looks.band.Brush {}, true, true)
+    b.start()
+    let data: Vec<u32> = Vec.with_capacity(w * h)
+    let sums: Vec<u32> = Vec.filled(w * 4, 0)
+    let points: Vec<u32> = []
+    let y = area.y0.to_u64()
+    let (end, wide, held) = (area.y1.to_u64(), l.w, 0u64)
+    while y < end && good {
+        // Below the list there is nothing.
+        let rows = std.num.min(std.num.min(looks.band.ROWS, end - y), if l.h > y { l.h - y } else { 0 })
+        let shown = rows > 0
+        if !shown { rows = end - y }
+        if points.len() != rows * wide { points = Vec.filled(rows * wide, 0) }
+        if shown { if b.band(l, y, mut points.view_of_mut(), looks.pixels.Color { a: 0 }) is .Err(_) { good = false; break } } else { std.slice.fill(mut points.view_of_mut(), 0) }
+        for r in 0..rows {
+            for x in 0..area.w() {
+                let q = area.x0.to_u64() + x
+                let v = if q < wide { points[r * wide + q] } else { 0 }
+                let k = x / s * 4
+                sums[k] += v & 255
+                sums[k + 1] += v >> 8 & 255
+                sums[k + 2] += v >> 16 & 255
+                sums[k + 3] += v >> 24
+            }
+            held += 1
+            if held == s {
+                let many = (s * s).to_u32()
+                for x in 0..w {
+                    let v = 0u32
+                    for k in 0u64..4 { v |= ((sums[x * 4 + k] + many / 2) / many) << (8 * k).to_u32(); sums[x * 4 + k] = 0 }
+                    is_opaque = is_opaque && v >> 24 == 255
+                    data.push(v)
+                }
+                held = 0
+            }
+        }
+        y += rows
+    }
+    l.ops = all
+    l.steps = steps
+    for (n, x) in ends { l.layers[n].end = x }
+    if outer is .Some(x) { l.layers[x.0].blend = x.1 }
+    if !good || data.len() != w * h { return .None }
+    p.keep(from, looks.pixels.Pixels { w, h, data, is_opaque }, area)
+}
+
+/// A picture of the page, once for each size: no sharper than two points for each of the page.
+priv fn Writer.picture(mut p: Writer, l: looks.list.List, n: u32, m: looks.geom.Affine) -> Option<u64> {
+    let .Some(x) = l.inks.pictures.get_view(n.to_u64()) else { return .None }
+    if x.w == 0 || x.h == 0 { return .None }
+    let most = SCALE.to_f32() / 2.0
+    let (kx, ky) = (std.f32.hypot(m.a, m.b) / most, std.f32.hypot(m.c, m.d) / most)
+    let w = if kx < 0.8 { std.num.clamp((x.w.to_f32() * kx).ceil().to_u64(), 1, x.w) } else { x.w }
+    let h = if ky < 0.8 { std.num.clamp((x.h.to_f32() * ky).ceil().to_u64(), 1, x.h) } else { x.h }
+    let key = n.to_u64() | std.num.min(w, 1048575) << 32
+    if p.known.lookup(key) is .Some(o) { return .Some(o) }
+    let o = if w == x.w && h == x.h { p.points(x) } else { p.points(x.smaller(w, h)) }
+    p.known.insert(key, o)
+    .Some(o)
+}
+
+/// Writes points as an object, as JPEG when they have many colours. Their cover is a picture of its own.
+priv fn Writer.points(mut p: Writer, x: looks.pixels.Pixels) -> u64 {
+    let n = p.reserve()
+    let (cover, mask) = ("", 0u64)
+    if !x.is_opaque {
+        let all: Vec<u8> = Vec.with_capacity(x.data.len())
+        let is_seen = false
+        for v in x.data { all.push((v >> 24).to_u8()); is_seen = is_seen || v >> 24 != 255 }
+        if is_seen {
+            mask = p.reserve()
+            p.stream(mask, "/Type/XObject/Subtype/Image/Width ${x.w}/Height ${x.h}/ColorSpace/DeviceGray/BitsPerComponent 8", all, false)
+            cover = "/SMask $mask 0 R"
+        }
+    }
+    let plain: Vec<u32> = []
+    if mask != 0 { for v in x.data { let (r, g, b, _) = bare(v); plain.push(r | g << 8 | b << 16) } }
+    let data = if mask != 0 { plain.view_of() } else { x.data.view_of() }
+    let head = "/Type/XObject/Subtype/Image/Width ${x.w}/Height ${x.h}/ColorSpace/DeviceRGB/BitsPerComponent 8$cover"
+    if is_photo(data) {
+        if looks.jpeg.Writer.start(x.w, x.h) is .Some(f) {
+            f.add(data)
+            p.stream(n, "$head/Filter/DCTDecode", f.out, true)
+            p.objects.push(n)
+            return n
+        }
+    }
+    let all = looks.png.rows(x.w, x.h, data)
+    p.stream(n, "$head/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns ${x.w}>>", all, true)
+    p.objects.push(n)
+    n
+}
+
+/// Many colours in few places: then JPEG is much smaller, and nobody sees it.
+priv fn is_photo(data: [u32]) -> bool {
+    if data.len() < 4096 { return false }
+    let seen: std.Map<u32, bool> = std.Map.new()
+    let step = data.len() / 4096
+    for i in 0u64..4096 { seen.insert(data[i * step] & 0xffffff, true) }
+    seen.len() > 600
+}
+
+/// The number of a letter in this file, counted from 0.
+priv fn Writer.code(mut p: Writer, sign: u32) -> u64 {
+    let s = sign.to_u64()
+    while p.codes.len() <= s { p.codes.push(0) }
+    if p.codes[s] == 0 { p.used.push(sign); p.codes[s] = p.used.len().to_u32() }
+    p.codes[s].to_u64() - 1
+}
+
+/// One word, in letters of its size. The space before it is written too, so that programs find the words of a line.
+priv fn Writer.word(mut p: Writer, mut c: Ink, l: looks.list.List, n: u64) {
+    let w = l.words[n]
+    if w.len == 0 || w.ink >> 24 == 0 { return }
+    p.color(mut c, w.ink)
+    let size = std.f32.abs(w.m.a)
+    let (m, moved) = (w.m, 0.0f32)
+    let is_level = m.b == 0.0 && m.c == 0.0 && size > 0.01
+    if is_level && c.last is .Some(q) {
+        let gap = m.e + l.letters[w.first].x * m.a - q.0
+        if std.f32.abs(q.1 - m.f) < 0.5 * size && gap > 0.08 * size && gap < 2.0 * std.f32.max(size, q.2) { moved = gap / m.a - l.letters[w.first].x; m.e = m.e - moved * m.a }
+    }
+    say(mut c.text, "BT ")
+    let (font, pen, up, open) = (99999999u64, 0.0f32, 0.0f32, false)
+    let from = if moved != 0.0 { 0u64 } else { 1u64 }
+    for i in from..w.len + 1 {
+        // First the space, if there is one.
+        let q = if i == 0 { looks.list.Put { sign: 0, x: 0.0, y: 0.0 } } else { let z = l.letters[w.first + i - 1]; looks.list.Put { sign: z.sign, x: z.x + moved, y: z.y } }
+        let code = p.code(q.sign)
+        if code / LETTERS != font || std.f32.abs(q.y - up) > 0.0005 {
+            if open { say(mut c.text, "]TJ ") }
+            if code / LETTERS != font {
+                let is_first = font == 99999999
+                font = code / LETTERS
+                say(mut c.text, "/F$font 1 Tf ")
+                if is_first { for v in [m.a, m.b, m.c, m.d] { put(mut c.text, v, 4) }; put(mut c.text, m.e, 2); put(mut c.text, m.f - p.top, 2); say(mut c.text, "Tm ") }
+            }
+            if std.f32.abs(q.y - up) > 0.0005 { up = q.y; put(mut c.text, up, 4); say(mut c.text, "Ts ") }
+            c.text.push('[')
+            open = true
+        }
+        let by = std.f32.round((pen - q.x) * 1000.0)
+        if by != 0.0 { put(mut c.text, by, 0); pen -= by / 1000.0 }
+        c.text.push('<')
+        hex(mut c.text, (code % LETTERS + 1).to_u32(), 2)
+        c.text.push('>')
+        pen += std.f32.round(l.signs[q.sign.to_u64()].w * 1000.0) / 1000.0
+    }
+    if open { say(mut c.text, "]TJ ") }
+    // The height above the line holds beyond the end of a text.
+    if up != 0.0 { say(mut c.text, "0 Ts ") }
+    say(mut c.text, "ET\n")
+    c.last = if is_level { .Some((m.e + pen * m.a, m.f, size)) } else { .None }
+}
+
+/// The fonts, what all sheets use, and the end of the file.
+priv fn Writer.end(mut p: Writer, l: looks.list.List) {
+    let fonts: Vec<u64> = []
+    for f in 0..(p.used.len() + LETTERS - 1) / LETTERS {
+        let (from, to) = (f * LETTERS, std.num.min((f + 1) * LETTERS, p.used.len()))
+        let (procs, names, widths, texts) = ("", "", "", "")
+        for i in from..to {
+            let .Some(x) = l.signs.get_view(p.used[i].to_u64()) else { continue }
+            let (n, name) = (p.reserve(), i - from + 1)
+            let t: Vec<u8> = []
+            let wide = std.f32.round(x.w * 1000.0)
+            let r = looks.geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+            let ink: Vec<u8> = []
+            outline(x.path, mut ink, mut r)
+            for v in [wide, 0.0, std.f32.floor(r.x0), std.f32.floor(r.y0), std.f32.ceil(r.x1), std.f32.ceil(r.y1)] { put(mut t, v, 0) }
+            say(mut t, "d1\n")
+            t.push_bytes(ink)
+            if ink.len() > 0 { say(mut t, if x.path.odd { "f*" } else { "f" }) }
+            p.stream(n, "", t, false)
+            procs.push("/a$name $n 0 R")
+            names.push("/a$name")
+            widths.push("${wide.to_i32()} ")
+            let line: Vec<u8> = []
+            line.push('<')
+            hex(mut line, name.to_u32(), 2)
+            say(mut line, "><")
+            let many = 0u64
+            let k = 0u64
+            while k < x.text.len() {
+                let (v, long) = looks.words.letter_at(x.text, k)
+                k += std.num.max(long, 1)
+                many += 1
+                if many > 60 { break }
+                if v < 65536 { hex(mut line, v, 4) } else { hex(mut line, 0xD800 + ((v - 65536) >> 10), 4); hex(mut line, 0xDC00 + ((v - 65536) & 1023), 4) }
+            }
+            if many > 0 { say(mut line, ">\n"); texts.push("1 beginbfchar\n${std.text.from_utf8_lossy(line)}endbfchar\n") }
+        }
+        let (table, font) = (p.reserve(), p.reserve())
+        let map = "/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n/CMapName/Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<00><FF>\nendcodespacerange\n${texts}endcmap\nCMapName currentdict/CMap defineresource pop\nend\nend\n"
+        p.stream(table, "", std.bytes.of_str(map), false)
+        p.object(font)
+        say(mut p.out, "<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar ${to - from}/Widths[$widths]/Encoding<</Type/Encoding/Differences[1$names]>>/CharProcs<<$procs>>/Resources<<>>/ToUnicode $table 0 R>>\nendobj\n")
+        fonts.push(font)
+    }
+    p.object(3)
+    say(mut p.out, "<</Font<<")
+    for i in 0..fonts.len() { say(mut p.out, "/F$i ${fonts[i]} 0 R") }
+    say(mut p.out, ">>/XObject<<")
+    for i in 0..p.objects.len() { let n = p.objects[i]; say(mut p.out, "/X$n $n 0 R") }
+    say(mut p.out, ">>/ExtGState<<")
+    for a in 0u64..256 {
+        if !p.alphas[a] { continue }
+        say(mut p.out, "/A$a<</ca ")
+        put(mut p.out, a.to_f32() / 255.0, 4)
+        say(mut p.out, ">>")
+    }
+    for b in 0u64..16 { if p.blends[b] { say(mut p.out, "/B$b<</BM/${BLENDS[b]}>>") } }
+    say(mut p.out, ">>>>\nendobj\n")
+    p.object(2)
+    say(mut p.out, "<</Type/Pages/Count ${p.sheets.len()}/Kids[")
+    for i in 0..p.sheets.len() { let n = p.sheets[i]; say(mut p.out, "$n 0 R ") }
+    say(mut p.out, "]>>\nendobj\n")
+    p.object(1)
+    say(mut p.out, "<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    let at = p.out.len()
+    say(mut p.out, "xref\n0 ${p.places.len()}\n0000000000 65535 f \n")
+    for i in 1..p.places.len() {
+        let n = "${p.places[i]}"
+        for _ in n.len()..10 { p.out.push('0') }
+        say(mut p.out, "$n 00000 n \n")
+    }
+    say(mut p.out, "trailer\n<</Size ${p.places.len()}/Root 1 0 R>>\nstartxref\n$at\n%%EOF\n")
+}
+
+/// The outline of a letter in thousandths of its size, and how far it reaches.
+priv fn outline(path: looks.path.Path, mut out: Vec<u8>, mut r: looks.geom.Rect) {
+    let (x0, y0, is_open) = (0.0f32, 0.0f32, false)
+    let all: Vec<looks.geom.Point> = []
+    for s in path.steps {
+        let few: Vec<looks.geom.Point> = []
+        let sign = "l "
+        match s {
+            .Move { x, y } => { if is_open { say(mut out, "h ") }; is_open = true; sign = "m "; few.push(looks.geom.Point { x, y }) }
+            .Line { x, y } => few.push(looks.geom.Point { x, y })
+            .Quad { ax, ay, x, y } => {
+                sign = "c "
+                few.push(looks.geom.Point { x: x0 + (ax - x0) * 2.0 / 3.0, y: y0 + (ay - y0) * 2.0 / 3.0 })
+                few.push(looks.geom.Point { x: x + (ax - x) * 2.0 / 3.0, y: y + (ay - y) * 2.0 / 3.0 })
+                few.push(looks.geom.Point { x, y })
+            }
+            .Cubic { ax, ay, bx, by, x, y } => { sign = "c "; few.push(looks.geom.Point { x: ax, y: ay }); few.push(looks.geom.Point { x: bx, y: by }); few.push(looks.geom.Point { x, y }) }
+        }
+        for q in few { put(mut out, q.x * 1000.0, 0); put(mut out, q.y * 1000.0, 0); x0 = q.x; y0 = q.y; all.push(q) }
+        say(mut out, sign)
+    }
+    if is_open { say(mut out, "h ") }
+    for i in 0..all.len() {
+        let q = all[i]
+        let (x, y) = (q.x * 1000.0, q.y * 1000.0)
+        if i == 0 { r = looks.geom.Rect { x0: x, y0: y, x1: x, y1: y } }
+        r = looks.geom.Rect { x0: std.f32.min(r.x0, x), y0: std.f32.min(r.y0, y), x1: std.f32.max(r.x1, x), y1: std.f32.max(r.y1, y) }
+    }
+}
+
+/// Where a long page is cut into sheets of `high`, all in points of the list. `forced`: places where a sheet has to end. `keeps`: from and to of what
+/// should stay whole. A cut goes where it parts least, and not much higher than it must.
+pub fn cuts(l: looks.list.List, total: u64, high: u64, forced: Vec<u32>, keeps: Vec<(u32, u32)>) -> (Vec<(u64, u64)>, bool) {
+    let all: Vec<(u32, u32, u32)> = []
+    for (a, b) in keeps { all.push((a, b, 24)) }
+    let low = 0u64
+    for op in l.ops {
+        let weight = match op.kind { .Word(_) => 3u32, .Fill { fill, .. } => if fill is .Tile(_) { 12u32 } else { 0u32 }, _ => 0u32 }
+        let b = op.bounds
+        if b.y1 <= 0 || b.is_empty() { continue }
+        // The ground of the page is no reason for another sheet.
+        let end = b.y1.to_u64()
+        if op.kind is .Word(_) { end -= std.num.min(end, b.h() * 3 / 10) }
+        if b.y1.to_u64() < total { low = std.num.max(low, end) }
+        if weight > 0 { all.push((std.num.max(b.y0, 0).to_u32(), b.y1.to_u32(), weight)) }
+    }
+    all.sort()
+    let ends = forced.clone()
+    ends.sort()
+    let out: Vec<(u64, u64)> = []
+    let (top, first, next, rest) = (0u64, 0u64, 0u64, std.num.max(high, 100))
+    while out.len() < MOST_SHEETS {
+        while next < ends.len() && ends[next].to_u64() <= top + 4 { next += 1 }
+        let limit = top + rest
+        if next < ends.len() && ends[next].to_u64() <= limit && ends[next].to_u64() < total { out.push((top, ends[next].to_u64())); top = ends[next].to_u64(); if top >= low { return (out, false) }; continue }
+        if total <= limit || low <= limit { out.push((top, std.num.min(total, limit))); return (out, false) }
+        // How much each place would part.
+        let sums: Vec<i32> = Vec.filled(rest + 2, 0)
+        while first < all.len() && all[first].0.to_u64() + rest <= top { first += 1 }
+        let i = first
+        while i < all.len() && all[i].0.to_u64() < limit {
+            let (a, b, weight) = (all[i].0.to_u64(), all[i].1.to_u64(), all[i].2.to_i32())
+            i += 1
+            if b <= top || b <= a + 1 || b - a > rest { continue }
+            sums[if a >= top { a - top + 1 } else { 0 }] += weight
+            sums[std.num.min(b - top, rest + 1)] -= weight
+        }
+        let (best, cost, now) = (rest, 1.0e9f32, 0i32)
+        for y in 0..rest + 1 {
+            now += sums[y]
+            if y < rest / 10 { continue }
+            let c = now.to_f32() + (rest - y).to_f32() / rest.to_f32() * 14.0
+            if c <= cost { cost = c; best = y }
+        }
+        out.push((top, top + best))
+        top += best
+    }
+    (out, true)
+}

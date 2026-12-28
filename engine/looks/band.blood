@@ -134,7 +134,7 @@ priv fn run(mut b: Brush, l: looks.list.List, from: u64, to: u64, whole: looks.g
                     cuts.truncate(cuts.len() - 1)
                 }
             }
-            .End => {}
+            .End | .Word(_) => {}
             .Group(n) => {
                 i = l.layers[n.to_u64()].end + 1
                 if !area.is_empty() && at >= first && may(mut b, area) { group(mut b, l, l.layers[n.to_u64()], n, at + 1, op.bounds, area, now, whole, mut out) }

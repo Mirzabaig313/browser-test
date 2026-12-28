@@ -11,6 +11,8 @@ With one: the page as text with numbered links, buttons and fields.
 --html             the document as HTML instead
 --picture FILE     a picture of the page as PNG in this file instead: the window, 1280x800
 --full             the picture shows the whole page
+--pdf FILE         the page as PDF in this file instead, on sheets of A4 with the page's rules for print
+--paper NAME       A4 or Letter, for --pdf
 --script CODE      what this gives, run in the finished page
 --log              what the page writes to its console, on standard error
 --stats            time and memory, on standard error
@@ -21,7 +23,7 @@ With one: the page as text with numbered links, buttons and fields.
 --max-memory MB    no new tab while all pages together take more (3000; 0: no limit)
 --spare N          keeps the process of the next page ready for N seconds after each call: pages open sooner, and it takes about 11 MB meanwhile. Off without this
 --idle N           closes pages after N seconds without a call, but for those in which something was typed or clicked, and loads them again when they are used. Off without this
---files FOLDER     the one folder where `screenshot` may save pictures (none)
+--files FOLDER     the one folder where `screenshot` may save pictures and PDFs (none)
 --size WxH         size of the page (1280x800), from 200x200 to 4096x4096
 --no-local         refuses addresses on this computer and in the local network
 --real-time        waits for timers instead of moving the clock of the page
@@ -118,7 +120,7 @@ const TOOLS: str = r#"{"tools":[
 {"name":"type","description":"Replaces the text of a numbered field, or picks a choice by its name.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"text":{"type":"string"},"submit":{"type":"boolean"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["item","text"]}},
 {"name":"mouse","description":"Moves the mouse to an item or a place, and from there by dx and dy. For hovering, scenes and drawings: use click for numbered items. Places count in the last picture. Without a place it goes on from where it is.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"Goes to this item without clicking"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"drag":{"type":"boolean","description":"Hold the button on the way"},"click":{"type":"boolean","description":"Click there"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string","description":"As for click"},"wheel":{"type":"integer","description":"Turn the wheel there, down by this many points; less than 0 is up"}},"required":[]}},
 {"name":"press","description":"Presses a key where the last field was, such as Enter or Escape.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["key"]}},
-{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page (in parts, or whole), of an item or an area.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"whole":{"type":"boolean","description":"The full page as one picture, however long: best with save"},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean","description":"Exact, but larger than JPEG"},"save":{"type":"string","description":"Write a file instead: .jpg, .png"},"replace":{"type":"boolean"}},"required":[]}},
+{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page (in parts, or whole), of an item or an area.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"whole":{"type":"boolean","description":"The full page as one picture, however long: best with save"},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean","description":"Exact, but larger than JPEG"},"save":{"type":"string","description":"Write a file instead: .jpg, .png, or .pdf for the full page with its text (no links, no page numbers)"},"paper":{"type":"string","description":"For .pdf: A4 or Letter"},"replace":{"type":"boolean"}},"required":[]}},
 {"name":"problems","description":"Gives and clears what went wrong in pages since the last time: console errors and warnings, script errors, failed requests. What stands in quotes is text of the page.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"before","description":"Sets a script that runs in every page from now on, before the page's own scripts. Empty code removes it.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
 {"name":"tabs","description":"Lists the tabs with their state and memory.","inputSchema":{"type":"object","properties":{},"required":[]}},
@@ -278,14 +280,20 @@ fn area_of(t: str) -> [f64; 4] fails { owl.keeper.Failed } {
     if k < 4 || out[2] <= 0.0 || out[3] <= 0.0 { fail owl.keeper.Failed { text: AREA } }
     out
 }
+const PAPER: str = "paper: A4 or Letter"
+/// A sheet in points of 1/72 inch. Without a name it is A4.
+fn paper_of(name: str) -> [f64; 2] fails { owl.keeper.Failed } {
+    match std.text.ascii_lower_str(name) { "" | "a4" => [595.28, 841.89], "letter" => [612.0, 792.0], _ => fail owl.keeper.Failed { text: PAPER } }
+}
 /// The picture that a call of `screenshot` asks for, as the content of its answer. Names and limits are those of the public Owl Headless.
 fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     let w = owl.keeper.Show { part: 1 }
     let has_part = false
     let file: Option<str> = .None
+    let paper = ""
     let of: Vec<str> = []
     if a is .Some(c) {
-        for name in ["changes", "paper"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, whole, item, area, marks, large, png, save and replace" } } }
+        for name in ["changes"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, whole, item, area, marks, large, png, save, paper and replace" } } }
         w.item = c.opt_u64("item") catch { _ => fail owl.keeper.Failed { text: "item: a number is needed" } }
         if w.item is .Some(_) { of.push("item") }
         if (c.opt_str("area") catch { _ => fail owl.keeper.Failed { text: AREA } }) is .Some(t) { w.area = .Some(area_of(t)?); of.push("area") }
@@ -301,18 +309,22 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
         w.marks = (c.opt_bool("marks") catch { _ => .None }) ?? false
         w.large = (c.opt_bool("large") catch { _ => .None }) ?? false
         file = c.opt_str("save") catch { _ => fail owl.keeper.Failed { text: "save: the name of a file is needed" } }
+        paper = (c.opt_str("paper") catch { _ => fail owl.keeper.Failed { text: PAPER } }) ?? ""
     }
     let (png, replace) = (flag(a, "png"), flag(a, "replace"))
     if replace && file is .None { fail owl.keeper.Failed { text: "replace is for save" } }
     w.jpeg = !png
     if file is .Some(name) {
         let end = std.text.ascii_lower_str(name[(name.rfind(".") ?? 0)..name.len()].clone())
-        if end == ".pdf" { fail owl.keeper.Failed { text: "a PDF is not there yet: the name must end in .jpg or .png" } }
-        if end != ".png" && end != ".jpg" && end != ".jpeg" { fail owl.keeper.Failed { text: "the name must end in .jpg or .png" } }
+        if end == ".pdf" {
+            if of.len() > 0 && !(of.len() == 1 && (of[0] == "full" || of[0] == "whole")) || has_part || w.marks || w.large || png { fail owl.keeper.Failed { text: "a PDF is always of the full page: only save, paper and replace go with it" } }
+            w = owl.keeper.Show { full: true, paper: .Some(paper_of(paper)?) }
+        } else if end != ".png" && end != ".jpg" && end != ".jpeg" { fail owl.keeper.Failed { text: "the name must end in .jpg, .png or .pdf" } }
         if png && end != ".png" { fail owl.keeper.Failed { text: "png does not go with the name of a JPEG file" } }
-        w.jpeg = end != ".png"
+        w.jpeg = end != ".png" && end != ".pdf"
         owl.keeper.wire.may_save(name, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }
     }
+    if paper.len() > 0 && w.paper.is_none() { fail owl.keeper.Failed { text: "paper is for save with a name that ends in .pdf" } }
     if of.len() > 1 { fail owl.keeper.Failed { text: "${of[0]} and ${of[1]} do not go together" } }
     if has_part && w.part < 1 { fail owl.keeper.Failed { text: "the first part is 1" } }
     let p = k.picture(w)?
@@ -320,7 +332,7 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
         let path = owl.keeper.wire.save(name, p.png, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }
         let n = p.png.len()
         let size = if n < 1024 { "$n bytes" } else if n < 1_048_576 { "${(n + 512) / 1024} KB" } else { "${(n * 10 + 524_288) / 1_048_576 / 10}.${(n * 10 + 524_288) / 1_048_576 % 10} MB" }
-        let said = "Saved the picture, ${p.w}x${p.h} pixels, $size: $path${if p.note.len() > 0 { "\n${p.note}" } else { "" }}"
+        let said = "Saved the ${if p.sheets > 0 { "PDF, ${p.sheets} ${if p.sheets == 1 { "sheet" } else { "sheets" }}" } else { "picture, ${p.w}x${p.h} pixels" }}, $size: $path${if p.note.len() > 0 { "\n${p.note}" } else { "" }}"
         return "{\"type\":\"text\",\"text\":${std.json.encode(said)}}"
     }
     let out = "{\"type\":\"image\",\"data\":\"${std.enc.base64_str(p.png, .Standard)}\",\"mimeType\":\"image/${if w.jpeg { "jpeg" } else { "png" }}\"}"
@@ -531,7 +543,7 @@ pub fn main() -> u8 {
         let begun = std.sys.Clock.now()
         let o = owl.keeper.Options {}
         let html = false
-        let picture = ""
+        let (picture, pdf, paper) = ("", "", "")
         let full = false
         let stats = false
         let code: Option<str> = .None
@@ -559,12 +571,14 @@ pub fn main() -> u8 {
                 "--with-3d" => o.with_3d = true
                 "--no-3d" => o.no_3d = true
                 "--help" => { std.sys.Stdio.write_out(HELP) catch { _ => return 1 }; return 0 }
-                "--script" | "--picture" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--spare" | "--files" => {
+                "--script" | "--picture" | "--pdf" | "--paper" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--spare" | "--files" => {
                     if i == args.len() { return wrong("$x needs a value") }
                     let v = args[i].clone()
                     i += 1
                     if x == "--script" { code = .Some(v); continue }
                     if x == "--picture" { picture = v; continue }
+                    if x == "--pdf" { pdf = v; continue }
+                    if x == "--paper" { paper = v; continue }
                     if x == "--size" { let .Some(s) = owl.keeper.view.size(v) else { return wrong("--size: ${owl.keeper.view.known()}") }; o.view.w = s.0; o.view.h = s.1; continue }
                     if x == "--files" { owl.keeper.wire.allow_files(v) catch { owl.keeper.wire.NoFile { text } => return wrong(text) }; continue }
                     if x == "--program" { o.program = v; continue }
@@ -604,7 +618,13 @@ pub fn main() -> u8 {
         let bad = false
         let text = try {
             k.open(address)?
-            if picture.len() > 0 {
+            if pdf.len() > 0 {
+                let sheet = paper_of(paper)?
+                if code is .Some(c) { let _ = k.act(code_of(c), false)? }
+                let p = k.picture(owl.keeper.Show { full: true, paper: .Some(sheet) })?
+                std.sys.Fs.write(pdf, p.png) catch { _ => fail owl.keeper.Failed { text: "$pdf cannot be written" } }
+                p.note
+            } else if picture.len() > 0 {
                 if code is .Some(c) { let _ = k.act(code_of(c), false)? }
                 let p = k.picture(owl.keeper.Show { full })?
                 std.sys.Fs.write(picture, p.png) catch { _ => fail owl.keeper.Failed { text: "$picture cannot be written" } }

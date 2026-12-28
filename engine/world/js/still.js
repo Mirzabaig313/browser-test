@@ -54,17 +54,18 @@ const STANDS_IN = 4294967295, SPOT = 2147483648;
 /** Packs the page as it is now. `e`: the element that the picture is to be of. `numbers`: those of its items are to be on it. */
 /** What the mouse may be sent to, as it was when the last picture was taken: that one says where each was in it. */
 let spots = [];
-const packPage = (e, numbers) => {
+const packPage = (e, numbers, paper) => {
   const docs = [document, ...[...boxes].filter((b) => b.doc && !b.shut && !b.gone).map((b) => b.doc)];
   spots = docs.flatMap((d) => allElements(d, (x) => is(x, 'canvas', 'video', 'img') || !!roleOf(x))).slice(0, 3000);
   const moved = []; for (const e of movedOnes) if (e.o$c) { const [l, t] = scrollOf(e); if (l || t) moved.push([numberOf(boxForScroll(e)), l, t]); }
   endGauge();
   native.kBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''));
   try {
+    onPaper = paper ?? null;
     const roots = []; lendTo(1, roots); for (const [n, l, t] of moved) native.kScroll(n, l, t);
     for (const [url, b] of blobs) if (b.size <= VIEW_FILE && /^(image\/|font\/|text\/css|$)/i.test(b.type)) native.kFile(url, b.type, b.o$b);
     const about = stringify({ window: win.size(), base: document.o$base(), set: document.o$set, sheets: roots.map((i) => viewSheets(nodeAt(i))), bases: roots.map((i) => docOf(nodeAt(i)).o$base()) }), f = tally.focus?.o$c ? tally.focus : null;
     return native.kPack(roots.join(' '), e?.o$i ?? 0, f?.o$i ?? 0, !!f, about, [...(numbers ? items.flatMap((x, i) => withTwins(x).map((t) => `${t.o$i} ${i}`)) : e ? withTwins(e).slice(1).map((t) => `${t.o$i} ${STANDS_IN}`) : []), ...spots.map((x, i) => `${numberOf(x)} ${SPOT + i}`)].join(' '));
-  } finally { native.kEnd(); }
+  } finally { onPaper = null; native.kEnd(); }
 };
 

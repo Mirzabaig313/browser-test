@@ -635,15 +635,16 @@ mod tests {
     #[test]
     fn all_together() {
         let mut all: Vec<_> = (0..8).map(|_| with(|s| { std::thread::sleep(Duration::from_secs(4)); drop(s); })).collect();
-        let mut fits = 0;
+        let (mut fits, mut most) = (0, 0);
         for (s, news) in &all {
             assert!(matches!(hear(news), Event::Open { .. }));
             for _ in 0..15 {
                 fits += usize::from(s.say(false, vec![0; 1 << 20]));
+                most = most.max(USED.load(Relaxed));
             }
         }
-        // What is with the system already does not count, and other tests may use a little.
-        assert!((55..=70).contains(&fits), "{fits}");
+        // What is with the system already does not count, and how much it takes differs. Other tests may use a little.
+        assert!(most <= ALL && (55..120).contains(&fits), "{most} {fits}");
         // Empty messages count, too.
         let n = (0..2_000_000).take_while(|_| all[0].0.say(false, vec![])).count();
         assert!(n < 300_000, "{n}");

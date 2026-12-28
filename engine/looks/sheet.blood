@@ -71,6 +71,8 @@ pub struct Screen {
     pub touch: bool = false
     /// The reader wants less that moves.
     pub still: bool = false
+    /// The page is put on paper.
+    pub print: bool = false
 }
 
 @derive(Copy)
@@ -837,7 +839,7 @@ fn Desk.media(mut d: Desk, screen: Screen, mut a: looks.atoms.Atoms, mut sels: S
         let not = d.r.word("not")
         if !not { let _ = d.r.word("only") }
         if d.r.tok.kind == .Ident {
-            let fits = d.r.is_word("all") || d.r.is_word("screen")
+            let fits = d.r.is_word("all") || d.r.is_word(if screen.print { "print" } else { "screen" })
             d.r.next()
             while d.r.word("and") { fits = (if d.r.word("not") { !d.condition_part(0, screen, 16.0, mut a, mut sels, 0) } else { d.condition_part(0, screen, 16.0, mut a, mut sels, 0) }) && fits }
             if fits != not { any = true }

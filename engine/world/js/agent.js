@@ -167,7 +167,7 @@ owl.hear = (head, buffer) => {
   try {
     switch (j.do) {
       case 'text': wasRead = true; reply([tidy(document.title), readPage()]); return;
-      case 'picture': { const e = j.item === undefined ? null : itemOf(j.item), old = wasRead, value = j.marks ? addItems() : {}; say({ do: 'answer', n: j.n, value: { ...value, unread: !old } }, packPage(e, j.marks)); return; }
+      case 'picture': { const e = j.item === undefined ? null : itemOf(j.item), old = wasRead, value = j.marks ? addItems() : {}; say({ do: 'answer', n: j.n, value: { ...value, unread: !old } }, packPage(e, j.marks, j.paper)); return; }
       case 'html': reply(document.o$html ? inside(document) : xmlOf(document, null, new Map([['xml', XML]]))); return;
       case 'click': { const e = itemOf(j.item); wake(); if (is(e, 'option')) { choose(e, true); const s = selectOf(e); inOrder([act(s, 'input', Event, { cancelable: false })[1], act(s, 'change', Event, { cancelable: false })[1]], () => reply()); return; } withKeys(j.keys, clickSteps(e, j.item, howOf(j)), done); return; }
       case 'view': {

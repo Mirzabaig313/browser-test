@@ -27,6 +27,8 @@ pub struct Writer {
     bits: u64 = 0
     count: u64 = 0
     adler: u32 = 1
+    /// Only the packed bytes are wanted.
+    is_bare: bool = false
 }
 
 priv fn word(mut out: Vec<u8>, v: u32) { out.push((v >> 24).to_u8()); out.push((v >> 16).to_u8()); out.push((v >> 8).to_u8()); out.push(v.to_u8()) }
@@ -75,17 +77,45 @@ pub fn Writer.add(mut p: Writer, points: [u32]) {
         y += 1
         if p.raw.len() - p.at > 262144 || p.rows == 0 { pack(mut p) }
     }
-    if p.rows == 0 && p.seen.len() > 0 {
-        block(mut p, true)
-        while p.count > 0 { p.packed.push(p.bits.to_u8()); p.bits >>= 8; p.count = if p.count > 8 { p.count - 8 } else { 0 } }
-        word(mut p.packed, p.adler)
-        p.seen = []
-    }
+    if p.rows == 0 && p.seen.len() > 0 { close(mut p) }
+    if p.is_bare { return }
     if p.packed.len() > 0 {
         chunk(mut p.out, b"IDAT", p.packed)
         p.packed.clear()
         if p.rows == 0 { chunk(mut p.out, b"IEND", []) }
     }
+}
+
+/// The last block, and the sum of all bytes.
+priv fn close(mut p: Writer) {
+    block(mut p, true)
+    while p.count > 0 { p.packed.push(p.bits.to_u8()); p.bits >>= 8; p.count = if p.count > 8 { p.count - 8 } else { 0 } }
+    word(mut p.packed, p.adler)
+    p.seen = []
+}
+
+/// Bytes packed as they are, for files of another kind (zlib).
+pub fn packed(data: [u8]) -> Vec<u8> {
+    let p = Writer { w: 0, rows: 0 }
+    p.packed.push_bytes([0x78, 0x01])
+    p.seen = Vec.filled(HASHES, 0)
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 262144, data.len())
+        p.raw.push_bytes(data[at..end])
+        pack(mut p)
+        at = end
+    }
+    close(mut p)
+    std.mem.take(mut p.packed)
+}
+
+/// The rows of a picture packed as in a PNG, without the rest of the file. Empty if it has no points or too few.
+pub fn rows(w: u64, h: u64, points: [u32]) -> Vec<u8> {
+    let .Some(p) = Writer.start(w, h) else { return [] }
+    p.is_bare = true
+    p.add(points)
+    std.mem.take(mut p.packed)
 }
 
 /// Puts the row as differences to the one above it, to the point left of it, or as it is; what is smallest.

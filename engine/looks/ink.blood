@@ -178,6 +178,14 @@ pub fn Inks.picture(mut k: Inks, picture: u32, lie: Lie) -> Option<Fill> {
     .Some(.Tile((k.tiles.len() - 1).to_u32()))
 }
 
+/// Of a picture that is not repeated: its number, how it lies, and its cover from 0 to 255.
+pub fn Inks.single(k: Inks, tile: u32) -> Option<(u32, looks.geom.Affine, u32)> {
+    let t = k.tiles[tile.to_u64()]
+    if t.across || t.down { return .None }
+    let .Some(m) = t.back.back() else { return .None }
+    .Some((t.picture, m, t.alpha))
+}
+
 /// The colours of a row that starts at `x`, `y`.
 pub fn Inks.row(k: Inks, f: Fill, x: i32, y: i32, mut out: [u32]) {
     match f {

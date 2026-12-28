@@ -121,7 +121,7 @@ The process that draws writes the JPEG itself (`looks/jpeg.blood`), so the keepe
 
 **`save` writes the picture into a file** instead of giving it to the agent, only with `--files FOLDER` and only in that folder (`wire/src/files.rs`). A name is only a name: no folders,
 no links, nothing hidden, no signs that cannot be seen, and it ends in .jpg, .jpeg or .png. The file gets its name when it is complete, and nothing is written over without `replace`.
-The folder is opened once at the start: when something else lies in its place later, nothing is written. The rules and words are those of Owl Headless. PDF is not there yet.
+The folder is opened once at the start: when something else lies in its place later, nothing is written. The rules and words are those of Owl Headless. A name that ends in `.pdf` gives the full page as PDF, on sheets of A4 or with `paper` of Letter, by the rules the page has for print; its text can be read and searched. Up to 200 sheets and 30 MB; what is left out is said. Links, page numbers and `@page` are not in it.
 
 **Sheets for a page that measures itself.** When a script asks how large something is, the page process may fetch style sheets, too (`for: "style"`, the same `file`):
 only what is a sheet by its type, 10 MB each, 20 MB together, and only for the page itself. It is told whether one came and its text, not why one did not, no headers,

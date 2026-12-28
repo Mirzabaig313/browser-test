@@ -1,0 +1,70 @@
+/// The PDF writer: where sheets end, and that its tables lead to its objects. world/checks/pdf.py reads whole files.
+namespace looks.pdf_tests
+
+fn has(all: [u8], part: [u8]) -> bool {
+    let i: u64 = 0
+    while i + part.len() <= all.len() { if all[i..i + part.len()] == part { return true }; i += 1 }
+    false
+}
+
+/// A list with boxes of 20 rows, one below the other, that count as words.
+fn lines(h: u64, many: u64) -> looks.list.List {
+    let l = looks.list.List.sized(400, h)
+    l.tells = true
+    l.signs.push(looks.list.Sign { path: looks.path.Path {}, text: [32u8], w: 0.25 })
+    for i in 0u64..many {
+        l.letters.push(looks.list.Put { sign: 0, x: 0.0, y: 0.0 })
+        l.word(i, looks.geom.Affine { a: 20.0, d: -20.0, e: 10.0, f: (i * 30 + 20).to_f32() }, looks.geom.Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, 0xff000000)
+    }
+    l.finish()
+    l
+}
+
+test "a cut goes between two lines" {
+    let l = lines(600, 20)
+    let (tops, more) = looks.pdf.cuts(l, 600, 200, [], [])
+    assert !more
+    assert tops.len() >= 3
+    let at: u64 = 0
+    for (from, to) in tops {
+        assert from == at && to > from && to - from <= 200
+        // Lines are at 0 to 20, 30 to 50 and so on.
+        assert to >= 590 || to % 30 >= 20 || to % 30 == 0
+        at = to
+    }
+    assert at >= 590
+}
+
+test "a sheet ends where the page says so" {
+    let l = lines(600, 20)
+    let (tops, _) = looks.pdf.cuts(l, 600, 400, [300u32], [])
+    assert tops.len() == 2
+    assert tops[0].1 == 300
+}
+
+test "what should stay whole goes to the next sheet" {
+    let l = lines(600, 20)
+    let (tops, _) = looks.pdf.cuts(l, 600, 300, [], [(200u32, 380u32)])
+    assert tops[0].1 <= 200
+}
+
+test "a page that is too long is cut and says so" {
+    let l = lines(30000, 1000)
+    let (tops, more) = looks.pdf.cuts(l, 30000, 100, [], [])
+    assert more
+    assert tops.len() == looks.pdf.MOST_SHEETS
+}
+
+test "a file begins and ends as it must" {
+    let l = lines(600, 20)
+    let p = looks.pdf.Writer.start(595.28, 841.89, 400, [(0u64, 300u64), (300u64, 600u64)])
+    let left = p.next(mut l)
+    assert left == 2
+    while left > 0 { left = p.next(mut l) }
+    assert p.many() == 2
+    assert p.lost == 0 && !p.is_cut
+    assert p.out[0..9].to_vec() == b"%PDF-1.7\n".to_vec()
+    assert p.out[p.out.len() - 6..p.out.len()].to_vec() == b"%%EOF\n".to_vec()
+    assert has(p.out, b"/Count 2/Kids[")
+    assert has(p.out, b"/ToUnicode")
+}

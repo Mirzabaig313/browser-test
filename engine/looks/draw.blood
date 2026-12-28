@@ -1375,6 +1375,8 @@ fn Page.word(mut p: Page, mut d: Draw, n: u32, t: looks.css.Text, x: f32, y: f32
     let is_plain = t.thin || w.bold
     let reach: u64 = if is_plain { 0 } else { 256 }
     let base = std.f32.round(line.y)
+    let first = d.l.letters.len()
+    if d.l.tells && d.l.signs.len() == 0 { d.l.signs.push(looks.list.Sign { path: looks.path.Path {}, text: [32u8], w: 0.25 }) }
     for i in 0u64..w.len.to_u64() {
         let g = p.f.glyphs[w.at.to_u64() + i]
         let gx = x + (g.x + g.dx) * t.size + t.letter * i.to_f32()
@@ -1386,6 +1388,7 @@ fn Page.word(mut p: Page, mut d: Draw, n: u32, t: looks.css.Text, x: f32, y: f32
                 if p.sign_letter(mut d, w.face, g.id, size, s.m, gx, gy, (ink >> 24).to_f32() / 255.0) { continue }
             } else if ink == t.color { if p.color_letter(mut d, w, g.id, s.m.after(looks.geom.Affine { a: size, d: -size, e: gx, f: gy }), ink) { continue } }
         }
+        if d.l.tells { p.tell(mut d, w, i, slant, (gx - x) / size, g.y * t.size / size); continue }
         if is_small {
             let px = s.m.a * gx + s.m.e
             if px < -1000.0 || px > d.l.w.to_f32() + 1000.0 { continue }
@@ -1406,7 +1409,44 @@ fn Page.word(mut p: Page, mut d: Draw, n: u32, t: looks.css.Text, x: f32, y: f32
             d.l.fill_path(path, plain(ink))
         }
     }
+    if d.l.tells { d.l.word(first, s.m.after(looks.geom.Affine { a: size, d: -size, e: x, f: y }), looks.geom.Rect { x0: -0.3, y0: -0.3, x1: (w.w * t.size + t.letter * w.len.to_f32()) / size + 0.3, y1: 0.95 }, color(ink).point()) }
 }
+
+/// Notes the letter `i` of a word instead of drawing it. Letters that look the same and stand for the same are kept once, whatever their size.
+fn Page.tell(mut p: Page, mut d: Draw, w: looks.letters.Word, i: u64, slant: bool, x: f32, y: f32) needs { looks.letters.Letters } {
+    let at = w.at.to_u64()
+    let g = p.f.glyphs[at + i]
+    // What it stands for. Several letters of a word can stand for one piece of text: the first of them has it.
+    let (from, to) = (g.at.to_u64(), g.at.to_u64())
+    if i == 0 || p.f.glyphs[at + i - 1].at != g.at {
+        let ahead = p.f.glyphs[at + w.len.to_u64() - 1].at >= p.f.glyphs[at].at
+        to = w.bytes.to_u64()
+        if ahead {
+            for k in i + 1..w.len.to_u64() { if p.f.glyphs[at + k].at != g.at { to = p.f.glyphs[at + k].at.to_u64(); break } }
+        } else if i > 0 { to = p.f.glyphs[at + i - 1].at.to_u64() }
+    }
+    let begin = w.from.to_u64()
+    let text = if to > from && begin + to <= p.f.told.len() { p.f.told.view_of()[begin + from..begin + to].to_vec() } else { [] }
+    let wide = (if i + 1 < w.len.to_u64() { p.f.glyphs[at + i + 1].x } else { w.w }) / std.f32.max(w.scale, 0.01) - g.x / std.f32.max(w.scale, 0.01)
+    let key = looks.atoms.join(looks.atoms.hash(1, text), w.face.to_u64() | g.id.to_u64() << 32)
+    key = looks.atoms.join(key, std.f32.to_bits(w.weight).to_u64() | std.f32.to_bits(w.size).to_u64() << 32)
+    key = looks.atoms.join(key, (if slant { 1 } else { 0 }) | (if w.bold { 2 } else { 0 }))
+    let sign = NOTHING
+    if d.letters.lookup(key) is .Some(m) { sign = m } else {
+        let path = p.outline(mut d, w, g.id, slant) ?? looks.path.Path {}
+        // Few fonts change with the size, and most of their letters do so too little to matter.
+        let same = looks.atoms.join(looks.atoms.hash(2, text), path.steps.len())
+        for s in path.steps { let q = place_of(s); same = looks.atoms.join(same, ((q.x * 500.0).round().to_i64() + 1000000).to_u64() << 32 | ((q.y * 500.0).round().to_i64() + 1000000).to_u64()) }
+        if d.letters.lookup(same) is .Some(m) { sign = m } else {
+            sign = d.l.signs.len().to_u32()
+            d.l.signs.push(looks.list.Sign { path, text, w: wide })
+            d.letters.insert(same, sign)
+        }
+        d.letters.insert(key, sign)
+    }
+    d.l.letters.push(looks.list.Put { sign, x, y })
+}
+fn place_of(s: looks.path.Step) -> looks.geom.Point { match s { .Move { x, y } | .Line { x, y } => looks.geom.Point { x, y }, .Quad { x, y, .. } => looks.geom.Point { x, y }, .Cubic { x, y, .. } => looks.geom.Point { x, y } } }
 
 /// The outline of a letter in parts of its size; upwards counts above nothing.
 fn Page.outline(mut p: Page, mut d: Draw, w: looks.letters.Word, id: u32, slant: bool) -> Option<looks.path.Path> needs { looks.letters.Letters } {

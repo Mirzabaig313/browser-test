@@ -44,6 +44,17 @@ pub struct View {
     pub large: bool = false
     /// Something was left out.
     pub is_cut: bool = false
+    /// Width and height of a sheet of paper, in points of the file; 0: it is no PDF.
+    pub paper_w: f32 = 0.0
+    pub paper_h: f32 = 0.0
+    pdf: Vec<looks.pdf.Writer> = []
+    /// Where sheets have to end, and what should stay whole.
+    forced: Vec<f32> = []
+    keeps: Vec<(f32, f32)> = []
+    /// A page that is wider than its sheet was laid out for a wider one, once.
+    is_fitted: bool = false
+    pub sheets: u64 = 0
+    pub lost: u64 = 0
 }
 
 /// Points of the longest picture, and bytes of its file: the keeper takes no longer message.
@@ -88,6 +99,15 @@ pub fn View.show_as(mut v: View, scale: f32, dark: bool, touch: bool, still: boo
     v.w.now.s.sheets.screen.touch = touch
     v.w.now.s.sheets.screen.still = still
 }
+/// It goes on paper: sheets of `w` by `h` points of the file. Before anything is read.
+pub fn View.put_on(mut v: View, w: f32, h: f32) {
+    if !(w >= 72.0 && h >= 72.0 && w <= 2400.0 && h <= 2400.0) { return }
+    v.paper_w = w
+    v.paper_h = h
+    v.w.now.s.sheets.screen.print = true
+    v.w.now.f.tells = true
+    v.d.l.tells = true
+}
 /// The page is laid out for another window than the screen has. `dense`: points of the picture for one of the page then.
 pub fn View.show_in(mut v: View, w: f32, h: f32, dense: f32) { v.w.now.set_window(side_of(w), side_of(h)); v.dense = dots_of(dense) }
 /// The element that a person types into. `seen`: that is shown.
@@ -122,7 +142,7 @@ pub fn View.frame(mut v: View, mut d: owl.world.nodes.Desk, n: u32, root: u32) {
     if v.w.open(root, screen) {
         v.w.set_frame(n, root)
         v.frames.push((n, root))
-        if v.w.turn_to(root) { v.w.now.once = true; let _ = v.w.turn_to(looks.tree.PAGE) }
+        if v.w.turn_to(root) { v.w.now.once = true; v.w.now.f.tells = v.paper_w > 0.0; let _ = v.w.turn_to(looks.tree.PAGE) }
     }
     std.mem.swap(mut d.t, mut v.w.now.t)
 }
@@ -256,15 +276,66 @@ priv fn View.choose(mut v: View, whole: bool, part: u64, mark: u32, area: [f64; 
     v.high = scaled(high, v.scale)
 }
 
+/// All of the page for sheets of paper, as one long strip.
+priv fn View.choose_paper(mut v: View) needs { looks.letters.Letters } {
+    let root = v.w.now.t.first[looks.tree.PAGE.to_u64()]
+    let left = v.w.now.t.steps()
+    while root != 0 && !v.w.now.t.is_element(root) { left -= 1; root = v.w.now.t.next[root.to_u64()] }
+    let (w, h) = (v.w.now.s.sheets.screen.w, v.w.now.s.sheets.screen.h)
+    if root != 0 && !v.is_fitted {
+        let across = v.w.now.scroll(root).w.to_f32()
+        if across > w * 1.01 {
+            v.is_fitted = true
+            let k = std.f32.min(across / w, 2.0)
+            v.w.now.set_window(side_of((w * k).ceil()), side_of((h * k).floor()))
+            w = v.w.now.s.sheets.screen.w
+            h = v.w.now.s.sheets.screen.h
+        }
+    }
+    let long = if root == 0 { 0.0 } else { v.w.now.scroll(root).h }
+    // The list has no more rows than a million.
+    let most = std.num.min((h * looks.pdf.MOST_SHEETS.to_f32()).to_u64(), 260_000)
+    let all = std.f64.max(long.ceil(), h.to_f64()).to_u64()
+    v.is_cut = all > most
+    v.total = std.num.min(all, most)
+    v.x = 0
+    v.top = 0
+    v.from = 0
+    v.parts = 1
+    v.whole = true
+    v.scale = looks.pdf.SCALE.to_f32()
+    v.wide = w.to_u64() * looks.pdf.SCALE
+    v.high = v.total * looks.pdf.SCALE
+}
+
+/// Writes the next sheet. How many are left; none: `take` gives the file.
+priv fn View.print(mut v: View) -> u64 fails { owl.world.jsc.Refused } {
+    if v.pdf.len() == 0 {
+        v.d.l.finish()
+        let k = looks.pdf.SCALE.to_f32()
+        let (forced, keeps): (Vec<u32>, Vec<(u32, u32)>) = ([], [])
+        for y in v.forced { if y > 0.0 && y < 300000.0 { forced.push((y * k).round().to_u32()) } }
+        for (a, b) in v.keeps { if a >= 0.0 && b > a && b < 300000.0 { keeps.push(((a * k).round().to_u32(), (b * k).round().to_u32())) } }
+        let high = (v.paper_h / v.paper_w * v.wide.to_f32()).floor().to_u64()
+        let (tops, more) = looks.pdf.cuts(v.d.l, v.high, high, forced, keeps)
+        v.is_cut = v.is_cut || more || v.d.l.is_cut
+        v.pdf.push(looks.pdf.Writer.start(v.paper_w, v.paper_h, v.wide, tops))
+    }
+    let left = v.pdf[0].next(mut v.d.l)
+    if v.pdf[0].out.len() > MOST_BYTES { fail owl.world.jsc.Refused { why: "the PDF is larger than ${MOST_BYTES / 1_000_000} MB" } }
+    if left == 0 { v.is_cut = v.is_cut || v.pdf[0].is_cut; v.sheets = v.pdf[0].many(); v.lost = v.pdf[0].lost }
+    left
+}
+
 /// Lays the page out and makes the list of what is to be painted. Gives the files that it wants to have for that: kind (0 a picture, 1 a font), atom,
 /// address, what the address counts from, and the document.
 pub fn View.draw(mut v: View, mut d: owl.world.nodes.Desk, whole: bool, part: u64, mark: u32, area: [f64; 4]) -> Vec<(u32, u32, Vec<u8>, Vec<u8>, u32)> needs { looks.letters.Letters } fails { owl.world.jsc.Refused } {
     std.mem.swap(mut d.t, mut v.w.now.t)
-    let how = try v.choose(whole, part, mark, area)
+    let how = try { if v.paper_w > 0.0 { v.choose_paper() } else { v.choose(whole, part, mark, area)? } }
     if how.err() is .Some(e) { let why = e.why.clone(); std.mem.swap(mut d.t, mut v.w.now.t); fail owl.world.jsc.Refused { why } }
     v.w.now.refresh()
     v.w.draw_at(mut v.d, mut v.b, v.wide, v.high, v.x.to_f32(), (v.top + v.from).to_f32(), v.scale)
-    v.label()
+    if v.paper_w > 0.0 { let (forced, keeps) = v.w.now.breaks(); v.forced = forced; v.keeps = keeps } else { v.label() }
     let out: Vec<(u32, u32, Vec<u8>, Vec<u8>, u32)> = []
     let all: Vec<u32> = [looks.tree.PAGE]
     for (_, root) in v.frames { all.push(root) }
@@ -367,6 +438,7 @@ fn read_drawing(mut d: owl.world.nodes.Desk, text: [u8]) -> u32 {
 
 /// Paints the next rows into the file. How many are left; none: `take` gives the file.
 pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused } {
+    if v.paper_w > 0.0 { return v.print()? }
     let (w, h) = (v.d.l.w, v.d.l.h)
     if v.png.len() == 0 && v.jpeg.len() == 0 {
         if v.small { if looks.jpeg.Writer.start(w, h) is .Some(f) { v.jpeg.push(f) } }
@@ -393,4 +465,4 @@ pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused }
 /// Width, height, where it begins in what was asked for, how long that is, and in how many parts it comes.
 pub fn View.size(v: View) -> [u64; 5] { [v.d.l.w, v.d.l.h, v.from, v.total, v.parts] }
 pub fn View.shown(v: View) -> u32 { v.labels.len().to_u32() }
-pub fn View.take(mut v: View) -> Vec<u8> { if v.jpeg.len() > 0 { std.mem.replace(mut v.jpeg[0].out, []) } else if v.png.len() == 0 { [] } else { std.mem.replace(mut v.png[0].out, []) } }
+pub fn View.take(mut v: View) -> Vec<u8> { if v.pdf.len() > 0 { std.mem.replace(mut v.pdf[0].out, []) } else if v.jpeg.len() > 0 { std.mem.replace(mut v.jpeg[0].out, []) } else if v.png.len() == 0 { [] } else { std.mem.replace(mut v.png[0].out, []) } }

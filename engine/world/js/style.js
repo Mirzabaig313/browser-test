@@ -374,13 +374,15 @@ expose(Animation);
 
 // ---- Media queries, for the window and the screen that `win` names
 
+/** The size of the paper while a page is packed for it, or null. */
+let onPaper = null;
 const matchesMedia = (s) => lower(s).split(',').some((q) => {
   q = strip(q); if (!q) return true;
   let not = false; const m = /^(not|only)\s+/.exec(q); if (m) { not = m[1] === 'not'; q = q.slice(m[0].length); }
-  const [ww, wh] = kin && isMeasured() ? windowSize(document) : win.size(), px = (v) => { const n = parseFloat(v); return /r?em$/.test(v) ? n * 16 : n; };
+  const [ww, wh] = onPaper ? onPaper : kin && isMeasured() ? windowSize(document) : win.size(), px = (v) => { const n = parseFloat(v); return /r?em$/.test(v) ? n * 16 : n; };
   const dots = (v) => { const n = parseFloat(v); return /dpi$/.test(v) ? n / 96 : /dpcm$/.test(v) ? n * 2.54 / 96 : n; };
   const one = (t) => {
-    t = strip(t); if (/^not\s/.test(t)) return !one(t.slice(4)); if (!t.startsWith('(')) return t === 'all' || t === 'screen';
+    t = strip(t); if (/^not\s/.test(t)) return !one(t.slice(4)); if (!t.startsWith('(')) return t === 'all' || t === (onPaper ? 'print' : 'screen');
     t = strip(t.slice(1, -1)); if (t.startsWith('(') || t.startsWith('not ')) return all(t);
     const r = /^(?:([\d.]+\w*)\s*(<=?|>=?)\s*)?(width|height|aspect-ratio)\s*(?:(<=?|>=?|=)\s*([\d.]+\w*))?$/.exec(t);
     if (r && (r[2] || r[4])) { const v = r[3] === 'width' ? ww : r[3] === 'height' ? wh : ww / wh, c = (a, o, b) => o === '<' ? a < b : o === '<=' ? a <= b : o === '>' ? a > b : o === '>=' ? a >= b : a === b; return (!r[2] || c(px(r[1]), r[2], v)) && (!r[4] || c(v, r[4], px(r[5]))); }

@@ -58,12 +58,23 @@ pub struct Mask { pub x: i32, pub y: i32, pub w: u32, pub h: u32, pub at: u64 }
 /// Letters stay here when the list is emptied, to be used again.
 pub struct Masks { pub all: Vec<Mask> = [], pub data: Vec<u8> = [] }
 
+/// The outline of a letter in parts of its size, upwards above nothing; the text it stands for; and how far it leads to the next.
+pub struct Sign { pub path: looks.path.Path, pub text: Vec<u8>, pub w: f32 }
+/// A letter of a word: its number in `signs`, and where it stands, in parts of its size.
+@derive(Copy)
+pub struct Put { pub sign: u32, pub x: f32, pub y: f32 }
+/// A word that stays one: its letters in `letters`, how they lie, and their colour, multiplied.
+@derive(Copy)
+pub struct Said { pub first: u64, pub len: u64, pub m: looks.geom.Affine, pub ink: u32 }
+
 @derive(Copy)
 pub enum Kind {
     Fill { shape: Shape, fill: looks.ink.Fill }
     /// A letter; its first point lies at `x`, `y`.
     Mask { mask: u32, x: i32, y: i32, fill: looks.ink.Fill }
     Soft(u32)
+    /// Only in a list that `tells`.
+    Word(u32)
     /// `end` is the place in the list of its `Uncut`.
     Cut { shape: Shape, end: u64 }
     Uncut
@@ -97,6 +108,11 @@ pub struct List {
     pub place: looks.geom.Affine = looks.geom.Affine {}
     /// Something was left out because a limit was reached.
     pub is_cut: bool = false
+    /// Words stay words, for a painter that writes letters and not points. The first letter is the space.
+    pub tells: bool = false
+    pub signs: Vec<Sign> = []
+    pub letters: Vec<Put> = []
+    pub words: Vec<Said> = []
     clip: looks.geom.IRect = looks.geom.IRect {}
     content: looks.geom.IRect = looks.geom.IRect {}
     open: Vec<Open> = []
@@ -127,6 +143,8 @@ pub fn List.clear(mut l: List, w: u64, h: u64) {
     l.soft_bytes = 0
     l.cuts = 0
     l.is_cut = false
+    l.letters.clear()
+    l.words.clear()
 }
 
 /// Takes a picture that stays when the list is emptied; its number is for `picture`.
@@ -308,6 +326,14 @@ pub fn List.mask(mut l: List, number: u32, x: i32, y: i32, fill: looks.ink.Fill)
     let m = l.masks.all[number.to_u64()]
     let (x0, y0) = (m.x + x, m.y + y)
     add(mut l, looks.geom.IRect { x0, y0, x1: x0 + m.w.to_i32(), y1: y0 + m.h.to_i32() }, .Mask { mask: number, x: x0, y: y0, fill })
+}
+
+/// A word whose letters are the last ones in `letters`, from `first` on. `r`: where they lie, before `m`.
+pub fn List.word(mut l: List, first: u64, m: looks.geom.Affine, r: looks.geom.Rect, ink: u32) {
+    let around = m.around(r)
+    if first == l.letters.len() || ink >> 24 == 0 || !around.is_near() { l.letters.truncate(first); return }
+    l.words.push(Said { first, len: l.letters.len() - first, m, ink })
+    add(mut l, around.outer(), .Word((l.words.len() - 1).to_u32()))
 }
 
 /// The shadow of the box `r`, softened by `sigma`. Nothing of it is drawn inside `under`.

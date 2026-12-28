@@ -34,7 +34,7 @@ const giveSheet = async (part, numbers, layer, above, set) => {
 /** Makes the picture of a page that came as one piece. */
 const makePicture = async (j, piece) => {
   const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, v = j.view ?? {}, w0 = n(v.w, 200, 4096, WIDTH), h0 = n(v.h, 200, 4096, HEIGHT);
-  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true), { base, sheets, set, bases, window } = parseJson(about);
+  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true, ...(j.paper ?? [])), { base, sheets, set, bases, window } = parseJson(about);
   // A telephone may show a page that is laid out wider than it is, so its picture has fewer points for each of the page.
   if (v.touch === true && window) { const w = n(window[0], 1, 10000, w0), h = n(window[1], 1, 90000, h0); native.pWindow(w, h, n(v.scale, 1, 4, 1) * w0 / w); }
   for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));
@@ -49,7 +49,7 @@ const makePicture = async (j, piece) => {
   }
   for (;;) {
     const done = native.pPaint(VIEW_ROWS); if (typeof done === 'number') { await laterView(); continue; }
-    const [width, height, from, total, parts, cut, roomless, scale, shown, covering, left, top] = native.pSize(); if (shown || roomless) log('picture', `numbers: ${shown} shown, ${covering} of them on another item, ${roomless} without room`); return [{ places: native.pWhere(), left, top, width, height: Math.round(height * 1000 / scale), scale, from, total, parts, cut: !!cut, roomless, missing: view.missing }, done];
+    const [width, height, from, total, parts, cut, roomless, scale, shown, covering, left, top, leaves, lost] = native.pSize(); if (j.paper) return [{ sheets: leaves, lost, cut: !!cut, missing: view.missing }, done]; if (shown || roomless) log('picture', `numbers: ${shown} shown, ${covering} of them on another item, ${roomless} without room`); return [{ places: native.pWhere(), left, top, width, height: Math.round(height * 1000 / scale), scale, from, total, parts, cut: !!cut, roomless, missing: view.missing }, done];
   }
 };
 const isDrawing = (f) => f.type.startsWith('image/svg') || /^\s*<(\?xml|svg|!--|!doctype svg)/i.test(String.fromCharCode(...new Uint8Array(f.bytes, 0, Math.min(200, f.bytes.byteLength))).replace(/^\xef\xbb\xbf/, ''));

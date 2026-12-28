@@ -1,0 +1,29 @@
+/// What a page says about its sheets, for `pdf.blood`.
+namespace looks.lay
+
+/// Of the words of `break-before` and `break-after` those that end a sheet: from `all` to `verso`.
+fn forces(v: u8) -> bool { v >= 2 && v <= 8 }
+
+/// Places where a sheet has to end, and from where to where something should stay whole: both down the page, in points of it.
+pub fn Page.breaks(mut p: Page) -> (Vec<f32>, Vec<(f32, f32)>) needs { looks.letters.Letters } {
+    let forced: Vec<f32> = []
+    let keeps: Vec<(f32, f32)> = []
+    for i in 1..p.t.nodes.len() {
+        let n = i.to_u32()
+        if !p.t.is_element(n) { continue }
+        let look = p.s.look_of(n)
+        if look == 0 { continue }
+        let o = p.s.looks[look.to_u64()].own.to_u64()
+        let (stays, before, after) = (p.s.owns[o].stays, p.s.owns[o].parts_before, p.s.owns[o].parts_after)
+        let tag = p.t.tag(n)
+        let is_head = tag >= looks.word.H1 && tag <= looks.word.H1 + 5
+        let whole = stays == 1 || stays == 3 || p.s.owns[o].display == looks.css.ROW
+        if !whole && !is_head && !forces(before) && !forces(after) { continue }
+        let .Some(r) = p.rect(n) else { continue }
+        if forces(before) && r.y0 > 0.0 { forced.push(r.y0) }
+        if forces(after) { forced.push(r.y1) }
+        // A heading stays with the first line under it.
+        if is_head { keeps.push((r.y0, r.y1 + 36.0)) } else if whole { keeps.push((r.y0, r.y1)) }
+    }
+    (forced, keeps)
+}
