@@ -1,0 +1,70 @@
+# For a short time: what the engine in engine/ needs before it runs on Linux.
+name: Engine on Linux, trial
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scripts:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which of our names each JavaScriptCore has, and what an empty one weighs
+        run: |
+          grep -ohE '"JS[A-Z][A-Za-z]+"' engine/page/*.blood | tr -d '"' | sort -u | grep -vE '^JS(Context|Script|Value|GlobalContextRef|ValueRef)$' > names
+          cat > t.c <<'C'
+          #include <stdio.h>
+          #include <string.h>
+          typedef const struct C *Ctx; typedef struct S *Str; typedef const struct V *Val;
+          extern Ctx JSGlobalContextCreate(void *); extern Str JSStringCreateWithUTF8CString(const char *); extern Val JSEvaluateScript(Ctx, Str, void *, Str, int, Val *); extern double JSValueToNumber(Ctx, Val, Val *);
+          static void mem(const char *w) { FILE *f = fopen("/proc/self/smaps_rollup", "r"); char l[200]; while (fgets(l, 200, f)) if (!strncmp(l, "Pss:", 4) || !strncmp(l, "Private_Dirty:", 14)) printf("%s %s", w, l); fclose(f); }
+          int main(void) { mem("before"); Ctx c = JSGlobalContextCreate(0); mem("one context"); Val e = 0;
+            Val v = JSEvaluateScript(c, JSStringCreateWithUTF8CString("let s=0; for (let i=0;i<20000000;i++) s+=i%7; class A{#x=1; get y(){return this.#x}}; s+new A().y"), 0, 0, 1, &e); printf("result %f error %p\n", JSValueToNumber(c, v, 0), (void *)e); mem("after a loop"); return 0; }
+          C
+          sudo apt-get update -qq; for v in 6.0 4.1; do sudo apt-get install -y -qq libjavascriptcoregtk-$v-dev > /dev/null 2>&1 && echo "== Ubuntu's $v: $(dpkg-query -W -f '${Version}' libjavascriptcoregtk-$v-1 2>/dev/null || dpkg-query -W -f '${Version}' libjavascriptcoregtk-$v-0)"; done
+          for l in $(ls /usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-*.so); do echo "== $l $(stat -Lc %s $l) bytes"; nm -D --defined-only "$l" | awk '{print $3}' | sed 's/@.*//' | sort -u > has; echo "missing: $(comm -23 names has | tr '\n' ' ')"; gcc -O1 t.c -o t "$l" && for j in 1 0; do echo "compiler for scripts: $j"; ( time JSC_useJIT=$j ./t ) 2>&1 | grep -vE '^$|user|sys'; done; done
+      - name: The one that Bun builds
+        run: |
+          curl -fsSL --retry 3 -o w.tgz https://github.com/oven-sh/WebKit/releases/download/autobuild-8e45fbef9987e03ebeee8522700658be707492d2/bun-webkit-linux-amd64-lto-hardened-no-webassembly.tar.gz; sha256sum w.tgz; mkdir w && tar xzf w.tgz -C w --strip-components 1; rm w.tgz; du -sh w; ls w w/lib; ls -la w/lib | head -20
+          find w -name '*.txt' -o -iname '*licen*' | head; find w/include -iname 'JSScript*' -o -iname 'JSContextRef*' -o -iname 'JSModuleLoader*' -o -iname 'ObjCCallbackFunction*' | head -20
+          for l in w/lib/*.a; do nm --defined-only "$l" 2>/dev/null | awk '{print $3}' ; done | sort -u > has2; echo "names in the libraries: $(wc -l < has2); missing: $(comm -23 names has2 | tr '\n' ' ')"
+  rust:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ['engine/wire', 'engine/looks/letters', 'engine/stage']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0
+          cargo test --release --locked --manifest-path "${{ matrix.what }}/Cargo.toml" > o.txt 2>&1; r=$?; grep -E '^(error|test |test result)|^  *--> ' o.txt | head -80; tail -5 o.txt; exit $r
+        shell: bash --noprofile --norc {0}
+  blood:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - shell: bash --noprofile --norc {0}
+        run: |
+          B=https://github.com/anomalyco/blood/releases/download/v0.0.23; curl -fsSL -O $B/blood-0.0.23-linux-x86_64.tar.gz -O $B/SHA256SUMS.txt && grep linux-x86_64 SHA256SUMS.txt | sha256sum -c - || exit 1
+          mkdir b && tar xzf blood-0.0.23-linux-x86_64.tar.gz -C b; export PATH="$(dirname "$(find "$PWD/b" -type f -name blood | head -1)"):$PATH"; blood --version
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0
+          echo "== letters"; (cd engine && sh looks/build.sh) 2>&1 | tail -3
+          echo "== looks, its tests"; (cd engine/looks && blood test . 2>&1 | tail -30 | cut -c1-300)
+          echo "== keeper"; (cd engine && sh keeper/build.sh "$PWD/../k") 2>&1 | grep -v Compiling | tail -40 | cut -c1-300
+          echo "== keeper, its tests"; (cd k/src && blood test keeper/tests.blood --release 2>&1 | tail -30 | cut -c1-300)
+          echo "== light engine"; (cd engine && sh build.sh) 2>&1 | grep -v Compiling | tail -10 | cut -c1-300; ls -la engine/bin
+          engine/bin/owl-engine --read https://example.com | head -5
+          echo "== page"; (cd engine && python3 page/build.py "$PWD/../owl-world") 2>&1 | tail -40 | cut -c1-300

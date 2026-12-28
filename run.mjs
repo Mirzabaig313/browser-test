@@ -22,11 +22,11 @@ const STEP = 20000, IDLE = 8000, WINDOW = 3000, AT_ONCE = [1, 4, 8], BUSY = .25;
 const token = () => randomBytes(6).toString('hex');
 
 /** Nobody needs to know where on a computer the benchmark lay. */
-const hide = s => [[CACHE, '<cache>'], [process.env.OWL_DIR || CACHE, '<owl>'], [HERE, '<here>'], [TMP, '<tmp>'], [os.tmpdir(), '<tmp>'], [HOME, '<home>'], [process.execPath, 'node']].reduce((t, [a, b]) => t.replaceAll(a, b), String(s));
+const hide = s => [[CACHE, '<cache>'], [process.env.OWL_DIR || CACHE, '<owl>'], [process.env.OWL_ENGINE ? dirname(process.env.OWL_ENGINE) : CACHE, '<engine>'], [HERE, '<here>'], [TMP, '<tmp>'], [os.tmpdir(), '<tmp>'], [HOME, '<home>'], [process.execPath, 'node']].reduce((t, [a, b]) => t.replaceAll(a, b), String(s));
 const words = e => hide(e?.message ?? e).split('\n').filter(l => l.trim() && !/^\s*[╔╚║]/.test(l)).slice(0, 3).join(' | ').slice(0, 300);
 
-/** Owl Headless has no entry in programs.json yet; until then it can only be tested from a folder. */
-export const where = name => { const at = fetched(name); return name !== 'owl' ? at : process.env.OWL_DIR ? resolve(process.env.OWL_DIR) : at && dirname(at) };
+/** Owl Headless has no entry in programs.json yet; until then it can only be tested from a folder. The engine in engine/ is built, not fetched. */
+export const where = name => { if (name === 'owl-engine') return process.env.OWL_ENGINE && existsSync(process.env.OWL_ENGINE) ? resolve(process.env.OWL_ENGINE) : undefined; const at = fetched(name); return name !== 'owl' ? at : process.env.OWL_DIR ? resolve(process.env.OWL_DIR) : at && dirname(at) };
 
 /** Every file in browsers/ is one tested program. */
 export async function programs(only) {
@@ -35,7 +35,7 @@ export async function programs(only) {
     const key = f.replace('.mjs', '');
     if (only && !only.includes(key)) continue;
     const b = (await import(pathToFileURL(join(HERE, 'browsers', f)))).default, lacks = b.needs.filter(n => !where(n));
-    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl') ? 'it is not in programs.json yet, so it is only tested from a folder (OWL_DIR)' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
+    if (lacks.length) out[key] = { title: b.title, why: lacks.includes('owl-engine') ? 'it runs only on Macs with Apple chips and is built from engine/ (OWL_ENGINE)' : lacks.includes('owl') ? 'it is not in programs.json yet, so it is only tested from a folder (OWL_DIR)' : `not there: ${lacks.join(', ')} (run "node fetch.mjs")` };
     else all[key] = b;
   }
   return { all, out };
@@ -50,7 +50,8 @@ function ofFolder(dir) {
 export function versions(all) {
   const out = {};
   for (const n of new Set(Object.values(all).flatMap(b => b.needs).concat('three'))) {
-    if (n === 'owl' && process.env.OWL_DIR) { const dir = where(n); out[n] = { version: JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version, sourceSha256: ofFolder(dir) } }
+    if (n === 'owl-engine') { const dir = dirname(where(n)); out[n] = { version: `commit ${(process.env.GITHUB_SHA ?? '').slice(0, 7) || 'unknown'}`, files: ['owl-keeper', 'owl-world', 'libowl_stage.dylib'].map(f => ({ url: `engine/ (${f})`, sha256: createHash('sha256').update(readFileSync(join(dir, f))).digest('hex') })) } }
+    else if (n === 'owl' && process.env.OWL_DIR) { const dir = where(n); out[n] = { version: JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version, sourceSha256: ofFolder(dir) } }
     else { const p = PROGRAMS[n]; out[n] = { version: p.version, files: (p.any ?? p[PLATFORM]).map(f => ({ url: f.url, sha256: f.sha256 })) } }
   }
   return out;
