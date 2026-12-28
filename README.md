@@ -29,7 +29,7 @@ The first public run, on 27 December 2026 on one of GitHub's own computers (Linu
 
 [All tables of this run](runs/2026-12-27.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52113255013) has the raw data and pictures.
 
-Owl Headless is not in this run, because it was not public when the benchmark was written. It will be added with its next version.
+The two projects named Bloodwright were added on 28 December and are in the next run. Owl Headless is not in this run, because it was not public when the benchmark was written. It will be added with its next version.
 
 ## What is tested
 
@@ -37,6 +37,8 @@ Owl Headless is not in this run, because it was not public when the benchmark wa
 | --- | --- | --- |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | Commands for AI agents, with Chromium | its commands |
 | [Blood Browser](https://github.com/context-dot-dev/blood-browser) | An engine of its own | Playwright |
+| [Bloodwright, raihankhan-rk](https://github.com/raihankhan-rk/bloodwright) | A starter around Playwright, with the full Chromium | Playwright |
+| [Bloodwright, Thimorrow](https://github.com/Thimorrow/bloodwright) | A driver of its own with Playwright's names, written in Blood, with the headless shell | itself |
 | [Lightpanda](https://github.com/lightpanda-io/browser) | An engine of its own | Playwright |
 | [Moli](https://github.com/lexmount/moli) | An engine of its own | Playwright |
 | [Obscura](https://github.com/h4ckf0r0day/obscura) | An engine of its own | Playwright |

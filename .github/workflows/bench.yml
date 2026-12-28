@@ -9,6 +9,10 @@ on:
         description: Rounds
         default: '5'
         type: string
+      only:
+        description: Only these programs (names of the files in browsers/, with commas); empty for all
+        default: ''
+        type: string
       web:
         description: Also open 20 real websites, once each with every program
         default: false
@@ -30,6 +34,7 @@ jobs:
     timeout-minutes: 150
     env:
       ROUNDS: ${{ inputs.rounds || '5' }}
+      ONLY: ${{ inputs.only }}
     steps:
       - name: Stop unless the repository is public
         # Asked without a login, so only a public repository answers.
@@ -54,10 +59,11 @@ jobs:
       - name: Run
         run: |
           case "$ROUNDS" in ''|*[!0-9]*) echo "rounds must be a number"; exit 1;; esac
-          node run.mjs --out results/run --rounds "$ROUNDS" --stop-after 6600
+          case "$ONLY" in *[!a-z,-]*) echo "only takes names with commas"; exit 1;; esac
+          node run.mjs --out results/run --rounds "$ROUNDS" ${ONLY:+--only "$ONLY"} --stop-after 6600
       - name: Real websites
         if: ${{ inputs.web }}
-        run: node run.mjs --web --out results/run --stop-after 1200
+        run: node run.mjs --web --out results/run ${ONLY:+--only "$ONLY"} --stop-after 1200
       - name: Tables
         if: ${{ !cancelled() }}
         run: |

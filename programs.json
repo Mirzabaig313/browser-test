@@ -157,6 +157,41 @@
     ],
     "main": "node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js"
   },
+  "bloodwright": {
+    "version": "0.1.2",
+    "licence": "Apache-2.0",
+    "home": "https://github.com/Thimorrow/bloodwright",
+    "any": [
+      {
+        "url": "https://registry.npmjs.org/bloodwright/-/bloodwright-0.1.2.tgz",
+        "sha256": "284eae76cd85b60bb968b3849d62f99fb0045380bb76d221dcefd2db8538b5bf"
+      }
+    ],
+    "main": "client/index.js"
+  },
+  "bloodwright-core": {
+    "version": "0.1.0-alpha.2",
+    "licence": "Apache-2.0",
+    "home": "https://github.com/raihankhan-rk/bloodwright",
+    "any": [
+      {
+        "url": "https://registry.npmjs.org/bloodwright-core/-/bloodwright-core-0.1.0-alpha.2.tgz",
+        "into": "node_modules/bloodwright-core",
+        "sha256": "f49859d7dc5630fd85de9a561171091869c8b6196ecae68bc8cead585b068d84"
+      },
+      {
+        "url": "https://registry.npmjs.org/playwright/-/playwright-1.66.1.tgz",
+        "into": "node_modules/playwright",
+        "sha256": "572dae9215ae554dcb8356ca57ca636766ca7968bf0acee666156c06dc2af1c2"
+      },
+      {
+        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz",
+        "into": "node_modules/playwright-core",
+        "sha256": "278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743"
+      }
+    ],
+    "main": "node_modules/bloodwright-core/index.js"
+  },
   "agent-browser": {
     "version": "0.45.1",
     "licence": "Apache-2.0",
