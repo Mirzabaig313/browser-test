@@ -80,11 +80,16 @@ if not ONLY or "text" in ONLY:
     check("what the agent reads", want in out and "## In the frame" in out and out.index("first") < out.index("(frame: /deep/c.html)") < out.index("third") < out.index("(end of the frame)") < out.rindex("(end of the frame)") < out.index("after"), out)
     out, _, _ = run("/hostile.html"); check("what the agent reads of closed ones", "(frame: http://localhost:1/x)" in out and "inline" in out and "never" not in out and "(frame: data:)" in out and "<p>data" not in out, out)
 if not ONLY or "loop" in ONLY:
-    # Linux: 6.3 MB were measured; the allocator there keeps more of what was let go.
-    sizes = [run(f"/loop.html?n={n}", "done")[2].get("page_most_mb", 999) for n in (20, 400)]; check(f"made and dropped: 20 take {sizes[0]} MB, 400 take {sizes[1]} MB", sizes[1] < sizes[0] + (9 if sys.platform == "linux" else 6))
+    sizes = [run(f"/loop.html?n={n}", "done")[2].get("page_most_mb", 999) for n in (20, 400)]; check(f"made and dropped: 20 take {sizes[0]} MB, 400 take {sizes[1]} MB", sizes[1] < sizes[0] + 6)
 if not ONLY or "row" in ONLY:
     # One after the other with nothing between them but `load`: each must not hold the one before.
     code = """(async()=>{for(let i=0;i<200;i++){const e=document.createElement('iframe');e.srcdoc='<script>1</'+'script>';const l=new Promise(y=>e.onload=y);document.body.append(e);await l;e.contentWindow.big=new Array(2e4).fill(1.5);e.remove()}return 'done'})()"""
     few = run("/form.html", code.replace("<200", "<50"))[2].get("page_most_mb"); small = run("/form.html", code.replace("2e4", "20"))[2].get("page_most_mb")
     out, _, st = run("/form.html", code); check(f"200 with scripts in a row take {st.get('page_most_mb')} MB (50 take {few}, 200 with little in them {small})", "done" in out and st.get("page_most_mb", 999) < 60, out[:200])
+if not ONLY or "once" in ONLY:
+    # All of them within one script. The frame that ends itself goes when its script is over.
+    code = """(()=>{let n=0;for(let i=0;i<%d;i++){const e=document.createElement('iframe');document.body.append(e);if(e.contentWindow.DOMException!==DOMException)n++;e.remove()}return n+' done'})()"""
+    (a, _, few), (b, _, many) = run("/form.html", code % 20), run("/form.html", code % 200); check(f"200 in one script take {many.get('page_most_mb')} MB, 20 take {few.get('page_most_mb')}", "200 done" in b and many.get("page_most_mb", 999) < few.get("page_most_mb", 0) + 60, (a + b)[:200])
+    out, err, _ = run("/form.html", """new Promise(y=>{window.said=[];const e=document.createElement('iframe');e.srcdoc='<script>const p=parent;p.said.push(1);frameElement.remove();p.said.push(document.createElement("p").localName);try{setTimeout(()=>p.said.push("no"))}catch(e){}p.said.push(2)</'+'script>';document.body.append(e);setTimeout(()=>y(said.join()),300)})""")
+    check("a frame that removes itself runs to its end", "1,p,2" in out and "no" not in out, out[:200] + err[-300:])
 sys.exit(bad > 0)

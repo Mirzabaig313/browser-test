@@ -238,7 +238,7 @@ pub fn serve(move code: str, kind: owl.world.sandbox.Kind) needs { looks.letters
     let h = owl.world.state.make(owl.world.state.State {
         sign: owl.world.state.SIGN,
         c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: std.perf.now_ns(), decoders: 0, early: 0, heard: 0,
-        page: none, encoding: 0, code: 0, map: put_by(move code), running: 0, longest: 5000, memory: 500, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, draws: if draws { 1 } else { 0 }, alive: if with_card { 1 } else { 0 }, box: 0, top: 0,
+        page: none, encoding: 0, code: 0, map: put_by(move code), running: 0, longest: 5000, memory: 500, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, busy: 0, draws: if draws { 1 } else { 0 }, alive: if with_card { 1 } else { 0 }, box: 0, top: 0,
     })
     owl.world.modules.pool_end(pool)
     owl.world.far.hold(h)

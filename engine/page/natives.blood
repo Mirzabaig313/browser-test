@@ -9,6 +9,13 @@ pub const NAMES: [str; 36] = [
 ]
 /// Those that a world has no more when it is over: what speaks with the keeper, runs code or belongs to its modules.
 fn ends_with_it(which: u64) -> bool { match which { 14 | 15 | 17 | 18 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => true, _ => false } }
+/// `run`, `module`, `deliver`, `evaluate` and `frame`.
+fn runs_code(which: u64) -> bool { match which { 17 | 20 | 21 | 22 | 23 => true, _ => false } }
+fn busy(h: owl.world.state.Home, more: bool) needs { std.Unsafe } {
+    let s = h.get()
+    s.busy = if more { s.busy + 1 } else { s.busy - 1 }
+    h.put(s)
+}
 pub const ABOVE: u64 = 0x1_0000_0000_0000
 
 pub extern service Hash {
@@ -37,7 +44,11 @@ pub fn on_native(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, 
         // Nodes that came from a world which is over live on, and what they need works: the tree, addresses and texts.
         if h.get().dead != 0 && ends_with_it(d / ABOVE) { return q.refuse("this world is over") }
         if d / ABOVE >= NAMES.len() { return provide { owl.world.far.Far } { owl.world.far.call(h, d / ABOVE - NAMES.len(), c, n, a, e) } }
-        try { answer(q, h, d / ABOVE)? } catch { owl.world.jsc.Refused { why } => q.refuse(why) }
+        let runs = runs_code(d / ABOVE)
+        if runs { busy(h, true) }
+        let v = try { answer(q, h, d / ABOVE)? } catch { owl.world.jsc.Refused { why } => q.refuse(why) }
+        if runs { busy(h, false) }
+        v
     }
 }
 
@@ -110,7 +121,8 @@ fn answer(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.wo
             let .Some(kin) = q.at(0) else { fail owl.world.jsc.Refused { why: "a frame needs its page" } }
             return owl.world.world.frame(h, kin)?
         }
-        24 => owl.world.world.end(h)
+        // Whether it is over now. While its own code runs from here it is not, and has to be asked again.
+        24 => return owl.world.jsc.Js.flag(c, owl.world.world.end(h))
         // Only for the page: a worker has no canvas, and must not end the others.
         25 => if h.get().top == 0 { return owl.world.stage.load(c) }
         // Ends at once, without tidying up.

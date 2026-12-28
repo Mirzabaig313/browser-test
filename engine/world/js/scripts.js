@@ -362,7 +362,8 @@ const step = () => {
   const mine = Math.min(timer?.at ?? Infinity, frames.size ? frameAt : Infinity), next = Math.min(mine, theirs), wait = next - t, busy = waitsFor();
   if (others && (others[0] > 0 || theirs <= t) && (questions > 0 || native.now() - begunAt < (others[3] > 0 ? 10000 : 2000) || native.now() - seenAt < 2000)) return Math.max(1, Math.min(mine - t, 250));
   if (!didLoad || busy) return Math.max(1, Math.min(wait, 250));
-  if (questions > 0) { if (next === Infinity) return owl.withCard ? 1000 : -1; if (jumps) { ahead_(wait); return 0; } return wait; }
+  // Never below 0 here: that means that there is nothing to wait for. A picture can be due already, when an animation without an end let this question go first.
+  if (questions > 0) { if (next === Infinity) return owl.withCard ? 1000 : -1; if (jumps) { ahead_(wait); return 0; } return Math.max(wait, 0); }
   if (wait <= LONGEST_TIMER && (barren < 12 || soon_ || timers.some((t) => t.deep < 3 && !t.every && t.at - now() <= LONGEST_TIMER)) && jumped + wait <= MOST_AHEAD) { jumped += Math.max(wait, 1); if (theirs < mine) barren++; if (!jumps) return Math.max(wait, 1); ahead_(wait); return 0; }
   return finish();
 };

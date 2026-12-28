@@ -33,7 +33,10 @@ const withWorlds = () => {
   const idle = (w) => { for (let i = timers.length; i--;) if (timers[i].world === w) timers.splice(i, 1); for (const [id, r] of running) if (r.world === w) letGo(id); for (const [id, f] of frames) if (f.world === w) frames.delete(id); };
   endWorld = (b) => {
     const { world: w } = b; if (!w) return; b.world = null; w.over = true; w.doc.o$view = false; clan.all.splice(clan.all.indexOf(w), 1); idle(w);
-    // Its own script may be what ends it, so it goes when that is over.
+    // At once: a script that makes many frames one after the other would hold them all until it is over. Only when the frame's own code runs
+    // right now, or it has canvases, that waits.
+    // Its nodes would hold it: they have its classes.
+    if (!w.hasStage()) { const root = rootAt(numberOf(w.doc)); if (root !== 1 && !asleep.has(root)) toSleep(root); if (w.end()) return; }
     later(() => { idle(w); try { w.endStage(); } catch (e) { log('error', `3D: ${e.message}`); } w.end(); });
   };
   /** The number of the frame at the keeper: that of the next one around it that has any, when its document came from the page. */

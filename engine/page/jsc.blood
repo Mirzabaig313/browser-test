@@ -37,6 +37,7 @@ pub extern service Js {
     fn group(c: Ctx) -> u64 = "JSContextGetGroup"
     fn object(c: Ctx, class: Option<Class>, data: u64) -> Val = "JSObjectMake"
     fn class(d: ClassDefinition) -> Class = "JSClassCreate"
+    fn class_free(k: Class) = "JSClassRelease"
     fn data(o: Val) -> u64 = "JSObjectGetPrivate"
     fn no_parent(c: Ctx, o: Val, null: Val) = "JSObjectSetPrototype"
     fn set(c: Ctx, o: Val, name: Str, v: Val, attributes: u32, e: u64) = "JSObjectSetProperty"
@@ -80,6 +81,7 @@ pub extern service Js {
     fn buffer_locked(c: Ctx, p: u64, n: u64) -> Option<Val> = "owl_script_buffer"
     fn view_locked(c: Ctx, kind: i32, p: u64, n: u64) -> Option<Val> = "owl_script_view"
     fn collect_locked(c: Ctx) = "owl_script_collect"
+    fn forget(c: Ctx) = "owl_script_forget"
     fn on_rejection_locked(c: Ctx, f: Val) = "owl_script_heard"
     fn cf_free(s: CfText) = "CFRelease"
     @c_symbol("kCFAllocatorNull") fn cf_keep() -> std.ffi.Ptr<u64>
@@ -213,6 +215,9 @@ pub fn give(c: Ctx, p: u64, n: u64) -> Val needs { Js } {
 }
 /// Lets go of all that no script reaches any more.
 pub fn collect(c: Ctx) needs { Js } { if std.os.target() is .Linux { Js.collect_locked(c) } else { Js.collect(c) } }
+/// What a `WeakRef` was made for stays until the script is over. From here on this no longer holds what was there before: a script that makes
+/// frames and removes them would hold them all. macOS has no function for it.
+pub fn forget(c: Ctx) needs { Js } { if std.os.target() is .Linux { Js.forget(c) } }
 /// `f` is called with a promise that failed and that nobody listens to.
 pub fn on_rejection(c: Ctx, f: Val) needs { Js } { if std.os.target() is .Linux { Js.on_rejection_locked(c, f) } else { Js.on_rejection(c, f, 0) } }
 pub fn make_buffer(c: Ctx, b: [u8]) -> Val needs { Js } {
@@ -302,7 +307,11 @@ pub fn function(c: Ctx, o: Val, name: str, code: std.ffi.CFn<fn(Ctx, Val, u64, u
 }
 pub fn make_function(c: Ctx, code: std.ffi.CFn<fn(Ctx, Val, u64, u64, u64, u64) -> Val>, data: u64) -> Val needs { Js, std.Unsafe } {
     let d = ClassDefinition { version: 0, attributes: 2, name: 0, others: [0; 5], hooks: [0; 5], call: code, rest: [0; 3] }
-    Js.object(c, .Some(Js.class(d)), data)
+    let k = Js.class(d)
+    let f = Js.object(c, .Some(k), data)
+    // The function holds it from here on. A world has more than a hundred, and they would stay when it goes.
+    Js.class_free(k)
+    f
 }
 
 // ---- Inside of a function that a script called

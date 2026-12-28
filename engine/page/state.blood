@@ -47,6 +47,8 @@ pub struct State {
     /// The `State` of the page, in that of another world. 0: this is the page. `dead`: this world was let go.
     pub main: u64
     pub dead: u64
+    /// How many of our functions that run code in this world, and use its context after that, are not back yet.
+    pub busy: u64
     /// 1: this process draws a picture and has no page.
     pub draws: u64
     /// With the graphics card: when the keeper was last told that this process lives, in ms. Without it 0.

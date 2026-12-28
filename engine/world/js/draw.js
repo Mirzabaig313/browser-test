@@ -76,4 +76,5 @@ define(Navigator.prototype, 'gpu', { get() { loadStage(); return navigator.gpu; 
 let turnedAt = 0;
 const turnStage = () => { if (!stage || !owl.stage) return 0; turnedAt = native.now(); return stage('turn'); };
 /** This frame has gone: its canvases and what they have on the card go too. */
+if (kin) me.hasStage = () => !!owl.stage;
 if (kin) me.endStage = () => { const s = owl.stage; owl.stage = null; didDraw = true; s?.end(); };

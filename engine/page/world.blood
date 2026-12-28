@@ -18,7 +18,7 @@ pub fn frame(h: owl.world.state.Home, kin: owl.world.jsc.Val) -> owl.world.jsc.V
     let k = owl.world.state.make(owl.world.state.State {
         sign: owl.world.state.SIGN,
         c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: s.begun, decoders: 0, early: 0, heard: 0,
-        page: none, encoding: 0, code: 0, map: none, running: 0, longest: s.longest, memory: s.memory, stopped: 0, failed: 0, far: s.far, far_own: s.far_own, main: top.at, dead: 0, draws: 0, alive: 0, box: s.box, top: s.top,
+        page: none, encoding: 0, code: 0, map: none, running: 0, longest: s.longest, memory: s.memory, stopped: 0, failed: 0, far: s.far, far_own: s.far_own, main: top.at, dead: 0, busy: 0, draws: 0, alive: 0, box: s.box, top: s.top,
     })
     let _ = owl.world.modules.listen(context, k.at)
     let n = owl.world.jsc.Js.object(c, .None, 0)
@@ -34,16 +34,20 @@ pub fn frame(h: owl.world.state.Home, kin: owl.world.jsc.Val) -> owl.world.jsc.V
             return o
         }
     }
-    end(k)
+    let _ = end(k)
     fail owl.world.jsc.Refused { why }
 }
 
 /// Lets a world go. The garbage collector takes it when no script reaches it any more. Its `State` stays, about 250 bytes: a function of this
 /// world can still be somewhere, and must find that it is over.
-pub fn end(h: owl.world.state.Home) needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+pub fn end(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
     let s = h.get()
-    if s.main == 0 || s.dead != 0 { return }
+    if s.main == 0 || s.dead != 0 { return true }
+    if s.busy != 0 { return false }
+    let top = owl.world.state.Home { at: s.main }.get().c
     over(h)
+    owl.world.jsc.forget(top)
+    true
 }
 /// The same for a world that has its machine for itself.
 pub fn over(h: owl.world.state.Home) needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {

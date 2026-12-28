@@ -31,6 +31,7 @@ FILES = {
     "/deep": (HTML, "<p id=out>x<script>let e=document.body;for(let i=0;i<50000;i++){const d=document.createElement('div');e.append(d);e=d}e.textContent='down';out.textContent='made '+document.body.textContent.includes('down')</script>"),
     "/recursion": (HTML, "<p id=out>x<script>const f=()=>f();try{f()}catch(e){out.textContent=e.name}</script>"),
     "/timers": (HTML, "<p id=out>x<script>setTimeout(()=>{out.textContent='2 s later'},2000);setInterval(()=>{},50)</script>"),
+    "/animated": (HTML, "<p>text<script>const f=()=>{requestAnimationFrame(f)};requestAnimationFrame(f)</script>"),
     "/later": (HTML, "<p id=out>x<button onclick=\"fetch('/data.json').then(r=>r.json()).then(j=>{out.textContent='got '+j.n})\">Get</button>"),
     "/cookie": (HTML, "<p id=out><script>document.cookie='a=1';document.cookie='b=2; path=/';out.textContent=document.cookie+' '+localStorage.getItem('k');localStorage.setItem('k','kept')</script><a href=/cookie2>on</a>"),
     "/cookie2": (HTML, "<p id=out><script>out.textContent=document.cookie+' '+localStorage.getItem('k')</script>"),
@@ -130,6 +131,14 @@ def stays(a, t): n = item(t, "order"); a.ask("click", item=item(t, "button")); r
 
 def bare(a, t): return has('button "Own"', 'button "One"')(a, t) + [x for x in ('button "Plain', 'button "Mark') if x in t] + has('slide Two')(a, a.ask('click', item=item(t, 'button "Two'))) + has('slide Two')(a, a.ask('mouse'))
 
+def animated(a, t):
+    """With the real clock: many pictures one after the other, and a timer beside an animation without an end."""
+    wrong = []
+    for name, code, least in (("pictures", "new Promise(y=>{let k=0;const g=()=>{if(++k>=100)y('came '+k);else requestAnimationFrame(g)};g()})", 1.4), ("timer", "new Promise(y=>setTimeout(()=>y('came'),1500))", 1.4)):
+        begun = time.time(); r = subprocess.run([PROGRAM, BASE + "/animated", "--real-time", "--script", code], capture_output=True, text=True, timeout=30); took = time.time() - begun
+        if not r.stdout.startswith("came") or not least < took < 8: wrong.append(f"{name}: {r.stdout.strip() or r.stderr.strip()} after {took:.1f} s")
+    return wrong
+
 TESTS = {
     "bare": bare, "slider": slider,
     "autofocus": autofocus, "stays": stays,
@@ -139,7 +148,7 @@ TESTS = {
     "ahead": ahead, "bbox": has("5,5,10,10 5,5,10,10 0,0,0,0"), "headwrite": has("H:title,script,meta B:u,text,link,rest,script ki1"),
     "order": has("inline a last b module ready load"), "modules": has("2 3 m.js lazy SyntaxError"), "write": has("onetwothree four five"), "form": form, "endless": has("after"),
     "promises": lambda a, t: [] if a.ask("open", url=BASE + "/later").count("Get") else ["another page after it"], "greedy": lambda a, t: has("more than it may")(a, t) + has("Get")(a, a.ask("open", url=BASE + "/later")),
-    "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),
+    "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "animated": animated, "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),
     "scopes": has("undefined undefined undefined undefined undefined function function"), "crowd": has("the timer came"), "typed": has("json true 32 2 TypeError TypeError TypeError true"), "streams": has("abcd|ef|true|in parts|one two|TypeError"), "old": has("?a=%E4&b=%80 ?a=%C3%A4"),
     "referrer": lambda a, t: has("/referrer | /own | none | / | /referrer")(a, t) + ["another website as the referrer"] * ("other.example" in t), "whole": has("fine refused"), "time": has("12.345,6", "janvier"), "bytes": has("xyz yz 0 xyzxyz true xyz alive"),
 }

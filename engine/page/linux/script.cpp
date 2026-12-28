@@ -478,6 +478,12 @@ void owl_script_collect(JSContextRef context)
     JSLockHolder lock(vm);
     vm.heap.collectNow(Sync, CollectionScope::Full);
 }
+void owl_script_forget(JSContextRef context)
+{
+    VM& vm = toJS(context)->vm();
+    JSLockHolder lock(vm);
+    vm.finalizeSynchronousJSExecution();
+}
 void owl_script_heard(JSGlobalContextRef context, JSObjectRef function)
 {
     JSLockHolder lock(toJS(context)->vm());

@@ -11,17 +11,30 @@ g() { # NAME SECONDS COMMAND…
   echo "== $n: exit $r, $((SECONDS - from)) s, $(grep -ciE '^ *(ok|good)' "$X/$n.txt") ok, $(grep -cE '^ *(BAD|FAIL)|^ *bad  ' "$X/$n.txt") bad; $(grep -v '^ *$' "$X/$n.txt" | tail -1 | cut -c1-200)"
   [ $r = 0 ] || grep -E '^ *(BAD|FAIL)|^ *bad  |Error:|error' "$X/$n.txt" | head -25 | cut -c1-400
 }
+# The same beside others, for checks that mostly wait; `beside` waits for all of them and tells what each said.
+b() { ( code=0; g "$@"; exit $code ) > "$X/$1.said" & many+=("$!:$1"); }
+beside() { for x in "${many[@]}"; do wait "${x%%:*}" || code=1; cat "$X/${x#*:}.said"; rm "$X/${x#*:}.said"; done; many=(); }
+many=()
 case $group in
   page) g pages 300 python3 -I $W/pages.py "$K"; [ ! -f $W/read.py ] || g read 300 python3 -I $W/read.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
         g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
         [ "$(uname)" != Linux ] || { g cost 120 python3 -I page/checks/cost.py "$K" https://github.com/ https://en.wikipedia.org/wiki/Web_browser; cat "$X/cost.txt"; }
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
   look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K" ;;
-  net)  g tabs 300 python3 -I wire/checks/tabs.py "$T"; g ask 400 python3 -I wire/checks/ask.py "$T"; for p in 1 2 3; do g keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; g cuts 400 python3 -I wire/checks/cuts.py "$T"; for p in counted many page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;
+  net)  for p in 1 2 3; do b keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; b cuts 400 python3 -I wire/checks/cuts.py "$T"; b large-many 300 python3 -I wire/checks/large.py "$T" many; b ask 400 python3 -I wire/checks/ask.py "$T"; beside
+        # These measure memory or are quick, so nothing runs beside them.
+        g tabs 300 python3 -I wire/checks/tabs.py "$T"; for p in counted page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;
   3d)   g check 300 python3 stage/join/check.py "$R"; g pictures3d 100 python3 stage/join/pictures.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   unit) g letters 400 sh looks/build.sh; g looks 600 bash -c 'cd looks && blood test .'; g keeper 600 bash -c "sh keeper/build.sh '$X/../k' && cd '$X/../k/src' && blood test keeper/tests.blood --release"; g page 600 bash -c "python3 page/build.py '$X/../w' && cd page && blood test ."
-        mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'; g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml'
+        mkdir -p wire/lib; g wire 600 bash -c 'cargo test --release --manifest-path wire/Cargo.toml'
+        if [ "$(uname)" = Linux ]; then
+          # The page process has no 3D on Linux yet, so nothing else of the engine comes with JavaScriptCore as a library: these tests take the one of the system.
+          sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libjavascriptcoregtk-6.0-dev >> "$X/apt.txt" 2>&1 || tail -3 "$X/apt.txt"
+          g stage 900 env RUSTFLAGS=-ljavascriptcoregtk-6.0 cargo test --release --lib --bins --manifest-path stage/Cargo.toml
+          echo "stage on Linux: built, and its own tests run. Left out: tests/pages.rs, as all of it draws and there is no graphics driver here, and what is only for Macs (2D canvas, letters, Metal)"; exit $code
+        fi
+        g stage 900 bash -c 'cargo test --release --manifest-path stage/Cargo.toml'
         # What needs a real graphics card is only built here: stage/checks/cards.sh runs it on a Mac that has one.
         g cards 900 bash -c "cargo test --release --no-run --message-format=json --manifest-path stage/Cargo.toml > '$X/cards.json' && python3 -I stage/checks/cards.py '$X/cards.json' '$X/cards'"; rm -f "$X/cards.json"; echo "not counted here: the tests of stage that need a real graphics card (small_pages, attachments_without_memory, scenes)"
         perl -e 'alarm shift; exec @ARGV' 300 bash stage/checks/cards.sh "$X/cards" > "$X/cards-virtual.txt" 2>&1; echo "how they do on this card, only to know it:"; grep -E '^test |did not do' "$X/cards-virtual.txt" | head ;;

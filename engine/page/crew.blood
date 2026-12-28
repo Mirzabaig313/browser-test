@@ -338,7 +338,7 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
     let h = owl.world.state.make(owl.world.state.State {
         sign: owl.world.state.SIGN,
         c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: x.begun, decoders: 0, early: 0, heard: 0,
-        page: none, encoding: 0, code: 0, map: none, running: 0, longest: x.longest, memory: x.memory, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, draws: 0, alive: 0, box: b, top: x.page,
+        page: none, encoding: 0, code: 0, map: none, running: 0, longest: x.longest, memory: x.memory, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, busy: 0, draws: 0, alive: 0, box: b, top: x.page,
     })
     let loader = owl.world.modules.listen(context, h.at)
     owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))

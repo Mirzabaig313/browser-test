@@ -356,17 +356,20 @@ const preInsert = (node, parent, child) => {
 const asleep = kin ? kin.asleep : new Map();
 const wakeGroup = (g) => { asleep.delete(g.root); const all = g.ref.deref(); if (all !== undefined) { tally.loosened += all.length; for (let k = 0; k < all.length; k++) { objects[g.numbers[k]] = all[k]; all[k].o$k = null; } } };
 const wakeWith = (n) => { const g = asleep.get(rootAt(n.o$i)); if (g !== undefined) wakeGroup(g); if (objects[n.o$i] !== n) throw new TypeError('this node is broken'); };
+const toSleep = (root) => {
+  const all = [], numbers = [];
+  for (let i = root; i > 0; i = afterAt(i, root)) { const n = objects[i]; if (n !== undefined) { all.push(n); numbers.push(i); } }
+  for (const n of all) n.o$k = all;
+  for (const i of numbers) objects[i] = undefined;
+  asleep.set(root, { root, ref: new WeakRef(all), numbers });
+};
 const sweep = () => {
   for (const g of asleep.values()) if (g.ref.deref() === undefined && native.tFree(g.root, true) === 1) asleep.delete(g.root);
   for (const root of native.tRoots()) {
     if (asleep.has(root)) continue;
     let top = root, left = 1000; for (let n; --left > 0 && (n = objects[top]) && (n = n.o$owner ?? n.o$host ?? n.o$box?.e);) { top = rootAt(n.o$i); if (asleep.has(top)) break; }
     if (top === 1 || left === 0) continue;
-    const all = [], numbers = [];
-    for (let i = root; i > 0; i = afterAt(i, root)) { const n = objects[i]; if (n !== undefined) { all.push(n); numbers.push(i); } }
-    for (const n of all) n.o$k = all;
-    for (const i of numbers) objects[i] = undefined;
-    asleep.set(root, { root, ref: new WeakRef(all), numbers });
+    toSleep(root);
   }
   tally.loosened = 0;
 };
