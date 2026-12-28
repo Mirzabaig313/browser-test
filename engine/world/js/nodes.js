@@ -364,7 +364,7 @@ const toSleep = (root) => {
   asleep.set(root, { root, ref: new WeakRef(all), numbers });
 };
 const sweep = () => {
-  for (const g of asleep.values()) if (g.ref.deref() === undefined && native.tFree(g.root, true) === 1) asleep.delete(g.root);
+  for (const g of asleep.values()) if (g.ref.deref() === undefined && native.tFree(g.root, true) === 1) { asleep.delete(g.root); for (const p of gauge?.pages.values() ?? []) if (p.roots.includes(g.root)) p.roots.splice(p.roots.indexOf(g.root), 1); }
   for (const root of native.tRoots()) {
     if (asleep.has(root)) continue;
     let top = root, left = 1000; for (let n; --left > 0 && (n = objects[top]) && (n = n.o$owner ?? n.o$host ?? n.o$box?.e);) { top = rootAt(n.o$i); if (asleep.has(top)) break; }

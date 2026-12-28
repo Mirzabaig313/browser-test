@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """picture.py KEEPER: takes pictures of pages of its own through the tool `screenshot`. Looks at the sizes and some points of them, at what goes out for
 them, and that a page is as it was when its picture fails."""
-import base64, http.server, json, os, signal, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, http.server, json, math, os, re, signal, struct, subprocess, sys, tempfile, threading, time, zlib
 
 SEEN, PORTS = [], []
 
@@ -9,6 +9,64 @@ SEEN, PORTS = [], []
 def png(w, h, color):
     part = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes(color) * w) * h)) + part(b"IEND", b"")
+
+
+def jpeg(b):
+    """The same for a JPEG, read by the book (ITU T.81, only the simple kind): the engine has not read its own picture then. Only the points asked for are made."""
+    tables, trees, at, step, parts = {}, {}, 2, 0, []
+    while True:
+        kind, n = b[at + 1], struct.unpack(">H", b[at + 2:at + 4])[0]; d = b[at + 4:at + 2 + n]; at += 2 + n
+        while kind == 0xDB and d:
+            wide = d[0] >> 4; tables[d[0] & 15] = struct.unpack(">64H", d[1:129]) if wide else tuple(d[1:65]); d = d[129 if wide else 65:]
+        while kind == 0xC4 and d:
+            code, i, tree = 0, 17, {}
+            for size in range(1, 17):
+                for _ in range(d[size]): tree[size, code] = d[i]; code += 1; i += 1
+                code <<= 1
+            trees[d[0]] = tree; d = d[i:]
+        if kind == 0xDD: step = struct.unpack(">H", d)[0]
+        if kind == 0xC0: h, w = struct.unpack(">HH", d[1:5]); parts = [[d[i], d[i + 1] >> 4, d[i + 1] & 15, d[i + 2], 0, 0, {}] for i in range(6, len(d), 3)]
+        elif 0xC1 <= kind <= 0xCF and kind != 0xC4: raise ValueError(f"JPEG of the kind {kind:x}")
+        if kind == 0xDA:
+            for i in range(d[0]):
+                for p in parts:
+                    if p[0] == d[1 + 2 * i]: p[4], p[5] = trees[d[2 + 2 * i] >> 4], trees[16 + (d[2 + 2 * i] & 15)]
+            break
+    across, down = max(p[1] for p in parts), max(p[2] for p in parts); wide, high = -(-w // (8 * across)), -(-h // (8 * down)); m = 0
+    order = [x for s in range(15) for x in sorted([(r, s - r) for r in range(8) if 0 <= s - r < 8], reverse=s % 2 == 0)]   # row and column, in zigzag
+    for part in re.split(rb"\xff[\xd0-\xd7]", b[at:b.rindex(b"\xff\xd9")]) if step else [b[at:b.rindex(b"\xff\xd9")]]:
+        part = part.replace(b"\xff\0", b"\xff"); have = count = i = 0; before = [0] * len(parts)
+        def bits(n):
+            nonlocal have, count, i
+            while count < n: have = (have << 8) | (part[i] if i < len(part) else 255); i += 1; count += 8
+            count -= n; v = have >> count; have &= (1 << count) - 1; return v
+        def word(tree):
+            code = 0
+            for size in range(1, 17):
+                code = code << 1 | bits(1)
+                if (size, code) in tree: return tree[size, code]
+            raise ValueError("no such code")
+        def number(n): v = bits(n) if n else 0; return v if not n or v >> (n - 1) else v - (1 << n) + 1
+        for m in range(m, min(m + step, wide * high) if step else wide * high):
+            for k, p in enumerate(parts):
+                for y in range(p[2]):
+                    for x in range(p[1]):
+                        q = tables[p[3]]; before[k] += number(word(p[4])); block = {(0, 0): before[k] * q[0]}; z = 1
+                        while z < 64:
+                            v = word(p[5]); z += v >> 4
+                            if v & 15: block[order[z]] = number(v & 15) * q[z]
+                            elif v != 0xF0: break
+                            z += 1
+                        p[6][(m // wide) * p[2] + y, (m % wide) * p[1] + x] = block
+        m += 1
+    wave = [[(math.sqrt(.5) if u == 0 else 1) * math.cos((2 * x + 1) * u * math.pi / 16) / 2 for u in range(8)] for x in range(8)]
+    def value(p, x, y): x, y = x * p[1] // across, y * p[2] // down; return sum(v * wave[y % 8][r] * wave[x % 8][c] for (r, c), v in p[6][y // 8, x // 8].items()) + 128
+    def color(x, y):
+        a = [value(p, x, y) for p in parts]
+        if len(a) == 1: a = [a[0]] * 3
+        else: l, u, v = a[0], a[1] - 128, a[2] - 128; a = [l + 1.402 * v, l - .344136 * u - .714136 * v, l + 1.772 * u]
+        return tuple(min(255, max(0, round(v))) for v in a)
+    return w, h, color
 
 
 def points(b):
@@ -146,15 +204,13 @@ def main():
         e, t, b = a.call("screenshot")
         w, h, of = points(b)
         check("the window", not e and (w, h) == (1280, 800) and t == "" and of(5, 5) == (0, 255, 0) and of(5, 120) == (255, 0, 0) and of(210, 310) == (0, 0, 255) and of(600, 500) == (255, 255, 255), (e, t, w, h))
-        with tempfile.TemporaryDirectory() as d:
-            # Another program reads the JPEG, and has to see what is in the PNG. Edges may differ, the middle of a colour may not.
-            for what, more in (("the window", {}), ("an area", {"area": "190,290,61,33"}), ("an item, twice as large", {"item": 0, "large": True})):
-                e, t, j = a.call("screenshot", png=False, **more); w, h, of = points(a.call("screenshot", **more)[2])
-                open(d + "/a.jpg", "wb").write(j or b""); subprocess.run(["sips", "-s", "format", "png", d + "/a.jpg", "--out", d + "/a.png"], capture_output=True)
-                try: x, y, seen = points(open(d + "/a.png", "rb").read())
-                except (OSError, TypeError, ValueError, KeyError, UnboundLocalError) as z: x = y = 0; seen = None; t = repr(z)
-                far = sorted(max(abs(p - q) for p, q in zip(of(u, v), seen(u, v))) for u in range(0, w, 7) for v in range(0, h, 5)) if (x, y) == (w, h) else [999]
-                check(f"JPEG: {what} is the same picture", not e and far[len(far) // 2] <= 3 and far[len(far) * 9 // 10] <= 12, (e, t, (w, h), (x, y), far[len(far) // 2], far[-1]))
+        # Something that is not of the engine reads the JPEG, and has to see what is in the PNG. Edges may differ, the middle of a colour may not.
+        for what, more in (("the window", {}), ("an area", {"area": "190,290,61,33"}), ("an item, twice as large", {"item": 0, "large": True})):
+            e, t, j = a.call("screenshot", png=False, **more); w, h, of = points(a.call("screenshot", **more)[2])
+            try: x, y, seen = jpeg(j)
+            except (IndexError, OSError, TypeError, ValueError, KeyError, UnboundLocalError) as z: x = y = 0; seen = None; t = repr(z)
+            far = sorted(max(abs(p - q) for p, q in zip(of(u, v), seen(u, v))) for u in range(0, w, 7) for v in range(0, h, 5)) if (x, y) == (w, h) else [999]
+            check(f"JPEG: {what} is the same picture", not e and far[len(far) // 2] <= 3 and far[len(far) * 9 // 10] <= 12, (e, t, (w, h), (x, y), far[len(far) // 2], far[-1]))
         e, t, b = a.call("screenshot", full=True)
         check("the first part of a long page", b and points(b)[:2] == (1280, 1568) and t == "Part 1 of 4: the page from 0 to 1568 of 5100 points. Next: part 2.", (e, t))
         e, t, b = a.call("screenshot", part=4)

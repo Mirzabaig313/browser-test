@@ -35,14 +35,21 @@ def joined(parts):
     return code
 
 
+mac = sys.platform == "darwin"
+# On Linux our JavaScript is compiled before, see linux/build.sh, and is not in here as text.
+own = {"world": joined(parts), "drawer": joined(drawer), "worker": joined(worker)}
+if not mac:
+    os.makedirs(here + "/linux/lib", exist_ok=True)
+    for name, code in own.items():
+        with open(f"{here}/linux/lib/{name}.js", "w", encoding="ascii") as f: f.write(code)
+        own[name] = ""
 with open(here + "/code.blood", "w") as f:
     f.write("/// Written by build.py. Do not change it here.\nnamespace owl.world.code\n\n")
     f.write(f"pub const FOR_TESTS: bool = {str(tests).lower()}\npub const PARTS: [str; {len(parts)}] = [{', '.join(chr(34) + p + chr(34) for p in parts)}]\n")
-    f.write(f"pub fn world() -> str {{ r{marks}\"{joined(parts)}\"{marks} }}\n")
-    f.write(f"/// What the process has that draws pictures.\npub fn drawer() -> str {{ r{marks}\"{joined(drawer)}\"{marks} }}\n")
-    f.write(f"/// The world of a worker.\npub fn worker() -> str {{ r{marks}\"{joined(worker)}\"{marks} }}\n")
+    f.write(f"pub fn world() -> str {{ r{marks}\"{own['world']}\"{marks} }}\n")
+    f.write(f"/// What the process has that draws pictures.\npub fn drawer() -> str {{ r{marks}\"{own['drawer']}\"{marks} }}\n")
+    f.write(f"/// The world of a worker.\npub fn worker() -> str {{ r{marks}\"{own['worker']}\"{marks} }}\n")
 blood = os.environ.get("BLOOD", "blood")
-mac = sys.platform == "darwin"
 if not mac:
     subprocess.run(["bash", here + "/linux/build.sh", os.environ.get("TARGET", here + "/linux/target")], check=True)
 subprocess.run([blood, "build", "owl.world.main", "-o", out], cwd=here, check=True)

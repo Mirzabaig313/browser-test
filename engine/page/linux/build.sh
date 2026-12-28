@@ -25,9 +25,20 @@ if [ "$(git -C "$M" rev-parse HEAD 2> /dev/null)" != $commit ]; then
 fi
 "${CC:-clang-19}" -std=c11 -O2 -fPIC -march=haswell -DNDEBUG -DMI_STATIC_LIB -DMI_DEFAULT_ALLOW_THP=0 -ftls-model=local-exec -fno-builtin-malloc -I"$M/include" -c "$M/src/static.c" -o "$T/mimalloc.o"
 # Its headers need clang 19 or newer.
-for part in script alone; do "${CXX:-clang++-19}" -std=c++23 -O2 -fPIC -fno-exceptions -fno-rtti -fno-strict-aliasing -ffunction-sections -march=haswell -Wno-everything \
-  -DNDEBUG -DSTATICALLY_LINKED_WITH_JavaScriptCore=1 -DSTATICALLY_LINKED_WITH_WTF=1 -DSTATICALLY_LINKED_WITH_BMALLOC=1 -DU_STATIC_IMPLEMENTATION \
+for part in script alone cook; do "${CXX:-clang++-19}" -std=c++23 -O2 -fPIC -fno-exceptions -fno-rtti -fno-strict-aliasing -ffunction-sections -march=haswell -Wno-everything \
+  -DNDEBUG -DOWL_ENGINE=0x${sum:0:8} -DSTATICALLY_LINKED_WITH_JavaScriptCore=1 -DSTATICALLY_LINKED_WITH_WTF=1 -DSTATICALLY_LINKED_WITH_BMALLOC=1 -DU_STATIC_IMPLEMENTATION \
   -I"$W/include" -I"$W/include/JavaScriptCore" -I"$W/include/wtf" -I"$M/include" -c $part.cpp -o "$T/$part.o"; done
 rm -f lib/libowl_*.a; ar rcs lib/libowl_script.a "$T/script.o"; ar rcs lib/libowl_alone.a "$T/alone.o" "$T/mimalloc.o"
 cargo build --release --locked --manifest-path ../../box/Cargo.toml --target-dir "$T/box"
 cp "$T/box/release/libowl_box.a" lib/
+"${CXX:-clang++-19}" -Wl,--gc-sections,-S -o "$T/cook" "$T/cook.o" "$T/alone.o" "$T/mimalloc.o" -Llib -lJavaScriptCore -lWTF -lbmalloc -licui18n -licuuc -licudata -ldl -lpthread -latomic
+# Our own JavaScript, which ../build.py put into lib: compiled, and then a part of the program that cannot be written.
+n=0; for name in world drawer worker; do
+  sum=$(sha256sum "lib/$name.js"); sum=$((16#${sum:0:8})); "$T/cook" $n "lib/$name.js" $sum "$T/$name.code"
+  printf '.section .rodata.own,"a",@progbits\n.balign 64\n%s_text: .incbin "lib/%s.js"\n%s_text_end:\n.balign 64\n%s_code: .incbin "%s/%s.code"\n%s_code_end:\n' $name $name $name $name "$T" $name $name
+  echo "$n $name $sum" >&3; n=$((n + 1))
+done 3> "$T/own.list" > "$T/own.said"; grep '^own' "$T/own.said"; grep -v '^own' "$T/own.said" > "$T/own.S"
+{ printf '.section .data.rel.ro.own,"aw",@progbits\n.balign 8\n.globl owl_own\nowl_own:\n'
+  while read -r n name sum; do printf '.quad %s_text, %s_text_end - %s_text, %s_code, %s_code_end - %s_code, %s\n' $name $name $name $name $name $name $sum; done < "$T/own.list"
+  printf '.section .note.GNU-stack,"",@progbits\n'; } >> "$T/own.S"
+"${CC:-clang-19}" -c "$T/own.S" -o "$T/own.o"; ar rs lib/libowl_script.a "$T/own.o"

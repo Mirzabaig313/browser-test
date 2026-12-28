@@ -97,12 +97,8 @@ const fail = (name, message) => { throw new DOMException(message, name); };
 /** Makes a class visible to pages, as web interfaces are: their members can be listed, the name is in `Object.prototype.toString`. */
 const expose = (C, name = C.name, visible = true) => {
   const p = C.prototype;
-  for (const k of Object.getOwnPropertyNames(p)) {
-    if (k === 'constructor' || k.startsWith('o$')) continue;
-    const d = Object.getOwnPropertyDescriptor(p, k);
-    if (d.configurable && !d.enumerable) { d.enumerable = true; define(p, k, d); }
-  }
-  for (const k of Object.getOwnPropertyNames(C)) if (!['length', 'name', 'prototype'].includes(k)) { const d = Object.getOwnPropertyDescriptor(C, k); if (d.configurable && !d.enumerable) { d.enumerable = true; define(C, k, d); } }
+  const show = (o, not) => { for (const k of Object.getOwnPropertyNames(o)) { if (not.includes(k) || k.startsWith('o$')) continue; const d = Object.getOwnPropertyDescriptor(o, k); if (d.configurable && !d.enumerable) { d.enumerable = true; define(o, k, d); } } };
+  if (!native.show(p, C)) { show(p, ['constructor']); show(C, ['length', 'name', 'prototype']); }
   if (!own.call(p, Symbol.toStringTag)) define(p, Symbol.toStringTag, { value: name, configurable: true });
   if (visible) define(W, name, { value: C, writable: true, configurable: true });
   return C;

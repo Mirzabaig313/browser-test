@@ -35,6 +35,7 @@ pub extern service Objc {
     fn listen(world: u64, state: u64) = "owl_script_listen"
     fn let_go(world: u64) = "owl_script_release"
     fn read(source: [u8], name: [u8], module: u32) -> u64 = "owl_script_read"
+    fn own(which: u32) -> u64 = "owl_script_own"
     fn drop(source: u64) = "owl_script_drop"
     fn evaluate(world: u64, source: u64) -> Option<owl.world.jsc.Val> = "owl_script_evaluate"
     fn run(world: u64, name: [u8]) -> Option<owl.world.jsc.Val> = "owl_script_run"
@@ -155,6 +156,8 @@ fn evaluate_mac(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Ob
     // What cannot be read gives no function.
     if owl.world.jsc.Js.is_object(context_of(context), f) { .Some(f) } else { .None }
 }
+/// Our own code on Linux, where it is a compiled part of the program: 0 the world of a page, 1 what the process has that draws, 2 the world of a worker.
+pub fn own(which: u32) -> u64 needs { Objc } { if std.os.target() is .Linux { Objc.own(which) } else { 0 } }
 /// A JSScript, or 0 and why there is none. `kind`: 0 a script, 1 a module.
 pub fn script(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) needs { Objc } {
     if std.os.target() is .Linux {

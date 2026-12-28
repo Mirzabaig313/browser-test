@@ -264,7 +264,7 @@ fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.L
     let _ = owl.world.modules.listen(context, h.at)
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_all(c, n, h)
-    let (code, bad) = owl.world.modules.script(context, s.map.part(0, s.map.len), "owl:world.js", 0)
+    let (code, bad) = if s.map.len == 0 { (owl.world.modules.own(if s.draws != 0 { 1u32 } else { 0u32 }), "") } else { owl.world.modules.script(context, s.map.part(0, s.map.len), "owl:world.js", 0) }
     if code == 0 { leave("the world cannot be read: $bad") }
     owl.world.state.drop(s.map)
     s.map = owl.world.jsc.Room { at: 0, len: 0 }

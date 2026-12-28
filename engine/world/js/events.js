@@ -337,12 +337,22 @@ const handle = (l, on, event) => {
   const r = f.call(on, event);
   if (event.o$type === 'beforeunload' ? r !== undefined && r !== null : r === false) event.preventDefault();
 };
-const handlers = (proto, names, to = (x) => x) => {
-  for (const type of names) define(proto, 'on' + type, {
-    get() { const on = to(windowFrom(this)); const l = on && handlerOf(on, type); return l ? compiled(l, on, type) : null; },
-    set(f) { const on = to(windowFrom(this)); if (on) setHandler(on, type, isObject(f) ? f : null); },
-    enumerable: true, configurable: true,
-  });
+const handles = new Map();
+const handlers = (proto, names, to) => {
+  for (const type of names) {
+    // Without `to` they are the same for all kinds of objects, and are made once.
+    let d = to ? undefined : handles.get(type);
+    if (!d) {
+      const on = (x) => { x = windowFrom(x); return to ? to(x) : x; };
+      d = {
+        get() { const x = on(this), l = x && handlerOf(x, type); return l ? compiled(l, x, type) : null; },
+        set(f) { const x = on(this); if (x) setHandler(x, type, isObject(f) ? f : null); },
+        enumerable: true, configurable: true,
+      };
+      if (!to) handles.set(type, d);
+    }
+    define(proto, 'on' + type, d);
+  }
 };
 
 // ---- Giving up

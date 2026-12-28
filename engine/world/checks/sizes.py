@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """sizes.py KEEPER: what a page is told of the size and place of its elements. The right numbers are those of Chrome for the same page. Also: a page that does
 not ask fetches no sheet, sizes after many small changes are the same as when all is laid out once, and a page process that was taken over
-learns nothing from other websites by asking for sheets."""
-import http.server, json, os, struct, subprocess, sys, tempfile, threading, time, zlib
+learns nothing from other websites by asking for sheets.
+sizes.py --chrome PROGRAM: what Chrome says of the letters on this computer. They depend on the fonts that are there: "letters" in sizes.json is from a Mac,
+"letters linux" from a computer of GitHub."""
+import html, http.server, json, os, struct, subprocess, sys, tempfile, threading, time, zlib
 
 SEEN, PORTS, HEADS = [], [], []
 CSS = {
@@ -131,6 +133,25 @@ while True:
 CSS_OK, KINDS = "text/css; charset=utf-8", {"json": "application/json", "script": "text/javascript", "image": "image/png", "plain": "text/plain", "none": None}
 
 
+# Elements with shadow trees come and go while the page is measured; their numbers are used again.
+GONE = HEAD + """<body><div id=top></div><script>const out = [], top_ = document.getElementById('top'); let round = 0, wrong = 0;
+const step = () => {
+  for (let k = 0; k < 6; k++) {
+    top_.textContent = ''; const all = [];
+    for (let i = 0; i < 12; i++) {
+      const h = document.createElement('div'), n = (round * 7 + k + i) % 30 + 1, more = i % 3 === 0; h.attachShadow({ mode: 'open' }).innerHTML = `<style>p { margin: 0; height: ${n}px }</style><p></p><b><slot></slot></b>`; h.append(document.createElement('i'));
+      if (more) { const g = document.createElement('div'); g.attachShadow({ mode: 'open' }).innerHTML = '<div style="height:5px"></div>'; h.shadowRoot.append(g); }
+      top_.append(h); all.push([h, more ? n + 5 : n]);
+    }
+    for (const [h, w] of all) if (h.offsetHeight !== w) wrong++;
+  }
+  if (++round < 20) setTimeout(step, 1); else { out.push(wrong, top_.childElementCount); done(); }
+};
+const done = () => document.body.append(Object.assign(document.createElement('pre'), { textContent: 'RESULT ' + JSON.stringify(out) }));
+step();
+</script>"""
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         SEEN.append(self.path)
@@ -156,7 +177,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_response(200 if b else 404); self.send_header("Content-Type", "image/svg+xml" if n[-1] == "svg" else "image/png"); self.end_headers(); self.wfile.write(b); return
         p = self.path.split("?")
         q = p[1].split(",") if len(p) > 1 else []
-        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else LETTERS if p[0] == "/letters" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
+        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else LETTERS if p[0] == "/letters" else GONE if p[0] == "/gone" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
         self.send_response(200 if b else 404)
         self.send_header("Content-Type", "text/css" if p[0] in CSS else "text/html")
         self.end_headers()
@@ -180,6 +201,9 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve"]:
         print(at, flush=True)
         threading.Event().wait()
+    if sys.argv[1:2] == ["--chrome"]:
+        t = subprocess.run([sys.argv[2], "--headless", "--no-sandbox", "--window-size=1280,800", "--virtual-time-budget=5000", "--dump-dom", at + "/letters"], capture_output=True, text=True, timeout=120).stdout
+        sys.exit(print(json.dumps(read(html.unescape(t[t.rfind("RESULT {"):])))))
     p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def get(path):
@@ -198,7 +222,7 @@ if __name__ == "__main__":
     right = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sizes.json")))
     got = get("/main")
     for k in right:
-        if k not in ("pictures", "added", "frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again", "letters", "slots"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
+        if k not in ("pictures", "added", "frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again", "letters", "letters linux", "slots"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
     SEEN.clear()
     pics = get("/pics")
     for k in ("pictures", "added"): check(k, pics.get(k) if isinstance(pics, dict) else pics, right[k])
@@ -206,11 +230,12 @@ if __name__ == "__main__":
     got = get("/around")
     for k in ("frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
     got = get("/letters")
-    for k, v in right["letters"].items(): check(f"letters: {k}", got["letters"].get(k) if isinstance(got, dict) else got, v)
+    for k, v in right["letters linux" if sys.platform == "linux" else "letters"].items(): check(f"letters: {k}", got["letters"].get(k) if isinstance(got, dict) else got, v)
     check("what stands in a slot, and in none", got.get("slots") if isinstance(got, dict) else got, right["slots"])
     SEEN.clear()
     get("/calm")
     check("a page that does not ask fetches no sheet", [x for x in SEEN if x.endswith(".css")], [])
+    check("shadow trees that come and go", get("/gone"), [0, 12])
     for seed in range(1, 13):
         a, b = get(f"/many?{seed},0"), get(f"/many?{seed},1")
         check(f"many changes {seed} ({len(a[0].split()) if isinstance(a, list) else a} elements)", b, a)

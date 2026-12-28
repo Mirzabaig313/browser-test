@@ -14,10 +14,12 @@
 #include <JavaScriptCore/JSCInlines.h>
 
 #include <JavaScriptCore/APICast.h>
+#include <JavaScriptCore/CachedBytecode.h>
 #include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/Error.h>
 #include <JavaScriptCore/GlobalObjectMethodTable.h>
 #include <JavaScriptCore/InitializeThreading.h>
+#include <JavaScriptCore/JSCBytecodeCacheVersion.h>
 #include <JavaScriptCore/JSContextRef.h>
 #include <JavaScriptCore/JSContextRefPrivate.h>
 #include <JavaScriptCore/JSTypedArray.h>
@@ -34,6 +36,7 @@
 #include <mimalloc.h>
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 #include <unicode/ucal.h>
 #include <unicode/uidna.h>
 #include <unicode/uloc.h>
@@ -46,6 +49,17 @@ using namespace JSC;
 
 /// In `modules.blood`: a script needs this module.
 extern "C" void owl_world_wanted(uint64_t state, JSStringRef name);
+
+/// Our own JavaScript, which is a part of this program: the text, and what `cook.cpp` compiled from it. Nobody can write to either.
+struct Own {
+    const uint8_t* text;
+    size_t textLength;
+    const uint8_t* code;
+    size_t codeLength;
+    uint64_t sum;
+};
+constexpr unsigned ownTexts = 3;
+extern "C" Own owl_own[ownTexts];
 
 namespace {
 
@@ -62,6 +76,42 @@ struct World {
 struct Source {
     SourceCode code;
     WTF::String name;
+};
+
+/// The text stays where it is in the program, and so does the compiled code: a function is only taken from there when it is called first.
+class OwnProvider final : public SourceProvider {
+public:
+    static Ref<OwnProvider> create(const Own& own, const WTF::String& address)
+    {
+        return adoptRef(*new OwnProvider(own, address));
+    }
+    unsigned hash() const final { return static_cast<unsigned>(m_own.sum); }
+    StringView source() const final { return m_text.get(); }
+    RefPtr<CachedBytecode> cachedBytecode() const final { return m_code; }
+    /// Called when the engine did not take the compiled code and read the text. That is a fault of the build, and is not to be slow without a word.
+    void didGenerateUnlinkedCodeBlock(VM&, const SourceCodeKey&, UnlinkedCodeBlock*) const final
+    {
+        if (!m_code)
+            return;
+        static constexpr char what[] = "owl-world: our compiled code does not fit this engine\n";
+        (void)!write(2, what, sizeof(what) - 1);
+        abort();
+    }
+
+private:
+    OwnProvider(const Own& own, const WTF::String& address)
+        : SourceProvider(SourceOrigin { WTF::URL { address } }, WTF::String { address }, WTF::String(), SourceTaintedOrigin::Untainted, WTF::TextPosition(), SourceProviderSourceType::Program)
+        , m_own(own)
+        , m_text(StringImpl::createWithoutCopying(std::span<const Latin1Character> { reinterpret_cast<const Latin1Character*>(own.text), own.textLength }))
+    {
+        if (!own.codeLength)
+            return;
+        m_code = CachedBytecode::create(std::span<uint8_t> { const_cast<uint8_t*>(own.code), own.codeLength }, [](const void*) { }, { });
+        m_code->setPayloadIsPersistent();
+    }
+    const Own& m_own;
+    const Ref<StringImpl> m_text;
+    RefPtr<CachedBytecode> m_code;
 };
 
 // The clock that looks at scripts that run. JavaScriptCore has one, but its timers are kept in a tree (RedBlackTree.h) in which a node that was
@@ -302,6 +352,8 @@ void owl_script_start()
     // What is free goes back to the system at once: 4 MB less for an empty page, and no time lost.
     mi_option_set(mi_option_purge_delay, 0);
     JSC::initialize();
+    // Compiled code fits only the engine that made it. Both are of the one version that build.sh names, and this is the start of its sum.
+    dangerouslyOverrideJSCBytecodeCacheVersion(OWL_ENGINE);
     g_jscConfig.shellTimeoutCheckCallback = clockAsks;
     pthread_condattr_t steady;
     pthread_condattr_init(&steady);
@@ -371,6 +423,15 @@ Source* owl_script_read(const uint8_t* at, size_t length, const uint8_t* name, s
     return new Source { makeSource(textOf(at, length), SourceOrigin { url }, SourceTaintedOrigin::Untainted, WTF::String { address }, WTF::TextPosition(), module ? SourceProviderSourceType::Module : SourceProviderSourceType::Program), address };
 }
 void owl_script_drop(Source* source) { delete source; }
+
+/// Our own code: 0 the world of a page, 1 what the process has that draws, 2 the world of a worker.
+Source* owl_script_own(uint32_t which)
+{
+    RELEASE_ASSERT(which < ownTexts);
+    static constexpr ASCIILiteral names[ownTexts] = { "owl:world.js"_s, "owl:world.js"_s, "owl:worker.js"_s };
+    WTF::String address = names[which];
+    return new Source { SourceCode { Ref<SourceProvider> { OwnProvider::create(owl_own[which], address) } }, address };
+}
 
 /// What a script gives, or 0 when it throws.
 JSValueRef owl_script_evaluate(World* world, Source* source)
@@ -477,6 +538,32 @@ void owl_script_collect(JSContextRef context)
     VM& vm = toJS(context)->vm();
     JSLockHolder lock(vm);
     vm.heap.collectNow(Sync, CollectionScope::Full);
+}
+/// Members of a class can be listed by scripts when they are those of a web interface. What `expose` in base.js does with a call for each one.
+/// `maker`: this is the class itself, not what its objects share.
+void owl_script_show(JSContextRef context, JSObjectRef it, uint32_t maker)
+{
+    JSObject* object = toJS(it);
+    VM& vm = toJS(context)->vm();
+    JSLockHolder lock(vm);
+    WTF::Vector<RefPtr<UniquedStringImpl>, 64> names;
+    object->structure()->forEachProperty(vm, [&](const auto& entry) {
+        UniquedStringImpl* name = entry.key();
+        unsigned is = entry.attributes();
+        if ((is & PropertyAttribute::DontEnum) && !(is & PropertyAttribute::DontDelete) && !name->isSymbol() && !WTF::StringView(name).startsWith("o$"_s)
+            && !(maker ? name == vm.propertyNames->length || name == vm.propertyNames->name || name == vm.propertyNames->prototype : name == vm.propertyNames->constructor))
+            names.append(name);
+        return true;
+    });
+    for (auto& name : names) {
+        unsigned is = 0;
+        PropertyName member { name.get() };
+        if (object->structure()->get(vm, member, is) == invalidOffset)
+            continue;
+        object->setStructure(vm, Structure::attributeChangeTransition(vm, object->structure(), member, is & ~PropertyAttribute::DontEnum));
+        if (object->mayBePrototype())
+            vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, object, name.get());
+    }
 }
 void owl_script_forget(JSContextRef context)
 {

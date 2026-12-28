@@ -344,10 +344,7 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
     owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_some(c, n, h)
-    let code = owl.world.jsc.new(owl.world.code.worker())
-    let f = owl.world.jsc.run(c, code, "owl-worker.js", 1)
-    owl.world.jsc.Js.text_free(code)
-    let made = match f { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
+    let made = match own_code(c, context) { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
     let why = if made is .Bad(e) { owl.world.jsc.describe(c, e) } else { "" }
     if why.is_empty() { owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected")) }
     owl.world.modules.pool_end(pool)
@@ -361,6 +358,19 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
     owl.world.modules.pool_end(last)
     owl.world.jsc.Js.free(h.at)
     why
+}
+/// The function that makes the world of a worker.
+fn own_code(c: owl.world.jsc.Ctx, context: u64) -> owl.world.jsc.Ran needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    if std.os.target() is .Linux {
+        let code = owl.world.modules.own(2u32)
+        let f = owl.world.modules.evaluate(context, code)
+        owl.world.modules.Objc.drop(code)
+        return if f is .Some(f) { .Good(f) } else { .Bad(owl.world.jsc.error(c, "our code has a fault")) }
+    }
+    let code = owl.world.jsc.new(owl.world.code.worker())
+    let f = owl.world.jsc.run(c, code, "owl-worker.js", 1)
+    owl.world.jsc.Js.text_free(code)
+    f
 }
 /// Ends this worker for the memory of the whole process.
 fn stop_full(h: owl.world.state.Home) needs { std.Unsafe } {

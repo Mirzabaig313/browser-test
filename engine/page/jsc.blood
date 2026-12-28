@@ -83,6 +83,7 @@ pub extern service Js {
     fn collect_locked(c: Ctx) = "owl_script_collect"
     fn forget(c: Ctx) = "owl_script_forget"
     fn on_rejection_locked(c: Ctx, f: Val) = "owl_script_heard"
+    fn show(c: Ctx, o: Val, maker: u32) = "owl_script_show"
     fn cf_free(s: CfText) = "CFRelease"
     @c_symbol("kCFAllocatorNull") fn cf_keep() -> std.ffi.Ptr<u64>
     @c_symbol("owl_world_free") fn free_code() -> std.ffi.CFn<fn(u64, u64) -> ()>

@@ -181,7 +181,9 @@ pub fn Desk.free(mut d: Desk, n: u32, all_too: bool) -> bool {
         all.push(at)
         at = d.t.after(at, n)
     }
-    for i in all { d.unlink_id(i); d.what[i.to_u64()] = 0; d.held[i.to_u64()] = false }
+    // A shadow tree has a life of its own in JavaScript, and goes by itself. While the page is measured it hangs on its host.
+    if d.t.host(n) != 0 { d.t.part_shadow(d.t.host(n)) }
+    for i in all { d.t.part_shadow(i); d.unlink_id(i); d.what[i.to_u64()] = 0; d.held[i.to_u64()] = false }
     d.t.free(n)
     true
 }

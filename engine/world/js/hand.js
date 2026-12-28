@@ -34,7 +34,7 @@ const tell = (t, type, C, init, heard) => () => {
 /** Where an event is, counted from inside the border of its element. */
 const placeIn = (e, k) => {
   const f = e.o$f, t = e.o$target, at = e.o$at?.[k] ?? (k ? f.clientY : f.clientX); if (t?.o$t !== 1 || !isLaid(t)) return k ? e.pageY : e.pageX;
-  const r = frameOf(t), v = at - (k ? r.top : r.left) - (t.o$u === HTML ? sizesOf(t)[4 + k] : 0); return e instanceof PointerEvent && !AFTER.has(e.type) ? v : Math.round(v);
+  const r = frameOf(t), v = at - (k ? r.top : r.left) - (t.o$u === HTML ? sizesOf(t)[4 + k] : 0); return e instanceof PointerEvent && !AFTER.has(e.type) ? v : Math.sign(v) * Math.round(Math.abs(v)) || 0;
 };
 for (const [names, get] of [[['offsetX', 'layerX'], (e) => placeIn(e, 0)], [['offsetY', 'layerY'], (e) => placeIn(e, 1)], [['pageX'], (e) => e.o$f.pageX ?? e.o$f.clientX + W.scrollX], [['pageY'], (e) => e.o$f.pageY ?? e.o$f.clientY + W.scrollY]])
   for (const k of names) define(MouseEvent.prototype, k, { get() { return get(this); }, configurable: true, enumerable: true });
