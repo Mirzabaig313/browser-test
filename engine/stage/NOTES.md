@@ -227,9 +227,9 @@ do, so the card has a process of its own there, `owl-card`. A 2D canvas is missi
 - Both sides share a piece of memory that the keeper made and sealed, so neither can change its size, and a socket that only says whether the other one lives
   (`../box/src/line.rs`). The page's half is `js/far.js` with `../page/card.blood`, the card's half `src/far.rs`. All lengths are copied out of the shared memory before they
   are looked at.
-- The memory has 9 parts, for the page and 8 workers, each with a thread in `owl-card`. Only the page's is used: drawing in workers is written, but not proved, and off.
-- Most calls get no answer and nobody waits for them; what was wrong comes with the next turn. That buffers and bind groups of WebGPU get numbers that the card gave before,
-  many at once, is written, but not proved, and off (`AHEAD` in far.js). With it there will be a known difference: a mistake in the description of a bind group, which a Mac throws at once as
+- The page and each of its workers that draws have a part of that memory, and a thread in `owl-card`: at most 9.
+- Most calls get no answer and nobody waits for them; what was wrong comes with the next turn. Buffers and bind groups of WebGPU get numbers that the card gave before,
+  many at once. Known difference: a mistake in the description of a bind group, which a Mac throws at once as
   a `TypeError`, is a `GPUValidationError` there and goes to the page's open error scope.
 - On Linux a file of three.js opens no page a second time: the card can come at any time.
 - When `owl-card` ends for any reason, contexts and devices are lost as the standard says, and the page goes on. It is not started again for that page.

@@ -429,7 +429,7 @@ const sinceOf = (head) => { const v = (head ?? []).find((h) => lower(h[0]) === '
 const firstOf = (top, tag) => allElements(top, (e) => is(e, tag), tag)[0];
 /** A whole address, or null. */
 const join = (s, base) => native.join(s, base);
-const collection = (doc, k, test, key, C = HTMLCollection) => { const x = more(doc).lists ??= {}; return x[k] ??= liveList(C, () => allElements(doc, test, key), undefined, false, k === 'all'); };
+const collection = (doc, k, test, key, C = HTMLCollection) => { const x = more(doc).lists ??= {}; return x[k] ??= liveList(C, () => allElements(doc, test, key), null, false, k === 'all'); };
 mix(Document, parentNode);
 define(Document.prototype, Symbol.unscopables, { value: { __proto__: null, prepend: true, append: true, replaceChildren: true }, configurable: true });
 class XMLDocument extends Document { constructor() { illegal(); } }

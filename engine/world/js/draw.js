@@ -76,8 +76,8 @@ for (const k of drawingNames) { const get = () => { loadStage(); return isLazy(k
 /** Fonts that scripts add themselves, for canvases. Those of `@font-face` are not in it. */
 define(Document.prototype, 'fonts', { get() { return this === document ? loadStage()?.fonts : undefined; }, enumerable: true, configurable: true });
 define(Navigator.prototype, 'gpu', { get() { loadStage(); return navigator.gpu; }, enumerable: true, configurable: true });
-// In a page whose card is in another process a canvas can be given to a worker. Not proved yet, so it is off.
-if (owl.line && false) {
+// In a page whose card is in another process a canvas can be given to a worker.
+if (owl.line) {
   define(W.HTMLCanvasElement.prototype, 'transferControlToOffscreen', { value: function transferControlToOffscreen() { const s = loadStage(); if (!s) fail('NotSupportedError', 'there is no graphics card for this page'); return s.transfer(this); }, writable: true, enumerable: true, configurable: true });
 }
 /** Workers get ready to show the canvases of this page that they draw. */

@@ -8,10 +8,11 @@ KEEPER: the folder with owl-keeper, owl-world and libowl_stage.dylib. PAGES: num
 --pictures N: no picture follows after N, in both, to tell movement from a fault.
 --show SELECTOR: this element is brought into the window first.
 Ours and Chrome take turns in who opens a page first; --other-first: the other way round.
+--three FOLDER: not pages.json, but the examples of three.js from this copy of its repository, served by this program: see `examples`.
 OUT gets ours/N.json and N.png, chrome/N.json and N.png. `look.mjs OUT` compares, writes table.json and makes sheets to look at: whether a scene
 is there is for eyes to say, not for this program. One page after the other, so that no website has more of it than of one visitor.
 """
-import base64, ctypes, json, os, subprocess, sys, threading, time
+import base64, ctypes, functools, http.server, json, math, os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
@@ -36,8 +37,35 @@ if "--chrome" in args:
     i = args.index("--chrome")
     chrome = args[i + 1]
     del args[i:i + 2]
+three = None
+if "--three" in args:
+    i = args.index("--three")
+    three = args[i + 1]
+    del args[i:i + 2]
 keeper, out = args[0], args[1]
 pages = json.load(open(HERE + "/pages.json"))
+
+
+def examples(folder):
+    """The rule, written down before any was opened: all examples with WebGL and WebGPU in the order of the website, without those of pages.json and
+    those that by their name need a camera, a microphone, a headset or a video. Number k is the one at k * s, round and round, where s is the
+    first number from 0.618 of their count on that leaves none out. So any 20 in a row are spread over all of them."""
+    class Files(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a): pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Files, directory=folder))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    known = {x["name"] for x in pages}
+    l = [n for names in json.load(open(folder + "/examples/files.json")).values() for n in names]
+    l = [n for n in dict.fromkeys(l) if re.match("webgl|webgpu", n) and n not in known and not re.search("webcam|audio|xr|_vr|_ar|video", n)]
+    step = next(s for s in range(int(len(l) * .618), 2 * len(l)) if math.gcd(s, len(l)) == 1)
+    names = [l[k * step % len(l)] for k in range(len(l))]
+    print(len(l), "examples", flush=True)
+    return [{"n": k, "kind": "three-gpu" if n.startswith("webgpu") else "three-gl", "name": n, "url": f"http://127.0.0.1:{s.server_port}/examples/{n}.html"} for k, n in enumerate(names)]
+
+
+if three:
+    pages = examples(os.path.abspath(three))
+    json.dump(pages, open(os.path.join(os.makedirs(out, exist_ok=True) or out, "pages.json"), "w"), indent=0)
 numbers = []
 for part in (args[2] if len(args) > 2 else "0-39").split(","):
     a, _, b = part.partition("-")
@@ -48,10 +76,16 @@ for d in ("ours", "chrome"):
 first = os.path.abspath(out + "/first.js")
 open(first, "w").write(open(HERE + "/first.js").read().replace("const STOP = 0;", f"const STOP = {stop};").replace("const SHOW = '';", f"const SHOW = {json.dumps(show)};"))
 
-lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+lib = ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
 
 
 def footprint(pid):
+    if not lib:
+        # Its own memory and what it shares without a file. What two share counts twice.
+        try:
+            return sum(int(l.split()[1]) for l in open(f"/proc/{pid}/status") if l.startswith(("RssAnon", "RssShmem"))) / 1024
+        except OSError:
+            return 0
     r = (ctypes.c_uint64 * 64)()
     return r[9] / 1048576 if lib.proc_pid_rusage(pid, 4, r) == 0 else 0
 
@@ -62,6 +96,8 @@ def short():
     ask = lambda name: int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout)
     if disk.f_bavail * disk.f_frsize < float(os.environ.get("DISK_GB", 2)) * 1e9:
         return "disk"
+    if not lib:
+        return "memory" if int(re.search(r"MemAvailable: +(\d+)", open("/proc/meminfo").read())[1]) < 2e6 else ""
     return "memory" if ask("kern.memorystatus_level") / 100 * ask("hw.memsize") < 2e9 else ""
 
 

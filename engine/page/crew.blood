@@ -342,8 +342,7 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.card.Line, owl.world.p
     })
     let loader = owl.world.modules.listen(context, h.at)
     owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))
-    // Drawing in workers is not proved yet, so it is off here and in draw.js.
-    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, false)) }
+    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line())) }
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_some(c, n, h)
     let made = match own_code(c, context) { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }

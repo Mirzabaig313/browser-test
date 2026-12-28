@@ -1,6 +1,6 @@
 // look.mjs OUT : compares ours/N.png with chrome/N.png, writes OUT/table.json and sheets with both beside each other (ours on the left).
 import { deflateSync, inflateSync } from 'node:zlib'; import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-const out = process.argv[2], pages = JSON.parse(readFileSync(new URL('pages.json', import.meta.url), 'utf8'));
+const out = process.argv[2], pages = JSON.parse(readFileSync(existsSync(`${out}/pages.json`) ? `${out}/pages.json` : new URL('pages.json', import.meta.url), 'utf8'));
 /** Points of a PNG with 8 bits and no interlacing: `{ w, h, data }`, red, green, blue. */
 const read = (file) => {
   const b = readFileSync(file), parts = []; let w, h, k;

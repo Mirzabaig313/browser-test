@@ -268,7 +268,7 @@ for (const [name, tag] of [['HTMLVideoElement', 'video'], ['HTMLAudioElement', '
 // ---- Tables
 
 const rowsIn = (e) => { const out = []; for (let n = e.o$f; n; n = n.o$n) if (n.o$t === 1 && is(n, 'tr')) out.push(n); return out; };
-const parts = (e, ...names) => elementsOf(e).filter((c) => is(c, ...names));
+const parts = (e, ...names) => elementsOf(e).filter((c) => is(c, ...names)), cellsIn = (e) => parts(e, 'td', 'th');
 const make = (e, name) => makeElement(e.o$d, name, HTML, null, null, false);
 const Table = element('HTMLTableElement', 'table', 'align border frame rules summary width bgColor cellPadding cellSpacing', {
   get caption() { return parts(this, 'caption')[0] ?? null; }, set caption(v) { this.deleteCaption(); if (v) preInsert(v, this, this.o$f); },
@@ -287,14 +287,14 @@ void Table;
 element('HTMLTableCaptionElement', 'caption', 'align');
 element('HTMLTableColElement', 'col colgroup', 'span:c:1:1000 align ch chOff vAlign width');
 element('HTMLTableSectionElement', 'tbody thead tfoot', 'align ch chOff vAlign', {
-  get rows() { return more(this).rows ??= liveList(HTMLCollection, () => rowsIn(this)); },
+  get rows() { return more(this).rows ??= liveList(HTMLCollection, rowsIn, this); },
   insertRow(i = -1) { const rows = rowsIn(this); if (i < -1 || i > rows.length) fail('IndexSizeError', 'there is no such row'); return preInsert(make(this, 'tr'), this, i === -1 ? null : rows[i] ?? null); },
   deleteRow(i) { const rows = rowsIn(this); if (i === -1) i = rows.length - 1; if (i === -1) return; if (i < 0 || i >= rows.length) fail('IndexSizeError', 'there is no such row'); rows[i].remove(); },
 });
 element('HTMLTableRowElement', 'tr', 'align ch chOff vAlign bgColor', {
   get rowIndex() { let t = this.o$p; if (t && is(t, 'tbody', 'thead', 'tfoot')) t = t.o$p; return t && is(t, 'table') ? [...t.rows].indexOf(this) : -1; },
   get sectionRowIndex() { return this.o$p && is(this.o$p, 'table', 'tbody', 'thead', 'tfoot') ? rowsIn(this.o$p).indexOf(this) : -1; },
-  get cells() { return more(this).cells ??= liveList(HTMLCollection, () => parts(this, 'td', 'th')); },
+  get cells() { return more(this).cells ??= liveList(HTMLCollection, cellsIn, this); },
   insertCell(i = -1) { const c = parts(this, 'td', 'th'); if (i < -1 || i > c.length) fail('IndexSizeError', 'there is no such cell'); return preInsert(make(this, 'td'), this, i === -1 ? null : c[i] ?? null); },
   deleteCell(i) { const c = parts(this, 'td', 'th'); if (i === -1) i = c.length - 1; if (i === -1) return; if (i < 0 || i >= c.length) fail('IndexSizeError', 'there is no such cell'); c[i].remove(); },
 });

@@ -70,7 +70,7 @@ class Node extends EventTarget {
   get lastChild() { return this.o$l; }
   get previousSibling() { return this.o$v; }
   get nextSibling() { return this.o$n; }
-  get childNodes() { const x = more(this); return x.kids ?? (x.kids = liveList(NodeList, () => childrenOf(this), this)); }
+  get childNodes() { const x = more(this); return x.kids ?? (x.kids = liveList(NodeList, childrenOf, this)); }
   get nodeValue() { return null; }
   set nodeValue(v) {}
   get textContent() { return null; }
@@ -274,15 +274,17 @@ const listTraps = {
 };
 /** A list that follows the document. `make` is asked again only after a change. */
 const IN_ALL = new Set('a button embed form frame frameset iframe img input map meta object select textarea'.split(' '));
-const liveList = (C, make, named, byShape = false, every = false) => {
+/** What all these lists share. A script that asks each row of a long table for its cells makes one list for each, so a list has fields and no functions of its own. */
+const listNow = function () { const at = this.o$shape ? tally.shape : tally.version; if (this.o$seen !== at) { this.o$now = this.o$make(this.o$top); this.o$seen = at; } return this.o$now; };
+const ownName = (t, e) => e.o$u === HTML && (!t.o$every || IN_ALL.has(e.o$q)) && attr(e, 'name');
+for (const C of [NodeList, HTMLCollection, HTMLAllCollection]) define(C.prototype, 'o$get', { value: listNow });
+for (const C of [HTMLCollection, HTMLAllCollection]) {
+  define(C.prototype, 'o$named', { value(k) { return this.o$pick ? this.o$pick(k) : k && this.o$get().find((e) => attr(e, 'id') === k || ownName(this, e) === k); } });
+  define(C.prototype, 'o$names', { value() { if (this.o$pick) return []; const s = new Set(); for (const e of this.o$get()) { const a = attr(e, 'id'), b = ownName(this, e); if (a) s.add(a); if (b) s.add(b); } return s; } });
+}
+const liveList = (C, make, top = null, byShape = false, every = false) => {
   const t = bare(C);
-  let seen = -1, list = null;
-  t.o$get = () => { const at = byShape ? tally.shape : tally.version; if (seen !== at) { list = make(); seen = at; } return list; };
-  if (t.o$pick) t.o$named = (k) => t.o$pick(k);
-  else if (C !== NodeList && C !== named) {
-    t.o$named = (k) => k && t.o$get().find((e) => attr(e, 'id') === k || (e.o$u === HTML && (!every || IN_ALL.has(e.o$q)) && attr(e, 'name') === k));
-    t.o$names = () => { const s = new Set(); for (const e of t.o$get()) { const a = attr(e, 'id'), b = e.o$u === HTML && (!every || IN_ALL.has(e.o$q)) && attr(e, 'name'); if (a) s.add(a); if (b) s.add(b); } return s; };
-  }
+  t.o$top = top; t.o$make = make; t.o$seen = -1; t.o$now = null; t.o$shape = byShape; t.o$every = every;
   return new Proxy(t, listTraps);
 };
 /** A list that stays as it is. */
@@ -301,7 +303,7 @@ const byTag = (top, name) => {
   let l = x.get(name);
   if (!l) {
     const low = lower(name), html = docOf(top).o$html, all = name === '*', key = all || name.includes(':') || !isPlainKey(name) ? ANY : low + '\x01' + name;
-    x.set(name, l = liveList(HTMLCollection, () => allElements(top, (n) => all || (n.o$r ? n.o$r + ':' + n.o$q : n.o$q) === (html && n.o$u === HTML ? low : name), key), undefined, true));
+    x.set(name, l = liveList(HTMLCollection, () => allElements(top, (n) => all || (n.o$r ? n.o$r + ':' + n.o$q : n.o$q) === (html && n.o$u === HTML ? low : name), key), null, true));
   }
   return l;
 };
@@ -637,7 +639,7 @@ const between = {
 /** Text as nodes for a place beside this one. `null`: it stands nowhere. */
 const besideText = (n, s) => { const p = n.o$p; return !p ? null : parseInside(s, p.o$t === 1 ? p : makeElement(docOf(n), 'body', HTML, null, null, false), true); };
 const parentNode = {
-  get children() { const x = more(this); return x.elements ?? (x.elements = liveList(HTMLCollection, () => elementsOf(this))); },
+  get children() { const x = more(this); return x.elements ?? (x.elements = liveList(HTMLCollection, elementsOf, this)); },
   get firstElementChild() { let i = Tf[this.o$i]; while (i > 0 && (Tw[i] & 15) !== 1) i = Tn[i]; return nodeAt(i); },
   get lastElementChild() { let i = Tl[this.o$i]; while (i > 0 && (Tw[i] & 15) !== 1) i = Tv[i]; return nodeAt(i); },
   get childElementCount() { let n = 0; for (let i = Tf[this.o$i]; i > 0; i = Tn[i]) if ((Tw[i] & 15) === 1) n++; return n; },

@@ -93,18 +93,17 @@ def own(pid):
 
 for path in "/none", "/flat":
     g = Agent(); t = g.tool("open", url=U + path); say(f"{path}: a page that does not draw in 3D starts nothing", not t.startswith("ERROR") and not g.cards(), (t, g.children())); g.end()
-for path, want in ("/gl", "GL 128"), ("/gpu", "GPU "), ("/wrong", "read 1,2,3,4"), ("/wrong", "scope GPUValidationError"), ("/wrong", "groups GPUValidationError TypeError"):
+for path, want in ("/gl", "GL 128"), ("/gpu", "GPU "), ("/wrong", "read 1,2,3,4"), ("/wrong", "scope GPUValidationError"), ("/wrong", "groups GPUValidationError GPUValidationError"):
     g = Agent(); t = g.tool("open", url=U + path); say(f"{path}: {want.strip()}", want in t, t); say(f"{path}: one process for the card", len(g.cards()) == 1, g.children()); g.end()
-if False:   # drawing in workers is off
-    with tempfile.TemporaryDirectory() as d:
-        g = Agent(); t = g.tool("open", url=U + "/worker") + g.tool("read")
-        for want in "worker drew 0,255,0,255", "picture 20", "worker has GPUDevice": say(f"/worker: {want}", want in t, t)
-        if "GPUDevice" not in t: print(subprocess.run([K + "/owl-keeper", "--log", U + "/worker"], capture_output=True, text=True).stderr[:1500])
-        say("/worker: one process for the card", len(g.cards()) == 1, g.children()); g.end()
-        r = subprocess.run([K + "/owl-keeper", "--picture", d + "/p.png", U + "/worker"], capture_output=True, text=True)
-        from scene import points
-        p = points(d + "/p.png") if os.path.exists(d + "/p.png") else None
-        say("/worker: the page shows both canvases", p and p(50, 50) == (0, 255, 0) and p(210, 110) == (0, 0, 255), (p and (p(50, 50), p(210, 110)), r.stderr))
+with tempfile.TemporaryDirectory() as d:
+    g = Agent(); t = g.tool("open", url=U + "/worker") + g.tool("read")
+    for want in "worker drew 0,255,0,255", "picture 20", "worker has GPUDevice": say(f"/worker: {want}", want in t, t)
+    if "GPUDevice" not in t: print(subprocess.run([K + "/owl-keeper", "--log", U + "/worker"], capture_output=True, text=True).stderr[:1500])
+    say("/worker: one process for the card", len(g.cards()) == 1, g.children()); g.end()
+    r = subprocess.run([K + "/owl-keeper", "--picture", d + "/p.png", U + "/worker"], capture_output=True, text=True)
+    from scene import points
+    p = points(d + "/p.png") if os.path.exists(d + "/p.png") else None
+    say("/worker: the page shows both canvases", p and p(50, 50) == (0, 255, 0) and p(210, 110) == (0, 0, 255), (p and (p(50, 50), p(210, 110)), r.stderr))
 g = Agent("--no-3d"); t = g.tool("open", url=U + "/gl"); say("--no-3d starts nothing", "GL 128" not in t and not g.cards(), (t, g.children())); g.end()
 g = Agent(); g.tool("open", url=U + "/late"); before = g.cards(); t = g.tool("click", item=0) + g.tool("read")
 say("a page that draws after a click has it then, and is not opened again", not before and "GL 128" in t and len(g.cards()) == 1, (before, t)); g.end()

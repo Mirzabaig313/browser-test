@@ -18,3 +18,6 @@ PlayCanvas. What needs a camera, a microphone or a headset is left out by its na
 * Ours and Chrome take turns in who opens a page first: the second one finds the files closer by. `--other-first` turns it round; for times run both ways, several times.
 * `--free` is without the fixed clock, for pages that show nothing with it. `--show SELECTOR` scrolls both to one element first.
 * Pages change. A result is only good for its day.
+
+`--three FOLDER` takes other examples of three.js, from a copy of its repository that it serves itself: `run.py KEEPER OUT 0-19 --three FOLDER`, or the group `public:three-0-19`. The rule is in `examples` in run.py. On Linux both draw with the
+processor, ours with Mesa's llvmpipe and Chrome with SwiftShader, so edges may differ by a point.

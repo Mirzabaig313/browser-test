@@ -62,7 +62,10 @@ case $group in
         g web 2300 python3 -I world/checks/websites.py "$K" "$CHROME" "$X/web.json" --from "${more%-*}" --to "${more#*-}" ${LIGHTPANDA:+--beside "$LIGHTPANDA"}; cat "$X/web.txt" ;;
   public) n=${more%%:*}; o=${more#"$n"}; case $more in *[!a-z0-9,:=-]*|"") echo "public:NUMBERS or public:NUMBERS:pictures=90"; exit 2 ;; esac
         a=(); for x in ${o//:/ }; do a+=("--${x%%=*}"); [ "$x" = "${x#*=}" ] || a+=("${x#*=}"); done
-        g run 2300 python3 stage/checks/public/run.py "$K" "$X/public" "$n" --chrome "$CHROME" "${a[@]}"; g compare 300 node stage/checks/public/look.mjs "$X/public"; cat "$X/run.txt" "$X/compare.txt"
+        # public:three-0-19: examples of three.js that nobody has chosen, from its repository.
+        case $n in three-*) n=${n#three-}; F=$(mktemp -d); git -c advice.detachedHead=false clone -q --depth 1 --branch r188 --filter=blob:none --sparse https://github.com/mrdoob/three.js "$F/t" && git -C "$F/t" sparse-checkout set build examples || exit 1; a+=(--three "$F/t") ;; esac
+        [ "$(uname)" != Linux ] || { sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers >> "$X/apt.txt" 2>&1; VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp*.json | head -1); export VK_ICD_FILENAMES; }
+        g run 2300 python3 stage/checks/public/run.py "$R" "$X/public" "$n" --chrome "$CHROME" "${a[@]}"; g compare 300 node stage/checks/public/look.mjs "$X/public"; cat "$X/run.txt" "$X/compare.txt"
         log show --last 40m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;
   *) echo "there is no group $group"; exit 2 ;;
 esac

@@ -36,15 +36,12 @@ list.forEach((name, i) => {
   call[name].direct = f;
 });
 const none = () => { throw new Error('a 2D canvas is not there on this system yet'); };
-/** Not proved yet, so it is off: buffers and bind groups of WebGPU without waiting for each. */
-const AHEAD = false;
 const natives = () => {
   const n = { log: say, now: () => page.now(), most: () => 16, glSpec: () => SPEC };
   for (const name of list) if (name[0] !== '!') n[name] = far.state === 1 ? call[name].direct : call[name];
   n.asleep = (yes) => { far.asleep = !!yes; if (far.state === 1) call.asleep(yes); };
   // Pages make these by thousands. They get numbers that the card gave before, more at once each time, so nobody waits for each. What is wrong with
   // a group is an error of the open error scope then. Other things are waited for: a mistake in their description is thrown at once.
-  if (AHEAD) {
   const numbers = new Map(), number = (v) => {
     let q = numbers.get(v); if (!q) numbers.set(v, q = { l: [], n: 8 });
     if (!q.l.length) { q.n = Math.min(q.n * 2, 512); q.l = call.reserve(v, q.n).split(',').map(Number).reverse(); }
@@ -57,7 +54,6 @@ const natives = () => {
   // Things that were made on a device that only checked are made again under their numbers, see held.js.
   n.again = (f, [v, ...a], id) => { call[f + 'At'](v, id, 1, ...a); return id; };
   n.againEnd = (v) => { numbers.delete(v); call.unreserve(v); };
-  }
   n.pictureWatch = (id) => line.watch(1, 0, id); n.glWatch = (id) => line.watch(2, 0, id); n.watch = (v, id) => line.watch(3, v, id);
   for (const name of ['flatOpen', 'flatWatch', 'flatSize', 'flatRun', 'flatAsk', 'flatGet', 'flatPut', 'flatSnap', 'fontAdd']) n[name] = none;
   n.fontRemove = () => {}; n.fontCheck = () => 'null';

@@ -39,7 +39,9 @@ got = json.loads(out) if out.startswith("{") else {}
 for k, v in want.items(): check(k, got.get(k) == v, got.get(k, out[:300]))
 check("copies", '"map":true,"buf":"1,2,3","f":1.5' in got.get("echo", ""), got.get("echo"))
 out, err, _ = run("more.html", "done", "--script-seconds", "1"); got = json.loads(out) if out.startswith("{") else {}
-for k, v in {"module": "true,42", "dataFetch": "refused nullnull", "dataNested": "refused", "dataBlob": "refused", "other": "E undefined", "after": ",".join(["undefined"] * 6)}.items(): check(k, got.get(k) == v, got.get(k, out[:300]))
+# On Linux a worker draws, as the graphics card is in a process of its own there.
+canvas = "function" if sys.platform == "linux" else "undefined"
+for k, v in {"module": "true,42", "dataFetch": "refused nullnull", "dataNested": "refused", "dataBlob": "refused", "other": "E undefined", "after": ",".join([canvas] + ["undefined"] * 5)}.items(): check(k, got.get(k) == v, got.get(k, out[:300]))
 check("endless promises", got.get("endless", "").startswith("E a worker was ended because"), got.get("endless", err[-600:]))
 out, err, stats = run("long.html", "new Promise(y => setTimeout(() => y(JSON.stringify([said, t])), 1000))", "--script-seconds", "2")
 check("endless loop: one line, and the page goes on", "a worker was ended because" in err and '"begun"' in out and '"begun",2,' in out and stats.get("ms", 99999) < 4000, out[:300])
