@@ -93,6 +93,8 @@ jobs:
             node fetch.mjs lightpanda; echo "LIGHTPANDA=$(node -e 'import("./fetch.mjs").then(f => console.log(f.where("lightpanda")))')" >> "$GITHUB_ENV";; esac
           case "$GROUP" in sites*|public*|web*)
             node fetch.mjs chromium; echo "CHROME=$(node -e 'import("./fetch.mjs").then(f => console.log(f.where("chromium")))')" >> "$GITHUB_ENV";; esac
+          # The unit tests build the page process again, and JavaScriptCore's headers need clang 19.
+          if [ "$GROUP" = unit ] && [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q clang-19 lld-19 > /dev/null; fi
       - name: Check
         env:
           GROUP: ${{ matrix.group }}
