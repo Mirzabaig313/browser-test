@@ -16,7 +16,7 @@ on:
         type: string
       system:
         description: Kind of computer
-        default: mac
+        default: linux
         type: choice
         options: [mac, linux]
       note:

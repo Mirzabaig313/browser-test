@@ -18,9 +18,10 @@ export default {
       return {
         // As long as the runner waits, and as much memory as a page of the other browsers may take.
         async go(url) {
-          let out = ''; child = spawn(PROGRAM, [url, '--seconds', '60', '--script-seconds', '60', '--memory', '900', '--script', WAIT], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+          let out = '', said = ''; child = spawn(PROGRAM, [url, '--seconds', '60', '--script-seconds', '60', '--memory', '900', '--script', WAIT], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+          child.stderr.on('data', d => { said = (said + d).slice(-2000) });
           child.stdout.on('data', d => { out += d });
-          child.on('close', () => { try { const v = JSON.parse(out); value = typeof v === 'string' ? v : v?.value ?? JSON.stringify(v) } catch { value = none(1, 'no result: ' + out.slice(0, 200)) } });
+          child.on('close', () => { try { const v = JSON.parse(out); value = typeof v === 'string' ? v : v?.value ?? JSON.stringify(v) } catch { value = none(1, 'no result: ' + (out.slice(0, 200) || said.trim().split('\n').at(-1).slice(0, 200))) } });
           child.on('error', e => { value = none(1, e.message) });
         },
         js: async () => value,
