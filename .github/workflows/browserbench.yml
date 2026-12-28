@@ -1,0 +1,157 @@
+# The three tests of browserbench.org, in every browser. Each browser has a computer of its own, and Chromium runs there before it: the computers of GitHub
+# are not all equally fast, so only the comparison on the same one says something. Free on public repositories, and it stops on a private one.
+name: browserbench.org
+
+on:
+  workflow_dispatch:
+    inputs:
+      browsers:
+        description: "Names with spaces between; empty for all: owl-engine blood lightpanda moli obscura"
+        default: ''
+        type: string
+      tests:
+        description: "Names with spaces between; empty for all: speedometer jetstream motionmark"
+        default: ''
+        type: string
+      only:
+        description: Only these parts, with commas between (for trying)
+        default: ''
+        type: string
+      note:
+        description: What this run is for
+        default: ''
+        type: string
+      built:
+        description: Number of an earlier run whose engine is taken, so that it is not built again
+        default: ''
+        type: string
+      patch:
+        description: A change to engine/ that is only tried here (git diff, xz or gzip, base64)
+        default: ''
+        type: string
+
+run-name: "browserbench.org: ${{ inputs.note || inputs.browsers || 'all browsers' }}"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      engine: ${{ steps.plan.outputs.engine }}
+    steps:
+      - name: Stop unless the repository is public
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - id: plan
+        env:
+          BROWSERS: ${{ inputs.browsers }}
+          TESTS: ${{ inputs.tests }}
+          BUILT: ${{ inputs.built }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          case "$ONLY" in *[!a-zA-Z0-9,\ _-]*) echo "only: names with commas between"; exit 1;; esac
+          python3 - <<'P' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          def take(what, known):
+              t = os.environ[what].split() or known
+              if set(t) - set(known): sys.exit(what + ": only " + " ".join(known))
+              return t
+          browsers, tests = take("BROWSERS", ["owl-engine", "blood", "lightpanda", "moli", "obscura"]), take("TESTS", ["speedometer", "jetstream", "motionmark"])
+          print("jobs=" + json.dumps([{"test": t, "browser": b} for t in tests for b in browsers]))
+          built = os.environ["BUILT"]
+          if built and not built.isdigit(): sys.exit("built: only a number")
+          print("engine=" + ("yes" if "owl-engine" in browsers and not built else "no"))
+          P
+
+  engine:
+    needs: plan
+    if: ${{ needs.plan.outputs.engine == 'yes' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/engine
+        with:
+          patch: ${{ inputs.patch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: engine.tar.gz
+          retention-days: 3
+
+  run:
+    needs: [plan, engine]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.engine.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      TEST: ${{ matrix.test }}
+      BROWSER: ${{ matrix.browser }}
+      ONLY: ${{ inputs.only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Fetch the browsers and what drives them, in exact versions with checksums
+        run: |
+          node fetch.mjs playwright chromium-shell three ${{ matrix.browser != 'owl-engine' && matrix.browser || '' }}
+          node .cache/playwright-*/cli.js install-deps chromium > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ matrix.browser == 'owl-engine' }}
+        with:
+          name: engine
+          run-id: ${{ inputs.built || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: The engine
+        if: ${{ matrix.browser == 'owl-engine' }}
+        env:
+          BUILT: ${{ inputs.built }}
+        run: |
+          tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
+          [ -f engine-out/commit ] || echo "built in run $BUILT" > engine-out/commit
+      - name: Run
+        run: node browserbench/run.mjs --test "$TEST" --browser "$BROWSER" --beside playwright-shell --from ../browserbench.org --out "results/$TEST-$BROWSER.jsonl" ${ONLY:+--only "$ONLY"}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bb-${{ matrix.test }}-${{ matrix.browser }}
+          path: results
+          retention-days: 90
+
+  table:
+    needs: run
+    if: ${{ !cancelled() && needs.run.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p 'bb-*' -D all
+      - run: node browserbench/table.mjs all/*/*.jsonl | tee browserbench.md >> "$GITHUB_STEP_SUMMARY"; cat browserbench.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: table
+          path: browserbench.md
+          retention-days: 90

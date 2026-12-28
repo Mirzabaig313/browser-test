@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Tests the benchmark itself, without any browser: right results must pass, and wrong ones must not.   node test.mjs
 import { choose } from './wpt/run.mjs';
+import { serve } from './browserbench/run.mjs';
+import { read as bench } from './browserbench/table.mjs';
+import { play, TESTS } from './browserbench/tests.mjs';
 import { compare } from './wpt/table.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -81,6 +84,16 @@ test('web-platform-tests: the choice of pages, and what counts', () => {
   const { sum, pages } = compare([file('A', row('dom/1', 'ok', ['x', 0], ['x', 0], ['y', 1], ['z', 0]), row('dom/2', 'ok', ['q', 0]), row('dom/3', 'ok', ['q', 0])), file('B', row('dom/1', 'timeout', ['x', 0], ['own', 0], ['own 2', 0]), row('dom/2', 'nothing'))], 'A');
   assert.equal(pages, 2); assert.deepEqual([sum.all.A.ok, sum.all.A.tests, sum.all.A.whole, sum.all.B.ok, sum.all.B.tests, sum.all.B.whole], [4, 5, 1, 1, 5, 0]);
 });
+test('browserbench.org: scores, parts and percent of Chromium', () => {
+  const file = (who, whole, ...parts) => [{ test: 'motionmark', browser: who, titles: { [who]: who, 'playwright-shell': 'C' } }, { who: 'playwright-shell', state: 'ok', score: 100, mib: 1, parts: Object.fromEntries(TESTS.motionmark.parts.map(p => [p, 100])) }, { who, ...whole }, ...parts.map(([part, state, score]) => ({ who, part, state, score, mib: 7 }))].map(r => JSON.stringify(r)).join('\n');
+  const none = bench(file('A', { state: 'too slow', wrong: ['x'] }, ['Leaves', 'ok', 50], ['Suits', 'ok', 200], ['Paths', 'wrong'])), whole = bench(file('B', { state: 'ok', score: 50, mib: 9, parts: Object.fromEntries(TESTS.motionmark.parts.map(p => [p, 50])) }));
+  assert.deepEqual([none.me.score, none.ran, Math.round(none.mean * 1000), none.me.mib, none.me.parts.Design.state], [undefined, 2, 1000, 7, 'not tried']); assert.deepEqual([whole.me.score, whole.ran, Math.round(whole.mean * 1000)], [50, 8, 500]);
+  for (const x of Object.values(TESTS)) new Function('return ' + play(x, x.one("a'b").before ?? ''));
+});
+{
+  const web = await serve(new URL('site/', import.meta.url).pathname), at = p => fetch(web.at + p), good = await at('data.mjs'), bad = await at('%2e%2e%2frun.mjs');
+  assert.deepEqual([good.status, good.headers.get('content-type'), good.headers.get('cross-origin-embedder-policy'), bad.status], [200, 'text/javascript', 'require-corp', 404]); web.end(); console.log('ok  browserbench.org: the server gives its folder and nothing else');
+}
 await assert.rejects(deadline(new Promise(() => {}), 20)); console.log('ok  the time limit');
 if (process.platform === 'linux') {
   const some = hide => spawn('python3', ['-I', '-c', `import ctypes,time\nx=bytearray(30<<20)\nfor i in range(0,len(x),4096): x[i]=1\n${hide ? 'ctypes.CDLL(None).prctl(4,0,0,0,0)\n' : ''}print(1,flush=True)\ntime.sleep(60)`], { stdio: ['ignore', 'pipe', 'inherit'] });
