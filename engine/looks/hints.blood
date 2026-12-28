@@ -91,7 +91,8 @@ pub fn Desk.hints(mut d: Desk, mut t: looks.tree.Tree, n: u32, screen: Screen) {
         let (w, h) = (300.0f32, 150.0f32)
         if t.value(n, looks.word.WIDTH) is .Some(v) { if plain_size(v) is .Some(x) { w = x.0 } }
         if t.value(n, looks.word.HEIGHT) is .Some(v) { if plain_size(v) is .Some(x) { h = x.0 } }
-        d.say(.Width, .Len(px(w)))
+        // Without any points it has no shape: then its size is said.
+        if w <= 0.0 || h <= 0.0 { d.say(.Width, .Len(px(w))); d.say(.Height, .Len(px(h))) }
         d.say(.AspectRatio, .Num(if w > 0.0 && h > 0.0 { w / h } else { 0.0 }))
     } else if is_table || is_cell || is_picture || is_frame || is_hr || g == looks.word.TR || g == looks.word.COL || g == looks.word.OBJECT || g == looks.word.EMBED {
         // A `<source>` that says a size says it for the picture.

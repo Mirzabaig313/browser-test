@@ -362,3 +362,129 @@ test "an empty element in a line has a place, and margins meet through it" {
         assert place(mut p, 2) == "0 25 800 5"
     }
 }
+
+test "`justify-self` counts in a plain block, and `auto` asks the block around" {
+    provide { looks.letters.Letters } {
+        let p = page("div{height:9px}i{display:inline-block;width:20px;height:5px}.e{justify-self:end}.c{justify-self:center}.k{justify-items:start}", [(0, "div", "e", ""), (1, "i", "", ""), (0, "div", "c", ""), (1, "i", "", ""), (0, "div", "k", ""), (1, "div", "", ""), (2, "i", "", "")])
+        assert place(mut p, 0) == "780 0 20 9"
+        assert place(mut p, 2) == "390 9 20 9"
+        assert place(mut p, 4) == "0 18 800 9"
+        assert place(mut p, 5) == "0 18 20 9"
+    }
+}
+
+test "lines that a clamp hides keep their place, and the block ends without them" {
+    provide { looks.letters.Letters } {
+        let p = page("div{width:10px;font-size:10px;line-height:10px;-webkit-line-clamp:2;-webkit-box-orient:vertical;display:-webkit-box;overflow:hidden}", [(0, "div", "", ""), (1, "b", "", "a b c d")])
+        assert place(mut p, 0) == "0 0 10 20"
+        let div = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        let b = p.t.node(div).first
+        // Four lines of 10 points, of which two show.
+        assert (p.rect(b) ?? looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0)).h() > 35.0
+    }
+}
+
+test "a long word does not push a box below the floating one beside it" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{width:100px}.f{float:left;width:40px;height:50px}.o{overflow:hidden;height:20px}.w{width:90px;height:5px}", [(0, "div", "a", ""), (1, "div", "f", ""), (1, "div", "o", ""), (2, "div", "w", "")])
+        assert place(mut p, 2) == "40 0 60 20"
+    }
+}
+
+test "what stands in a drawing says where it is" {
+    provide { looks.letters.Letters } {
+        let p = page("svg{display:block;width:100px;height:100px}", [(0, "div", "", "")])
+        let div = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        let svg = p.t.element(.Svg, "svg")
+        p.t.set_attr(svg, "viewBox", "0 0 50 50")
+        let g = p.t.element(.Svg, "g")
+        p.t.set_attr(g, "transform", "translate(10,0)")
+        let r = p.t.element(.Svg, "rect")
+        for a in [("x", "5"), ("y", "5"), ("width", "10"), ("height", "10")] { p.t.set_attr(r, a.0, a.1) }
+        let _ = p.t.put(g, r, 0)
+        let _ = p.t.put(svg, g, 0)
+        let _ = p.t.put(div, svg, 0)
+        assert p.rect(r) == .Some(looks.geom.Rect.sized(30.0, 10.0, 20.0, 20.0))
+        assert p.rect(g) == .Some(looks.geom.Rect.sized(30.0, 10.0, 20.0, 20.0))
+        assert p.drawn_frame(g, true) == .Some(looks.geom.Rect.sized(5.0, 5.0, 10.0, 10.0))
+    }
+}
+
+test "`min-content` as least and greatest height of an item in a column" {
+    provide { looks.letters.Letters } {
+        let p = page(".c{display:flex;flex-direction:column;height:40px;width:20px}.s{overflow:auto;min-height:min-content}.m{max-height:min-content;flex:none;flex-basis:200px}p{margin:0;height:80px}", [(0, "div", "c", ""), (1, "div", "s", ""), (2, "p", "", ""), (0, "div", "c", ""), (1, "div", "m", ""), (2, "p", "", "")])
+        assert place(mut p, 1) == "0 0 20 80"
+        assert place(mut p, 4) == "0 40 20 80"
+    }
+}
+
+test "a positioned box between both edges, with a side said" {
+    provide { looks.letters.Letters } {
+        let p = page(".c{position:relative;width:100px;height:100px}.a{position:absolute;inset:0;justify-self:center;align-self:end}.b{direction:rtl}.i{position:absolute;inset:0;place-self:start;width:40px;height:20px}p{margin:0;width:20px;height:10px}", [(0, "div", "c", ""), (1, "div", "a", ""), (2, "p", "", ""), (0, "div", "c b", ""), (1, "div", "i", "")])
+        assert place(mut p, 1) == "40 90 20 10"
+        assert place(mut p, 4) == "60 100 40 20"
+    }
+}
+
+test "the sides of a canvas hang on each other, those of a frame do not" {
+    provide { looks.letters.Letters } {
+        let p = page("canvas,iframe{display:block;height:50px;border:0}.w{width:200px;height:auto}div{height:60px;align-content:center}p{margin:0;height:20px}table{justify-self:stretch;border-spacing:0}", [(0, "canvas", "", ""), (0, "iframe", "", ""), (0, "canvas", "w", ""), (0, "iframe", "w", ""), (0, "div", "", ""), (1, "p", "", ""), (0, "table", "", "x")])
+        assert place(mut p, 0) == "0 0 100 50"
+        assert place(mut p, 1) == "0 50 300 50"
+        assert place(mut p, 2) == "0 100 200 100"
+        assert place(mut p, 3) == "0 200 200 150"
+        assert place(mut p, 5) == "0 370 800 20"
+        assert place(mut p, 6).starts_with("0 410 800 ")
+    }
+}
+
+test "a legend stands on the frame, and what is cleared keeps its margins" {
+    provide { looks.letters.Letters } {
+        let p = page("fieldset{margin:0;border:2px solid;padding:5px}legend{padding:0;width:40px;height:20px}p{margin:0;height:10px}.f{float:left;width:5px;height:1px}.c{clear:left}.n{margin-top:99px}section{width:100px}", [(0, "fieldset", "", ""), (1, "legend", "", ""), (1, "p", "", ""), (0, "section", "", ""), (1, "b", "f", ""), (1, "div", "c", ""), (1, "div", "n", "")])
+        assert place(mut p, 0) == "0 0 800 42"
+        assert place(mut p, 1) == "7 0 40 20"
+        assert place(mut p, 2) == "7 25 786 10"
+        assert place(mut p, 3) == "0 42 100 100"
+    }
+}
+
+test "custom properties: escapes, and rings that have a word to fall back on" {
+    provide { looks.letters.Letters } {
+        let p = page("p{margin:0;height:5px}.a{--\\31 x:7px;height:var(--1x)}.b{--r:var(--r,20px);height:var(--r,9px)}.c{--s:var(--t,20px);--t:var(--s,20px);height:var(--s,11px)}", [(0, "p", "a", ""), (0, "p", "b", ""), (0, "p", "c", "")])
+        assert place(mut p, 0) == "0 0 800 7"
+        assert place(mut p, 1) == "0 7 800 9"
+        assert place(mut p, 2) == "0 16 800 11"
+    }
+}
+
+fn some_word(i: u64) -> str { match i { 0 => "A ", 1 => "Clownish ", 2 => "Birdman ", 3 => "Stood ", 4 => "Clipping ", 5 => "to ", 6 => "the ", 7 => "East ", 8 => "and ", 9 => "Went ", 10 => "It ", _ => "Bluntly " } }
+
+/// Which words begin a line, when the first `count` of them stand in a block `wide` points wide.
+fn line_starts(wrap: str, count: u64, wide: u32) -> str needs { looks.letters.Letters } {
+    let parts: Vec<(u32, str, str, str)> = [(0, "div", "", "")]
+    for i in 0u64..count { parts.push((1, "b", "", some_word(i))) }
+    let p = page("div{width:${wide}px;font:16px/20px Arial;text-wrap:$wrap}b{font-weight:400}", parts.view_of())
+    let out: Vec<u8> = []
+    for i in 0u64..count { if place(mut p, i + 1).starts_with("0 ") { out.push_bytes(std.bytes.of_str("$i ").view_of()) } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "`text-wrap` makes the lines that Chrome makes" {
+    provide { looks.letters.Letters } {
+        assert line_starts("auto", 9, 170) == "0 3 7 "
+        assert line_starts("balance", 9, 170) == "0 3 5 "
+        assert line_starts("balance", 12, 170) == "0 3 5 9 "
+        assert line_starts("pretty", 8, 170) == "0 3 6 "
+        assert line_starts("pretty", 12, 170) == "0 3 6 10 "
+    }
+}
+
+test "each name belongs to its property, and `flow-end` is another word for `flex-end`" {
+    provide { looks.letters.Letters } {
+        let p = page(".o{overflow-block:hidden}p{margin:10px 0;height:20px}.e{height:60px;align-content:flow-end}.z{margin:0}", [(0, "div", "o", ""), (1, "p", "", ""), (0, "div", "e", ""), (1, "p", "z", "")])
+        assert place(mut p, 0) == "0 0 800 40"
+        assert place(mut p, 1) == "0 10 800 20"
+        assert place(mut p, 2) == "0 40 800 60"
+        assert place(mut p, 3) == "0 80 800 20"
+    }
+}

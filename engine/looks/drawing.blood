@@ -32,6 +32,73 @@ fn Page.drawn(mut p: Page, mut d: Draw, n: u32, r: looks.geom.Rect, s: State, is
     d.reach(s.cut)
 }
 
+const NO_FRAME: looks.geom.Rect = looks.geom.Rect { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+
+fn Draw.spread_frame(mut d: Draw, path: looks.path.Path, m: looks.geom.Affine) {
+    let r = d.frame ?? NO_FRAME
+    for q in path.steps {
+        match q.moved(m) {
+            .Move { x, y } | .Line { x, y } => spread_to(mut r, x, y)
+            .Quad { ax, ay, x, y } => { spread_to(mut r, ax, ay); spread_to(mut r, x, y) }
+            .Cubic { ax, ay, bx, by, x, y } => { spread_to(mut r, ax, ay); spread_to(mut r, bx, by); spread_to(mut r, x, y) }
+        }
+    }
+    d.frame = .Some(r)
+}
+
+/// How far an element inside of a drawing reaches, without its lines: `own` in its own units, else in points of the page.
+/// `.None`: it is not in a drawing that is shown. A part of a text counts as the whole text.
+pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rect> needs { looks.letters.Letters } {
+    p.refresh()
+    if n == 0 || n.to_u64() >= p.box_of.len() { return .None }
+    if !p.t.is_element(n) || p.t.node(n).space != .Svg { return .None }
+    let n = n
+    while p.t.svg_tag(n) == looks.word.TSPAN { let up = p.t.shown_up(n); if up == 0 { return .None }; n = up }
+    // The elements above it, from the inside out, up to the drawing that has a box.
+    let chain: Vec<u32> = []
+    let at = n
+    while at != 0 && p.box_of[at.to_u64()] == 0 {
+        if chain.len() > MOST_DEEP.to_u64() || !p.t.is_element(at) || p.t.node(at).space != .Svg { return .None }
+        chain.push(at)
+        at = p.t.shown_up(at)
+    }
+    if at == 0 { return .None }
+    let b = p.box_of[at.to_u64()]
+    let x = p.boxes[b.to_u64()]
+    if p.t.svg_tag(at) != looks.word.SVG || x.kind != .Picture { return .None }
+    let e = p.sides(x.look, x.room.whole_w)
+    let inside = shrunk(shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e.b), e.p)
+    if chain.len() == 0 && !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h))) }
+    let (m, w, h) = p.fitted_view(at, inside.w(), inside.h())
+    m = p.way_to(b).after(looks.geom.Affine.moved(inside.x0, inside.y0)).after(m)
+    let d = Draw { frame: .Some(NO_FRAME) }
+    if chain.len() == 0 { p.shapes(mut d, n, State {}, w, h, 0) } else {
+        let i = chain.len() - 1
+        while i > 0 {
+            let c = chain[i]
+            let look = p.s.any_look(mut p.t, mut p.f, c)
+            if look == 0 { return .None }
+            let k = p.s.looks[look.to_u64()].own.to_u64()
+            if p.s.owns[k].display == looks.css.NONE { return .None }
+            if p.is_moved(k) { m = m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(c, looks.word.TRANSFORM) is .Some(v) { m = m.after(moves_of(v)) }
+            if p.t.svg_tag(c) == looks.word.SVG {
+                m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
+                let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
+                m = m.after(view)
+                w = vw
+                h = vh
+            }
+            i -= 1
+        }
+        if own { d.unmoved = n; m = looks.geom.Affine {} }
+        p.shape(mut d, n, State { m }, w, h, 0)
+    }
+    let r = d.frame ?? NO_FRAME
+    // Nothing in it is drawn: a frame without size.
+    if r.x1 < r.x0 || r.y1 < r.y0 { return .Some(if own { looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) } else { looks.geom.Rect.sized(m.e, m.f, 0.0, 0.0) }) }
+    .Some(r)
+}
+
 /// The way from the units of `viewBox` into a place of this size, and how large the place is in those units.
 fn Page.fitted_view(p: Page, n: u32, w: f32, h: f32) -> (looks.geom.Affine, f32, f32) {
     let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
@@ -76,11 +143,12 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
     let look = p.s.any_look(mut p.t, mut p.f, n)
     if look == 0 { return }
     let k = p.s.looks[look.to_u64()].own.to_u64()
-    if p.s.owns[k].display == looks.css.NONE || p.s.owns[k].opacity <= 0.0 { return }
+    let asks = d.frame.is_some()
+    if p.s.owns[k].display == looks.css.NONE || p.s.owns[k].opacity <= 0.0 && !asks { return }
     let s = s
-    if p.is_moved(k) { s.m = s.m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(n, looks.word.TRANSFORM) is .Some(v) { s.m = s.m.after(moves_of(v)) }
+    if asks && n == d.unmoved {} else if p.is_moved(k) { s.m = s.m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(n, looks.word.TRANSFORM) is .Some(v) { s.m = s.m.after(moves_of(v)) }
     let t = p.text_of(look)
-    if p.t.value(n, looks.word.CLIP_PATH) is .Some(v) {
+    if !asks { if p.t.value(n, looks.word.CLIP_PATH) is .Some(v) {
         let c = p.named(mut d, v)
         if c != 0 && p.t.svg_tag(c) == looks.word.CLIPPATH {
             let o = Outline {}
@@ -102,11 +170,11 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
             let Outline { path, .. } = move o
             if path.steps.len() > 0 { s.cut = d.add_cut(Cut { up: s.cut, m: s.m, r: looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0), path: .Some(move path) }) }
         }
-    }
+    } }
     let alpha = p.s.owns[k].opacity
     let mask: u32 = 0
-    if p.t.value(n, looks.word.MASK) is .Some(v) { let c = p.named(mut d, v); if c != 0 && p.t.svg_tag(c) == looks.word.MASK && d.uses < MOST_USES && deep < 12 { mask = c; d.uses += 1 } }
-    let apart = alpha < 1.0 || p.s.owns[k].mix != 0 || mask != 0
+    if !asks { if p.t.value(n, looks.word.MASK) is .Some(v) { let c = p.named(mut d, v); if c != 0 && p.t.svg_tag(c) == looks.word.MASK && d.uses < MOST_USES && deep < 12 { mask = c; d.uses += 1 } } }
+    let apart = !asks && (alpha < 1.0 || p.s.owns[k].mix != 0 || mask != 0)
     let floor: u64 = 0
     if apart { d.reach(s.cut); floor = d.start_group(looks.list.Group { alpha, blend: blend_of(p.s.owns[k].mix) }) }
     if g == looks.word.G || g == looks.word.A || g == looks.word.SWITCH { p.shapes(mut d, n, s, w, h, deep + 1) } else if g == looks.word.SVG || g == looks.word.SYMBOL && deep > 0 {
@@ -117,7 +185,11 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
         to.m = s.m.after(looks.geom.Affine.moved(x, y)).after(m)
         p.shapes(mut d, n, to, vw, vh, deep + 1)
     } else if g == looks.word.USE {
-        let of = match p.t.value(n, looks.word.HREF) { .Some(v) => p.named(mut d, v), .None => match p.t.value(n, looks.word.XLINK_HREF) { .Some(v) => p.named(mut d, v), .None => 0 } }
+        let name = p.t.value(n, looks.word.HREF) ?? p.t.value(n, looks.word.XLINK_HREF) ?? b""
+        // A part of another file finds the names of that file.
+        let before = d.drawing
+        if before == 0 { if far_file(name) is .Some(file) { d.drawing = match p.t.atoms.find(file) { .Some(a) => p.drawing_at(a), .None => 0 }; if d.drawing == 0 { name = b"" } } }
+        let of = p.named(mut d, name)
         d.uses += 1
         if of != 0 && d.uses < MOST_USES && deep < 12 && !p.t.is_over(of, n) {
             let to = s
@@ -131,10 +203,11 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
                 p.shapes(mut d, of, to, vw, vh, deep + 1)
             } else { p.shape(mut d, of, to, w, h, deep + 1) }
         }
-    } else if g == looks.word.TEXT { if !t.hidden { p.drawn_text(mut d, n, s, w, h) } } else {
+        d.drawing = before
+    } else if g == looks.word.TEXT { if !t.hidden || asks { p.drawn_text(mut d, n, s, w, h) } } else {
         let o = Outline {}
         p.outline_of(n, w, h, mut o)
-        if !t.hidden && o.path.steps.len() > 0 { p.painted(mut d, o, t, s, w, h) }
+        if asks { d.spread_frame(o.path, s.m) } else if !t.hidden && o.path.steps.len() > 0 { p.painted(mut d, o, t, s, w, h) }
     }
     if mask != 0 { p.keep_masked(mut d, mask, n, s, w, h, deep + 1) }
     if apart { d.reach(s.cut); d.end_group(floor) }
@@ -344,7 +417,7 @@ fn Page.paint_of(mut p: Page, mut d: Draw, v: looks.css.Val, t: looks.css.Text, 
 
 /// Text in a drawing: each element with its own place, words one after the other.
 fn Page.drawn_text(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32) needs { looks.letters.Letters } {
-    d.reach(s.cut)
+    if d.frame.is_none() { d.reach(s.cut) }
     let (x, y) = (p.side(n, looks.word.X, w, 0.0) + p.named_side(n, "dx"), p.side(n, looks.word.Y, h, 0.0) + p.named_side(n, "dy"))
     p.text_part(mut d, n, s, w, h, mut x, mut y, 0)
 }
@@ -385,6 +458,13 @@ fn Page.text_part(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, mu
             let anchor: u8 = match p.t.value(n, looks.word.TEXT_ANCHOR) { .Some(v) => looks.atoms.pick("start middle end", looks.css.trimmed(v)) ?? 0, .None => 0 }
             let at = x - (if anchor == 1 { wide / 2.0 } else if anchor == 2 { wide } else { 0.0 })
             let low = p.below_line(n, look)
+            if d.frame is .Some(r) {
+                let pen = p.pen_of(look)
+                if words.len() > 0 { let q = s.m.around(looks.geom.Rect { x0: at, y0: y + low - pen.m.up, x1: at + wide, y1: y + low + pen.m.down }); let r = r; spread_to(mut r, q.x0, q.y0); spread_to(mut r, q.x1, q.y1); d.frame = .Some(r) }
+                x = at + wide
+                c = p.t.shown_next(c)
+                continue
+            }
             for q in words { p.word(mut d, q.0, t, at, y + low, s.ink ?? ink, s); at += q.1 }
             x = at
         }

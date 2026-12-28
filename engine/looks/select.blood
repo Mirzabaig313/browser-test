@@ -397,10 +397,13 @@ fn Selectors.one(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms, mut 
                             first = false
                             continue
                         }
-                        pseudo = match looks.atoms.pick(PSEUDO_ELEMENTS, r.text()) {
+                        // The parts of a slider and of a field for a colour take the places that lists and empty fields have for theirs.
+                        let field = looks.atoms.pick("-webkit-slider-runnable-track -webkit-color-swatch-wrapper -webkit-slider-thumb -webkit-color-swatch", r.text())
+                        if field is .Some(k) { g.parts.push(Part { kind: .Same, name: a.add_small("type"), value: a.add(if k % 2 == 0 { "range" } else { "color" }), loose: true }) }
+                        pseudo = if field is .Some(k) { if k < 2 { MARKER } else { HINT } } else { match looks.atoms.pick(PSEUDO_ELEMENTS, r.text()) {
                             .Some(n) => if n < 3 { n + 1 } else if n < 5 { HINT } else if n == 6 { FIRST_LINE } else if n == 7 { LETTER } else { OTHER }
                             .None => if r.text().len > 8 && looks.atoms.alike(r.text()[0..8], "-webkit-") { OTHER } else { fail Wrong {} }
-                        }
+                        } }
                         weight = count_of(weight, 1)
                         r.skip()
                     } else {

@@ -77,6 +77,8 @@ pub struct Box {
     pub at_y: u8 = 0
     /// Its height may be known without the box below: a field in the middle of its height.
     pub middle: bool = false
+    /// The height of the rows of the grid that it stands in, if their styles alone say it.
+    pub area: f32 = OPEN
     pub still_x: f32 = 0.0
     pub still_y: f32 = 0.0
     /// Something in it counts its height from this one.
@@ -119,6 +121,8 @@ pub struct View {
     pub waits: bool = false
     /// It stands instead of an element: without a picture it takes no room.
     pub instead: bool = false
+    /// Its two sides do not hang on each other: a frame, or the bar of a sound.
+    pub stiff: bool = false
 }
 
 const NOTHING_FED: (u64, u64) = (0, 0)
@@ -141,6 +145,8 @@ pub struct Page {
     pub known: std.Map<u32, View> = std.Map.new()
     /// Pictures that the page shows and whose size is not known.
     pub wanted: Vec<u32> = []
+    /// Pieces that begin a line, while lines of even lengths are made.
+    stops: Vec<u32> = []
     /// For each node of the tree its box; 0: it has none, or stands in a line.
     pub box_of: Vec<u32> = []
     pens: Vec<Pen> = []
@@ -425,13 +431,20 @@ fn Page.element_inside(mut p: Page, n: u32, look: u32) -> u32 needs { looks.lett
     let instead = p.instead(look)
     if instead != 0 { let v = p.view(instead); v.address = instead; v.instead = true; return p.picture(n, look, v) }
     if g == looks.word.IMG { return p.image(n, look) }
-    if g == looks.word.INPUT { return p.input(n, look) }
+    // A tick that the page draws itself often stands in `::before`: then the field is a box like any other.
+    let draws = p.s.looks[look.to_u64()]
+    let is_own_tick = g == looks.word.INPUT && draws.before | draws.after != 0 && p.own_of(look).plain_look && (match p.t.value(n, looks.word.TYPE) { .Some(v) => looks.atoms.pick("checkbox radio", v).is_some(), .None => false })
+    if g == looks.word.INPUT && !is_own_tick { return p.input(n, look) }
     if g == looks.word.TEXTAREA { return p.textarea(n, look) }
     if g == looks.word.SELECT { return p.select(n, look) }
     if g == looks.word.VIDEO || g == looks.word.IFRAME || g == looks.word.CANVAS || g == looks.word.EMBED || g == looks.word.AUDIO || (g == looks.word.OBJECT && p.t.shown_first(n) == 0) {
         let address = match p.t.value(n, looks.word.POSTER) { .Some(v) => { let own = v.to_vec(); p.t.atoms.add(own.view_of()) }, .None => 0 }
         let v = if address != 0 { p.view(address) } else { View {} }
-        if v.w == 0.0 { v.w = 300.0; v.h = if g == looks.word.AUDIO { 54.0 } else { 150.0 }
+        if g == looks.word.CANVAS {
+            // As many points as its attributes say, whatever its style says.
+            v.w = p.number(n, looks.word.WIDTH, 300.0)
+            v.h = p.number(n, looks.word.HEIGHT, 150.0)
+        } else if v.w == 0.0 { v.w = 300.0; v.h = if g == looks.word.AUDIO { 54.0 } else { 150.0 }; v.stiff = g != looks.word.VIDEO
             // A film that is not there yet has no shape of its own, but gives way to the ratio that its attributes say.
             let said = -p.own_of(look).ratio
             if g == looks.word.VIDEO { v.w = 0.0; v.h = 0.0; if said > 0.0 { v.w = 300.0; v.h = v.w / said } }
@@ -900,7 +913,31 @@ fn Page.picture(mut p: Page, n: u32, look: u32, v: View) -> u32 {
 fn Page.number(p: Page, n: u32, word: u8, or: f32) -> f32 { match p.t.value(n, word) { .Some(v) => match looks.css.plain_size(v) { .Some(x) => x.0, .None => or }, .None => or } }
 
 /// A drawing that stands in the page itself.
-fn Page.drawing(mut p: Page, n: u32, look: u32) -> u32 { let v = p.drawing_view(n); p.picture(n, look, v) }
+fn Page.drawing(mut p: Page, n: u32, look: u32) -> u32 {
+    // Parts that it takes from other files are asked for like pictures.
+    let c = p.t.after(n, n)
+    let left = p.t.steps()
+    while c != 0 {
+        left -= 1
+        if p.t.svg_tag(c) == looks.word.USE {
+            let file: Vec<u8> = []
+            file.push_bytes(far_file(p.t.value(c, looks.word.HREF) ?? p.t.value(c, looks.word.XLINK_HREF) ?? b"") ?? b"")
+            if file.len() > 0 { let address = p.t.atoms.add(file.view_of()); let _ = p.view(address) }
+        }
+        c = p.t.after(c, n)
+    }
+    let v = p.drawing_view(n)
+    p.picture(n, look, v)
+}
+
+/// The file in `file.svg#name`. Only files of the page's own website may be used, so an address that names a server does not count.
+fn far_file(v: [u8]) -> Option<[u8]> {
+    let v = looks.css.trimmed(v)
+    let i: u64 = 0
+    while i < v.len && v[i] != '#' { if v[i] == ':' { return .None }; i += 1 }
+    if i == 0 || i + 1 >= v.len || i > 2000 || i > 1 && (v[0] == '/' || v[0] == '\\') && (v[1] == '/' || v[1] == '\\') { return .None }
+    .Some(v[0..i])
+}
 
 /// The size that an `<svg>` says of itself.
 fn Page.drawing_view(p: Page, n: u32) -> View {
@@ -978,7 +1015,7 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     if kind == 0 { return 0 }
     let checked = p.t.said(n, looks.word.CHECKED)
     if kind < 4 { look = p.small_field(look, kind == 3) }
-    if kind < 4 || kind == 10 { return p.mark(look, n, if p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].plain_look { if kind == 3 { HOLLOW } else { EMPTY } } else if kind == 1 && checked { TICK } else if kind == 2 && checked { DOT } else if kind == 3 { SLIDER } else if kind == 10 { COLOR } else { EMPTY }) }
+    if kind < 4 || kind == 10 { return p.mark(look, n, if p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].plain_look { if kind == 3 { HOLLOW } else if kind == 10 { COLOR } else { EMPTY } } else if kind == 1 && checked { TICK } else if kind == 2 && checked { DOT } else if kind == 3 { SLIDER } else if kind == 10 { COLOR } else { EMPTY }) }
     if kind == 4 { return p.image(n, look) }
     let is_button = kind >= 5 && kind <= 8
     let text: Vec<u8> = match p.t.value(n, looks.word.VALUE) { .Some(v) => v.to_vec(), .None => if kind == 5 { b"Submit".to_vec() } else if kind == 7 { b"Reset".to_vec() } else { [] } }
@@ -987,6 +1024,8 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     let inner = p.text_of(look)
     p.place_words(n, look, mut text, mut inner)
     let width: f32 = OPEN
+    let is_date = !is_button && looks.atoms.pick("date", p.t.value(n, looks.word.TYPE) ?? b"") is .Some(_)
+    if is_date { p.date_words(mut text) }
     if !is_button {
         // Its line is never lower than its letters need. A height that is a share leaves them alone.
         let own = p.s.looks[look.to_u64()].own.to_u64()
@@ -996,8 +1035,24 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
         let factor = std.f32.clamp(p.number(n, looks.word.SIZE, 20.0), 1.0, 1000.0)
         let pen = p.pen(p.s.looks[look.to_u64()].text)
         width = std.f32.ceil(factor * pen.each + pen.more - 0.01)
+        // Room for the widest numbers with the space beside each, and for the sign of the calendar.
+        if is_date { let t = p.text_of(look); width = std.f32.floor(p.width_of(t, "mm/dd/") + p.width_of(t, "0000") + 5.0 * t.zoom) + t.size + 28.0 * t.zoom }
     }
-    p.field(n, look, inner, text.view_of(), if kind == 8 { 253.0 } else { width }, if kind == 8 { 21.0 } else { OPEN }, is_button, false)
+    p.field(n, look, inner, text.view_of(), if kind == 8 { 253.0 } else { width }, if kind == 8 { 21.0 } else if is_date { p.text_of(look).size + 4.0 * p.text_of(look).zoom } else { OPEN }, is_button, false)
+}
+
+/// A date is shown in the order of the language that this engine speaks: month, day, year.
+fn Page.date_words(p: Page, mut text: Vec<u8>) {
+    let good = text.len() == 10
+    for i in 0u64..text.len() { let c = text[i]; if i == 4 || i == 7 { good = good && c == '-' } else { good = good && c >= '0' && c <= '9' } }
+    if !good { text.clear(); text.push_bytes("mm/dd/yyyy"); return }
+    let from = text.view_of().to_vec()
+    text.clear()
+    text.push_bytes(from.view_of()[5..7])
+    text.push_bytes("/")
+    text.push_bytes(from.view_of()[8..10])
+    text.push_bytes("/")
+    text.push_bytes(from.view_of()[0..4])
 }
 
 /// If a field is empty its words for that are shown.
@@ -1093,7 +1148,7 @@ fn Page.select(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lett
     if chosen == 0 { chosen = first }
     let text: Vec<u8> = if chosen == 0 { [] } else { p.option_words(chosen) }
     let plain = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].plain_look
-    let b = p.field(n, look, t, text.view_of(), std.f32.ceil(widest) + (if plain { 0.0 } else { 8.0 }), if plain { OPEN } else { p.pen(p.s.looks[look.to_u64()].text).up + p.pen(p.s.looks[look.to_u64()].text).down + 2.0 }, false, false)
+    let b = p.field(n, look, t, text.view_of(), std.f32.ceil(widest) + (if plain { 0.0 } else if p.f.on_linux() { 12.0 } else { 8.0 }), if plain { OPEN } else { p.pen(p.s.looks[look.to_u64()].text).up + p.pen(p.s.looks[look.to_u64()].text).down + 2.0 }, false, false)
     if !plain {
         let l = p.s.derive(p.s.looks[look.to_u64()].text.to_u64() | 9 << 40, 0, t, looks.css.Own { display: looks.css.BLOCK, width: looks.css.px(10.0), height: looks.css.px(10.0), shrink: 0.0 })
         let m = p.mark(l, 0, ARROW)
@@ -1233,7 +1288,7 @@ fn Page.table(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
 
 /// Makes the table `b` out of the nodes from `first` up to `stop`.
 fn Page.table_from(mut p: Page, b: u32, first: u32, stop: u32, look: u32) needs { looks.letters.Letters } {
-    let x = Table {}
+    let x = Table { look }
     // Head rows go first and foot rows last, wherever they are written.
     let (head, foot, c) = (0u32, 0u32, first)
     let left = p.t.steps()
@@ -1279,7 +1334,8 @@ fn Page.table_parts(mut p: Page, first: u32, stop: u32, look: u32, b: u32, mut x
         c = p.t.shown_next(c)
         if at == head || at == foot { continue }
         if p.t.node(at).kind == .Text {
-            if is_blank(p.t.letters(at)) { continue }
+            // A space counts only between loose parts.
+            if is_blank(p.t.letters(at)) && loose.is_none() { continue }
             let f = loose.take() ?? p.loose(look)
             let t = p.text_of(f.look)
             { if p.keeps_text { f.run.note(at) }; f.run.put(p.t.letters(at), f.look, t) }
@@ -1290,6 +1346,8 @@ fn Page.table_parts(mut p: Page, first: u32, stop: u32, look: u32, b: u32, mut x
         if l == 0 { continue }
         let d = p.display(l)
         if d == looks.css.NONE || p.boxes.len() > MOST_BOXES { continue }
+        // Loose parts make a cell where they stand, in one row with the cells beside them.
+        if p.is_part(at) { if loose.take() is .Some(f) { p.end_loose(move f, b, mut x) } }
         if d == looks.css.CAPTION { let e = p.element(at, l); if e != 0 { p.append(b, e); x.captions.push(e) } } else if d == looks.css.COLUMNS || d == looks.css.COLUMN { p.columns(at, l, mut x) } else if d == looks.css.ROWS || d == looks.css.HEAD_ROWS || d == looks.css.FOOT_ROWS { p.group(at, b, mut x) } else if d == looks.css.ROW {
             x.start_row(l, at)
             p.deep += 1
@@ -1306,13 +1364,15 @@ fn Page.table_parts(mut p: Page, first: u32, stop: u32, look: u32, b: u32, mut x
             loose = .Some(move f)
         }
     }
-    if loose.take() is .Some(f) {
-        x.start_row(0, 0)
-        let made = f.box
-        p.end(move f)
-        p.append(b, made)
-        x.add_cell(made, 1, 1)
-    }
+    if loose.take() is .Some(f) { p.end_loose(move f, b, mut x) }
+}
+
+fn Page.end_loose(mut p: Page, move f: Flow, b: u32, mut x: Table) needs { looks.letters.Letters } {
+    if !x.is_loose { x.start_row(0, 0); x.is_loose = true }
+    let made = f.box
+    p.end(move f)
+    p.append(b, made)
+    x.add_cell(made, 1, 1)
 }
 
 fn Page.row(mut p: Page, n: u32, look: u32, b: u32, mut x: Table) needs { looks.letters.Letters } {
@@ -1327,7 +1387,7 @@ fn Page.row(mut p: Page, n: u32, look: u32, b: u32, mut x: Table) needs { looks.
             if loose.take() is .Some(f) { let made = f.box; p.end(move f); p.append(b, made); x.add_cell(made, 1, 1) }
             if at == 0 { return }
             p.cell(at, l, b, mut x)
-        } else if (is_text && !is_blank(p.t.letters(at))) || (l != 0 && d != looks.css.NONE) {
+        } else if (is_text && (loose.is_some() || !is_blank(p.t.letters(at)))) || (l != 0 && d != looks.css.NONE) {
             let f = loose.take() ?? p.loose(look)
             if is_text { let t = p.text_of(f.look); { if p.keeps_text { f.run.note(at) }; f.run.put(p.t.letters(at), f.look, t) } } else if d == looks.css.COLUMN || d == looks.css.COLUMNS { c = p.t.shown_next(at); loose = .Some(move f); continue } else if p.is_part(at) { let l = f.look; c = p.stray(at, l, mut f, true); loose = .Some(move f); continue } else { p.place(at, l, mut f) }
             loose = .Some(move f)

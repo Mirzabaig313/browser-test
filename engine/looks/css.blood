@@ -135,21 +135,26 @@ pub fn hex(c: u8) -> u32 {
 /// Writes the text of the token without its escapes.
 fn Reader.read_plain(mut r: Reader) {
     r.plain.clear()
-    let k = r.tok.at
-    while k < r.tok.end {
-        let c = r.src[k]
+    put_plain(r.src.view_range(r.tok.at, r.tok.end), mut r.plain)
+}
+
+/// Adds a text without its escapes.
+pub fn put_plain(text: [u8], mut out: Vec<u8>) {
+    let k: u64 = 0
+    while k < text.len {
+        let c = text[k]
         k += 1
-        if c != '\\' { r.plain.push(c); continue }
-        if k >= r.tok.end { break }
-        if r.src[k] == '\n' { k += 1; continue }
-        let v = hex(r.src[k])
-        if v == 16 { r.plain.push(r.src[k]); k += 1; continue }
+        if c != '\\' { out.push(c); continue }
+        if k >= text.len { break }
+        if text[k] == '\n' { k += 1; continue }
+        let v = hex(text[k])
+        if v == 16 { out.push(text[k]); k += 1; continue }
         k += 1
         let n: u64 = 1
-        while n < 6 && k < r.tok.end && hex(r.src[k]) < 16 { v = v * 16 + hex(r.src[k]); k += 1; n += 1 }
-        if k < r.tok.end && looks.tree.is_space(r.src[k]) { k += 1 }
+        while n < 6 && k < text.len && hex(text[k]) < 16 { v = v * 16 + hex(text[k]); k += 1; n += 1 }
+        if k < text.len && looks.tree.is_space(text[k]) { k += 1 }
         let ok = v != 0 && v < 0x110000 && !(v >= 0xD800 && v < 0xE000)
-        let _ = r.plain.push_scalar(if ok { v } else { 0xFFFD })
+        let _ = out.push_scalar(if ok { v } else { 0xFFFD })
     }
 }
 

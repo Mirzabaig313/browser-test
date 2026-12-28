@@ -789,10 +789,10 @@ fn Desk.condition_part(mut d: Desk, kind: u8, size: Screen, em: f32, mut a: look
 }
 
 /// Things only drawn plainer here, but that a page may expect of a browser of today.
-const PLAINER: str = "backdrop-filter -webkit-backdrop-filter scrollbar-gutter text-box"
+const PLAINER: str = "backdrop-filter -webkit-backdrop-filter text-box"
 
 /// Browsers of today know these; what they do is left out here, and nothing stands elsewhere without them.
-const HARMLESS: str = "scroll-snap-align scroll-snap-type scroll-snap-stop scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-padding-top scroll-timeline-axis view-timeline-axis animation-composition overscroll-behavior overscroll-behavior-x overscroll-behavior-y view-transition-name touch-action user-select -webkit-user-select will-change caret-color accent-color color-scheme resize scrollbar-width scrollbar-color overflow-anchor -webkit-tap-highlight-color image-rendering print-color-adjust -webkit-print-color-adjust forced-color-adjust font-optical-sizing font-synthesis transition-behavior text-underline-position"
+const HARMLESS: str = "scroll-snap-align scroll-snap-type scroll-snap-stop scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-padding-top scroll-timeline-axis view-timeline-axis animation-composition overscroll-behavior overscroll-behavior-x overscroll-behavior-y view-transition-name touch-action user-select -webkit-user-select will-change caret-color accent-color color-scheme resize scrollbar-color overflow-anchor -webkit-tap-highlight-color image-rendering print-color-adjust -webkit-print-color-adjust forced-color-adjust font-optical-sizing font-synthesis transition-behavior text-underline-position"
 
 fn Desk.is_known(mut d: Desk, mut a: looks.atoms.Atoms) -> bool {
     if d.r.tok.kind != .Ident { return false }

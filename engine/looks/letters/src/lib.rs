@@ -11,8 +11,9 @@ mod pictures;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use read_fonts::model::glyph::bitmap::{Origin, Pixels};
 use read_fonts::model::glyph::color::{Brush, Color, ColorStop, CompositeMode, Extend, PaintSink};
@@ -103,8 +104,8 @@ unsafe fn room<'a, T>(at: *mut T, len: usize) -> Option<&'a mut [T]> {
     Some(unsafe { std::slice::from_raw_parts_mut(at, len) })
 }
 
-/// Weight, slanted, narrow, weight can change, size can change, up, down, gap, height of x, height of capitals: the last five in parts of the size; then 1 if its letters are pictures, 2 if they have several colours.
-const FACTS: usize = 11;
+/// Weight, slanted, narrow, weight can change, size can change, up, down, gap, height of x, height of capitals: the last five in parts of the size; then 1 if its letters are pictures, 2 if they have several colours; last the width of a common letter and of all letters laid over each other.
+const FACTS: usize = 13;
 
 fn facts(data: &[u8], index: u32) -> Option<[f32; FACTS]> {
     let font = FontRef::from_index(data, index).ok()?;
@@ -115,9 +116,10 @@ fn facts(data: &[u8], index: u32) -> Option<[f32; FACTS]> {
     let os2 = font.os2().ok();
     let (mut a, mut d) = (f32::from(hhea.ascender().to_i16()), -f32::from(hhea.descender().to_i16()));
     let mut gap = f32::from(hhea.line_gap().to_i16());
-    // The other heights count where the font wishes it, but on this system only for fonts with the table `STAT`.
+    // The other heights count where the font wishes it, but on macOS only for fonts with the table `STAT`.
+    let asks = |wish: bool| wish && (cfg!(target_os = "linux") || font.table_data(Tag::new(b"STAT")).is_some());
     if let Some(o) = &os2
-        && (o.fs_selection().bits() & (1 << 7) != 0 && font.table_data(Tag::new(b"STAT")).is_some() || (a == 0.0 && d == 0.0))
+        && (asks(o.fs_selection().bits() & (1 << 7) != 0) || (a == 0.0 && d == 0.0))
     {
         (a, d) = (f32::from(o.s_typo_ascender()), -f32::from(o.s_typo_descender()));
         gap = f32::from(o.s_typo_line_gap());
@@ -134,7 +136,9 @@ fn facts(data: &[u8], index: u32) -> Option<[f32; FACTS]> {
     let has = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
     let colors = if has(b"sbix") || has(b"CBDT") { 1.0 } else if has(b"COLR") && has(b"CPAL") { 2.0 } else { 0.0 };
     let yes = |b: bool| if b { 1.0 } else { 0.0 };
-    Some([f32::from(weight), yes(slanted), yes(narrow), 0.0, yes(sets), a / em, d / em, gap.max(0.0) / em, if x > 0.0 { x / em } else { 0.5 }, if cap > 0.0 { cap / em } else { 0.7 }, colors])
+    let common = os2.as_ref().map_or(0.0, |o| f32::from(o.x_avg_char_width()));
+    let widest = f32::from(head.x_max()) - f32::from(head.x_min());
+    Some([f32::from(weight), yes(slanted), yes(narrow), 0.0, yes(sets), a / em, d / em, gap.max(0.0) / em, if x > 0.0 { x / em } else { 0.5 }, if cap > 0.0 { cap / em } else { 0.7 }, colors, common.max(0.0) / em, widest.max(0.0) / em])
 }
 
 /// How high the letter x is drawn, in parts of the size.
@@ -218,7 +222,107 @@ impl AsRef<[u8]> for Mapped {
     }
 }
 
-/// Opens a font of the system. Only files below its own folders for fonts are taken.
+/// 1: Linux, 0: macOS.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_letters_system() -> u32 {
+    u32::from(cfg!(target_os = "linux"))
+}
+
+/// The folders of Linux for fonts. Every distribution sorts them in its own way, so files are found by their names.
+const FOLDERS: [&str; 2] = ["/usr/share/fonts", "/usr/local/share/fonts"];
+/// More entries are not looked at, nor folders deeper than this, and no more files are kept open.
+const MOST_ENTRIES: usize = 20_000;
+const DEEPEST: u32 = 8;
+const MOST_OPEN: usize = 200;
+
+/// Families of which these faces are used: the names of the files in `LINUX` in `letters.blood`. A test compares the two lists.
+const USED: [(&str, &str); 7] = [
+    ("Regular.ttf Bold.ttf Italic.ttf BoldItalic.ttf", "LiberationSans- LiberationSerif- LiberationMono- LiberationSansNarrow- Gelasio- NotoSans- NotoSerif- Roboto- OpenSans-"),
+    ("Regular.ttc Bold.ttc", "NotoSansCJK- NotoSerifCJK-"),
+    (".ttf -Bold.ttf -Oblique.ttf -BoldOblique.ttf", "DejaVuSans DejaVuSansMono"),
+    (".ttf -Bold.ttf -Italic.ttf -BoldItalic.ttf", "DejaVuSerif"),
+    ("R.ttf B.ttf RI.ttf BI.ttf", "Ubuntu- UbuntuMono-"),
+    (
+        "Regular.ttf Bold.ttf",
+        "NotoSansMono- NotoSansArabic- NotoSansHebrew- NotoSansThai- NotoSansDevanagari- NotoSansBengali- NotoSansGurmukhi- NotoSansGujarati- NotoSansOriya- NotoSansTamil- NotoSansTelugu- NotoSansKannada- NotoSansMalayalam- NotoSansSinhala- NotoSansLao- NotoSansMyanmar- NotoSansEthiopic- NotoSansKhmer- NotoSansArmenian- NotoSerifTibetan- NotoSerifDevanagari- NotoNastaliqUrdu- NotoSansSymbols-",
+    ),
+    ("Regular.ttf .ttf", "NotoSansMath- NotoSansSymbols2- NotoColorEmoji"),
+];
+
+fn is_used(name: &str) -> bool {
+    USED.iter().any(|(ends, begins)| begins.split(' ').any(|b| name.strip_prefix(b).is_some_and(|e| ends.split(' ').any(|x| x == e))))
+}
+
+/// A font that is open, and its length. Both are kept, because a closed process may neither open a file nor ask for its size.
+type Files = HashMap<String, (std::fs::File, usize)>;
+
+/// One table for all threads.
+static PLACES: OnceLock<Files> = OnceLock::new();
+
+/// Finds the fonts of Linux and opens those that are used. Call it before the process is closed to files; on macOS it does nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_letters_ready() {
+    if cfg!(target_os = "linux") {
+        let _ = catch_unwind(places);
+    }
+}
+
+fn places() -> &'static Files {
+    PLACES.get_or_init(|| {
+        let mut all = Files::new();
+        let mut left = MOST_ENTRIES;
+        for folder in FOLDERS {
+            look_in(Path::new(folder), DEEPEST, &mut left, &mut all);
+        }
+        all
+    })
+}
+
+/// Links are not followed. Of two files with one name the first by path is taken, so that it is always the same one.
+fn look_in(folder: &Path, deep: u32, left: &mut usize, all: &mut Files) {
+    // Also the folder itself may be a link.
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(list) = std::fs::read_dir(folder) else { return };
+    let mut list: Vec<_> = list.take(*left).flatten().collect();
+    *left -= list.len();
+    list.sort_by_key(std::fs::DirEntry::file_name);
+    for x in list {
+        let Ok(kind) = x.file_type() else { continue };
+        if kind.is_dir() && deep > 0 {
+            look_in(&x.path(), deep - 1, left, all);
+        } else if kind.is_file()
+            && all.len() < MOST_OPEN
+            && let Ok(name) = x.file_name().into_string()
+            && is_used(&name)
+            && !all.contains_key(&name)
+            && let Some(file) = open_plain(&x.path())
+        {
+            all.insert(name, file);
+        }
+    }
+}
+
+/// `O_NOFOLLOW`, which the standard library does not name.
+const NO_LINK: i32 = if cfg!(target_os = "macos") {
+    0x100
+} else if cfg!(target_arch = "aarch64") {
+    0x8000
+} else {
+    0x2_0000
+};
+
+/// A regular file, and no link even if it was changed for one just now.
+fn open_plain(path: &Path) -> Option<(std::fs::File, usize)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(NO_LINK).open(path).ok()?;
+    let m = file.metadata().ok()?;
+    let len = usize::try_from(m.len()).ok()?;
+    (m.is_file() && len > 0).then_some((file, len))
+}
+
+/// Opens a font of the system, by its path, or on Linux by the name of its file. Only files below its own folders for fonts are taken.
 ///
 /// # Safety
 /// `at` must be null or point to `len` readable bytes.
@@ -228,16 +332,24 @@ pub unsafe extern "C" fn owl_letters_file(at: *const u8, len: usize, index: u32)
     let Some(path) = (unsafe { bytes(at, len) }) else { return 0 };
     with(0, |shelf| {
         let path = std::str::from_utf8(path).ok()?;
-        if !(path.starts_with("/System/Library/Fonts/") || path.starts_with("/System/Library/PrivateFrameworks/FontServices.framework/") || path.starts_with("/usr/share/fonts/")) || path.contains("..") {
+        let by_name = cfg!(target_os = "linux") && !path.contains('/');
+        if !by_name && !(path.starts_with("/System/Library/Fonts/") || path.starts_with("/System/Library/PrivateFrameworks/FontServices.framework/")) || path.contains("..") {
             return None;
         }
         let key = (path.to_owned(), index);
         if let Some(n) = shelf.files.get(&key) {
             return Some(*n);
         }
-        let file = std::fs::File::open(path).ok()?;
-        // SAFETY: a file of the system that programs may not write to.
-        let map = Arc::new(Mapped(unsafe { memmap2::Mmap::map(&file) }.ok()?));
+        let map = if by_name {
+            let (file, len) = places().get(path)?;
+            // SAFETY: a file of the system that programs may not write to. With the length said, nothing is asked of the system but the map.
+            unsafe { memmap2::MmapOptions::new().len(*len).map(file) }
+        } else {
+            let file = std::fs::File::open(path).ok()?;
+            // SAFETY: as above.
+            unsafe { memmap2::Mmap::map(&file) }
+        };
+        let map = Arc::new(Mapped(map.ok()?));
         let n = put(shelf, &map.clone().0, Blob::Shared(map), index)?;
         shelf.files.insert(key, n);
         Some(n)
@@ -279,7 +391,7 @@ pub extern "C" fn owl_letters_close(font: u32) {
     with((), |shelf| if shelf.files.values().any(|n| *n == font) { None } else { shelf.open.remove(&font).map(|_| ()) });
 }
 
-/// Writes the nine facts about a font. Gives how many it wrote.
+/// Writes the facts about a font. Gives how many it wrote.
 ///
 /// # Safety
 /// `at` must be null or point to room for `len` numbers.
@@ -662,9 +774,12 @@ mod tests {
         (n, to)
     }
 
+    /// Two fonts whose letters are as wide as each other.
+    const SANS: &str = if cfg!(target_os = "linux") { "LiberationSans-Regular.ttf" } else { "/System/Library/Fonts/Helvetica.ttc" };
+
     #[test]
     fn a_word() {
-        let f = open("/System/Library/Fonts/Helvetica.ttc");
+        let f = open(SANS);
         assert_ne!(f, 0);
         let (n, to) = shape(f, "Owl", false);
         assert_eq!(n, 3);
@@ -681,7 +796,7 @@ mod tests {
         assert_eq!(line[0], 1.0);
         // A font of the system is open once and stays.
         owl_letters_close(f);
-        assert_eq!(open("/System/Library/Fonts/Helvetica.ttc"), f);
+        assert_eq!(open(SANS), f);
         assert_eq!(shape(f, "Owl", false).0, 3);
     }
 
@@ -691,10 +806,73 @@ mod tests {
         assert_eq!(open("/System/Library/Fonts/../../../etc/hosts"), 0);
     }
 
+    /// The names in `letters.blood` and those that are opened here are the same.
+    #[test]
+    fn all_fonts_of_linux_are_opened() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../letters.blood")).unwrap();
+        let mut n = 0;
+        for line in text.lines().filter(|l| l.trim_start().starts_with("There {")) {
+            let files = line.split("files: \"").nth(1).unwrap().split('"').next().unwrap();
+            for one in files.split(['|', ';']) {
+                let one = one.split('#').next().unwrap();
+                for end in if one.ends_with('*') { &["Regular.ttf", "Bold.ttf", "Italic.ttf", "BoldItalic.ttf"][..] } else { &[""][..] } {
+                    let name = format!("{}{end}", one.trim_end_matches('*'));
+                    assert!(is_used(&name), "{name}");
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 100);
+        assert!(!is_used("NotoSansCuneiform-Regular.ttf") && !is_used("passwd") && !is_used("Roboto-Regular.ttf.sh"));
+    }
+
+    #[test]
+    fn links_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let top = std::env::temp_dir().join(format!("owl-letters-{}", std::process::id()));
+        let (fonts, other) = (top.join("fonts"), top.join("other"));
+        std::fs::create_dir_all(fonts.join("deep")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(fonts.join("deep/Roboto-Regular.ttf"), "right").unwrap();
+        std::fs::write(fonts.join("Roboto-Empty.ttf"), "").unwrap();
+        std::fs::write(other.join("Roboto-Bold.ttf"), "secret").unwrap();
+        std::fs::write(other.join("Roboto-Italic.ttf"), "secret").unwrap();
+        symlink(other.join("Roboto-Bold.ttf"), fonts.join("Roboto-Bold.ttf")).unwrap();
+        symlink(&other, fonts.join("linked")).unwrap();
+        symlink(&fonts, top.join("whole")).unwrap();
+        let look = |at: &Path, deep: u32, entries: usize| {
+            let (mut all, mut left) = (Files::new(), entries);
+            look_in(at, deep, &mut left, &mut all);
+            let mut names: Vec<_> = all.into_iter().map(|(n, f)| (n, f.1)).collect();
+            names.sort();
+            names
+        };
+        let right = vec![("Roboto-Regular.ttf".to_owned(), 5)];
+        let found = [look(&fonts, 8, 100), look(&fonts, 0, 100), look(&fonts, 8, 0), look(&top.join("whole"), 8, 100)];
+        let link = open_plain(&fonts.join("Roboto-Bold.ttf")).is_none();
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found, [right, vec![], vec![], vec![]]);
+        assert!(link);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn how_long_the_look_takes() {
+        for _ in 0..5 {
+            let (mut all, mut left) = (Files::new(), MOST_ENTRIES);
+            let from = std::time::Instant::now();
+            for folder in FOLDERS {
+                look_in(Path::new(folder), DEEPEST, &mut left, &mut all);
+            }
+            println!("fonts: {:.2} ms, {} entries, {} open", from.elapsed().as_secs_f64() * 1000.0, MOST_ENTRIES - left, all.len());
+            assert!(!all.is_empty());
+        }
+    }
+
     /// Damaged fonts give nothing or something, but never end the program.
     #[test]
     fn damaged() {
-        let whole = std::fs::read("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+        let whole = if cfg!(target_os = "linux") { std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf") } else { std::fs::read("/System/Library/Fonts/Supplemental/Georgia.ttf") }.unwrap();
         let mut dice = 7u64;
         for round in 0..300 {
             let mut bad = whole.clone();

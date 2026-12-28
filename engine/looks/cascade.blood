@@ -412,7 +412,7 @@ fn tongue_by_text(t: looks.tree.Tree, n: u32) -> Option<u8> {
     let v = looks.css.trimmed(t.lang(n)?)
     if speaks(v, "zh-tw") || speaks(v, "zh-hant-tw") || speaks(v, "zh-hant") && !speaks(v, "zh-hant-hk") { return .Some(2) }
     if speaks(v, "zh-hk") || speaks(v, "zh-mo") || speaks(v, "zh-hant-hk") { return .Some(3) }
-    .Some(if speaks(v, "zh") { 1 } else if speaks(v, "ja") { 4 } else if speaks(v, "ko") { 5 } else if speaks(v, "tr") || speaks(v, "az") { 6 } else if speaks(v, "nl") { 7 } else if speaks(v, "el") { 8 } else if speaks(v, "lt") { 9 } else { 0 })
+    .Some(if speaks(v, "zh") { 1 } else if speaks(v, "ja") { 4 } else if speaks(v, "ko") { 5 } else if speaks(v, "tr") || speaks(v, "az") { 6 } else if speaks(v, "nl") { 7 } else if speaks(v, "el") { 8 } else if speaks(v, "lt") { 9 } else if speaks(v, "hi") { 10 } else if speaks(v, "ur") { 11 } else { 0 })
 }
 
 /// The way of an element that takes it from its first letter: `dir=auto`, and `bdi` as long as nothing is said.
@@ -451,7 +451,7 @@ fn Styles.make(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts
     if t.node(n).space != .Html { return look }
     if s.found[1].len() > 0 { look.before = s.part(mut t, mut f, 1, x, units) }
     if s.found[2].len() > 0 { look.after = s.part(mut t, mut f, 2, x, units) }
-    if s.found[3].len() > 0 && x.o.item { look.marker = s.part(mut t, mut f, 3, x, units) }
+    if s.found[3].len() > 0 && (x.o.item || g == looks.word.INPUT) { look.marker = s.part(mut t, mut f, 3, x, units) }
     if s.found[4].len() > 0 && (g == looks.word.INPUT || g == looks.word.TEXTAREA) { look.hint = s.part(mut t, mut f, 4, x, units) }
     if s.found[LETTER.to_u64()].len() > 0 { look.letter = s.part(mut t, mut f, LETTER.to_u64(), x, units) }
     if s.found[FIRST_LINE.to_u64()].len() > 0 { look.line = s.part(mut t, mut f, FIRST_LINE.to_u64(), x, units) }
@@ -753,7 +753,10 @@ fn Styles.merge_vars(mut s: Styles, up: u32, done: Vec<(u32, u32)>) -> u32 {
 const MISSING: u32 = 0xFFFFFFFF
 
 /// What an element says about custom properties, in the order of the names, and what has come of it so far.
-priv struct Said { lines: Vec<(u32, u32)> = [], values: Vec<u32> = [] }
+/// `open`: those being settled, each named by the one before it. `ring`: the first of `open` that a later one names again.
+priv struct Said { lines: Vec<(u32, u32)> = [], values: Vec<u32> = [], open: Vec<u64> = [], ring: u64 = NO_RING }
+
+const NO_RING: u64 = 0xFFFFFFFF
 
 const OPEN_VAR: u32 = 0xFFFFFFFE
 const BUSY_VAR: u32 = 0xFFFFFFFD
@@ -774,10 +777,17 @@ fn Styles.settle_var(mut s: Styles, mut a: looks.atoms.Atoms, name: u32, mut own
     let .Some(k) = own.place(name) else { return s.var(up, name) }
     let old = own.values[k]
     // A ring of properties that name each other is worth nothing.
+    if old == BUSY_VAR { for i in 0u64..own.open.len() { if own.open[i] == k { own.ring = std.num.min(own.ring, i) } } }
     if old == MISSING || old == BUSY_VAR || deep > 40 { return .None }
     if old != OPEN_VAR { return .Some(old) }
     own.values[k] = BUSY_VAR
+    let at = own.open.len()
+    own.open.push(k)
     let v = s.settle_one(mut a, name, own.lines[k].1, mut own, up, deep)
+    own.open.truncate(at)
+    // Not even with what it wants instead.
+    if own.ring <= at { v = .None }
+    if own.ring == at { own.ring = NO_RING }
     own.values[k] = v ?? MISSING
     v
 }
@@ -790,7 +800,10 @@ fn Styles.settle_one(mut s: Styles, mut a: looks.atoms.Atoms, name: u32, text: u
     let out: Vec<u8> = []
     let src = a.text(text).to_vec()
     if !s.put_vars(mut a, src.view_of(), mut out, mut own, up, deep) { return .None }
-    .Some(a.add(trimmed(out.view_of())))
+    let done = trimmed(out.view_of())
+    let w = looks.atoms.pick("inherit unset initial", done) ?? 9
+    if w < 9 { return s.var(if w == 2 { 0 } else { up }, name) }
+    .Some(a.add(done))
 }
 
 pub fn has_var(text: [u8]) -> bool {
@@ -854,7 +867,9 @@ fn Styles.put_vars(mut s: Styles, mut a: looks.atoms.Atoms, text: [u8], mut out:
         let value: Option<u32> = .None
         if is_var {
             if name.len < 3 { return false }
-            if a.find(name) is .Some(n) { value = if own.lines.len() == 0 { s.var(up, n) } else { s.settle_var(mut a, n, mut own, up, deep + 1) } }
+            let known = a.find(name)
+            for c in name { if c == '\\' { let plain: Vec<u8> = []; looks.css.put_plain(name, mut plain); known = a.find(plain.view_of()); break } }
+            if known is .Some(n) { value = if own.lines.len() == 0 { s.var(up, n) } else { s.settle_var(mut a, n, mut own, up, deep + 1) } }
         }
         if value is .Some(v) { if out.len() + a.text(v).len > MOST_TEXT { return false }; put_apart(mut out, a.text(v)); if i < text.len && is_name(text[i]) && out.len() > 0 && is_name(out[out.len() - 1]) { out.push_bytes(b"/**/") }; continue }
         if comma == inside.len { if is_env { out.push_bytes(b"0px"); continue }; return false }

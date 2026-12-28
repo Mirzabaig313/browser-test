@@ -229,7 +229,7 @@ on a canvas, and on two (MapLibre, plotly) the page around the scene lies differ
 **Time until a page rests.** Five three.js and PlayCanvas pages, six times each, Chrome first in three of them: middle 3.3 s, Chrome 2.4 s. (3.9 and 1.9 s in the count above are of one round in which Chrome mostly came second and found the files
 closer by.) Of a page of 2.5 s the page process works about 0.5 s (aurora 1.0 to 1.4 s, there the missing JIT shows); the rest is waiting for the network. With all files on this Mac the same pages rest after 1.0 to 2.3 s, Chrome after about 1.2 s.
 In `webgpu_tsl_earth` with files from here: 0.3 s building of shaders by Metal, 0.15 s pictures, 0.66 s waiting. What was ours: pictures asked for before the first canvas was there were loaded one after the other, with the page standing still.
-They now load at the same time on every page that has the card (`join/pictures.py`, `/early`).
+They now load at the same time on every page that has the card (`join/pictures.py`, `/early`): 2.23 s before, 1.84 s after, with files from here and 0.1 s delay for each. On the real network single rounds differ by seconds, so the gain cannot be shown there.
 
 **A card that does nothing.** The virtual card of a computer at GitHub gave pictures of zeros and no error. So behind each picture that is read back the card also copies four known bytes; if they are missing, the error says that the card did not
 do its work. `mapAsync` of a page is not covered. Tests that need a real card are `ignored` in cargo and run with `checks/cards.sh`.

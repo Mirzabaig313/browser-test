@@ -201,12 +201,25 @@ fn spread(word: u8, free: f32, n: u32, back: bool) -> (f32, f32) {
     }
 }
 
+fn is_content_word(l: looks.css.Len) -> bool { l.unit == .MinContent || l.unit == .MaxContent || l.unit == .FitContent }
+
+/// The least width of a field: its own, but none if it is a share of what is around it. A field of several lines scrolls.
+fn Page.field_least(mut p: Page, b: u32, edges: f32) -> f32 needs { looks.letters.Letters } {
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    if p.t.tag(x.node) == looks.word.TEXTAREA || p.s.kept.is_share(p.s.owns[o].width) { return edges }
+    std.f32.from_bits(x.data) + edges
+}
+
 /// The least size of an item along the line when its style says `auto`: its content, but no more than it asks for.
 fn Page.least_of(mut p: Page, b: u32, o: u64, down: bool, said: f32, content: f32, max: f32) -> f32 {
     let clips = p.s.owns[o].over_x != looks.css.VISIBLE && p.s.owns[o].over_x != looks.css.CLIP
     let _ = down
-    let _ = b
-    if clips { return 0.0 }
+    let tag = p.t.tag(p.boxes[b.to_u64()].node)
+    if p.boxes[b.to_u64()].kind == .Mark {
+        // A field has no content that could scroll; a bar has none at all.
+        if tag == looks.word.PROGRESS || tag == looks.word.METER || tag == looks.word.TEXTAREA { return 0.0 }
+    } else if clips { return 0.0 }
     std.f32.min(if said >= 0.0 { std.f32.min(said, content) } else { content }, max)
 }
 
@@ -267,13 +280,16 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let is_auto = basis.unit == .Auto && !p.s.owns[e].basis_content
             let v = if is_auto { said } else { p.size_of(e, basis, h, ih) }
             let min = p.size_of(e, p.s.owns[e].min_h, h, ih)
+            // `min-content` and the like are the height of the content, also where the item scrolls.
+            let (low_word, high_word) = (is_content_word(p.s.owns[e].min_h), is_content_word(p.s.owns[e].max_h))
             let content = OPEN
-            if v < 0.0 || min < 0.0 && (p.s.owns[e].shrink > 0.0 || v < i.max) {
+            if v < 0.0 || low_word || high_word || min < 0.0 && (p.s.owns[e].shrink > 0.0 || v < i.max) {
                 // As tall as it is by itself, whatever its style says.
                 content = if x.kind == .Picture { p.picture_least(at, i.side, true) } else if is_picture { p.picture_size(at, Room { w: i.side, whole_w: w, whole_h: OPEN }, OPEN).1 } else if said >= 0.0 && p.s.owns[e].height.is_said() { p.content_height(at, mine) } else { p.height_at(at, mine) }
             }
+            if high_word && content >= 0.0 { i.max = content }
             i.base = if v >= 0.0 { v } else { content }
-            i.min = if min >= 0.0 { std.f32.max(min, ih) } else if content >= 0.0 { p.least_of(at, e, true, said, content, i.max) } else { ih }
+            i.min = if low_word { std.f32.max(content, ih) } else if min >= 0.0 { std.f32.max(min, ih) } else if content >= 0.0 { p.least_of(at, e, true, said, content, i.max) } else { ih }
         } else {
             let max = if p.s.owns[e].max_w.unit == .Auto { OPEN } else { p.width_said(at, p.s.owns[e].max_w, w, iw) }
             if max >= 0.0 { i.max = max }
@@ -291,7 +307,7 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let min = p.s.owns[e].min_w
             if min.unit == .Auto {
                 if p.s.owns[e].shrink > 0.0 || i.base < i.max {
-                    let content = if x.kind == .Picture { p.picture_least(at, tall, false) } else if is_picture { p.picture_size(at, Room { h: tall, whole_w: w, whole_h: h }, w).0 } else { p.wants(at).0 }
+                    let content = if x.kind == .Picture { p.picture_least(at, tall, false) } else if is_picture { p.picture_size(at, Room { h: tall, whole_w: w, whole_h: h }, w).0 } else if x.kind == .Flex && x.data != 0 { p.field_least(at, iw) } else { p.wants(at).0 }
                     i.min = p.least_of(at, e, false, said, content, i.max)
                 }
             } else { i.min = std.f32.max(p.width_said(at, min, w, iw), 0.0) }
@@ -329,8 +345,12 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
     let sizes: Vec<f32> = []
     let bases: Vec<f32> = []
     let last_bases: Vec<f32> = []
+    // The same from the other side, for lines that go upwards.
+    let lows: Vec<f32> = []
+    let last_ups: Vec<f32> = []
     for l in lines {
-        let (size, up, low, last_up, last_low) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        // What reaches below the common line may be less than nothing.
+        let (size, up, low, last_up, last_low) = (0.0f32, 0.0f32, -1.0e6f32, 0.0f32, 0.0f32)
         for i in l.0..l.1 {
             let x = all[i]
             if !down {
@@ -352,6 +372,8 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         sizes.push(std.f32.max(std.f32.max(size, std.f32.max(up + low, last_up + last_low)), 0.0))
         bases.push(up)
         last_bases.push(last_low)
+        lows.push(low)
+        last_ups.push(last_up)
     }
     if lines.len() == 1 && wrap == 0 {
         if across_room >= 0.0 { sizes[0] = across_room } else { sizes[0] = std.f32.max(p.hold_h(o, std.f32.max(sizes[0] + ey, p.fills(b, q.whole_h, s)), q.whole_h, ey) - ey, 0.0) }
@@ -402,7 +424,7 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let side = x.side
             if stretch && !down { side = p.hold_h(e, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), h, along(x.s)) } else if stretch { side = p.hold_w(x.b, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), w, across(x.s)) } else if x.align == 1 && down && x.auto & 12 == 0 && wrap != 0 && p.s.owns[e].width.unit == .Auto && p.boxes[c].kind != .Picture { side = p.hold_w(x.b, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), w, across(x.s)) }
             let is_firm = p.s.owns[e].grow == 0.0 && p.s.owns[e].shrink == 0.0 && p.s.owns[e].basis.unit == .Px && !p.s.owns[e].basis_content
-            let r = if down { Room { w: side, h: x.main, whole_w: w, whole_h: h, loose: (room < 0.0 || q.loose) && !is_firm && p.tall(x.b, Room { whole_w: w, whole_h: h }) < 0.0 } } else { Room { w: x.main, h: if stretch || x.fixed { side } else { OPEN }, whole_w: w, whole_h: h } }
+            let r = if down { Room { w: side, h: x.main, whole_w: w, whole_h: h, loose: (room < 0.0 || q.loose) && !is_firm && (p.s.owns[e].basis.unit != .Auto || p.s.owns[e].basis_content || p.tall(x.b, Room { whole_w: w, whole_h: h }) < 0.0) } } else { Room { w: x.main, h: if stretch || x.fixed { side } else { OPEN }, whole_w: w, whole_h: h } }
             p.lay_alone(x.b, r)
             let z = p.boxes[c]
             let side = if down { z.w } else { z.h }
@@ -416,8 +438,8 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
                 7 => open
                 2 | 4 => if back_side && wrap == 2 { open } else { 0.0 }
                 8 => open / 2.0
-                9 if !down => bases[n] - x.line - side0
-                11 => if down { open } else { sizes[n] - last_bases[n] - x.line - side0 }
+                9 if !down => if back_side { lows[n] - (side - x.line) - side0 } else { bases[n] - x.line - side0 }
+                11 => if down { open } else if back_side { sizes[n] - last_ups[n] + x.line - side - side0 } else { sizes[n] - last_bases[n] - x.line - side0 }
                 _ => 0.0
             } })
             if x.auto & 1 != 0 { at += share }

@@ -32,6 +32,9 @@ pub struct Draw {
     uses: u32 = 0
     /// Nothing is drawn: only what lies under a point is looked for.
     probe: Option<Probe> = .None
+    /// Nothing is drawn: only how far the shapes of a drawing reach is looked for. `unmoved`: the element whose own move does not count.
+    frame: Option<looks.geom.Rect> = .None
+    unmoved: u32 = 0
 }
 
 /// Only what lies inside is seen: a box with round corners, or the shape of `clip-path`.
@@ -45,7 +48,10 @@ struct State { m: looks.geom.Affine = looks.geom.Affine {}, cut: u32 = 0, cut_ou
 priv enum Phase { Gather, Backs, Floats, Text }
 
 @derive(Copy)
-priv struct Later { b: u32, z: i32, whole: bool, s: State }
+priv struct Later { b: u32, z: i32, whole: bool, s: State
+    /// Not a box but the background of a row of the table `b`, counted from 1; the groups come after the rows.
+    row: u32 = 0
+}
 
 /// A box in points of the picture, if it stands upright: then `m` is nothing, and the sides count `kx` and `ky` times.
 @derive(Copy)
@@ -234,7 +240,7 @@ fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letter
     while i < later.len() { p.late(mut d, later[i]); i += 1 }
 }
 
-fn Page.late(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters } { if x.whole { p.whole(mut d, x.b, x.s) } else { p.piece(mut d, x.b, x.s) } }
+fn Page.late(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters } { if x.row != 0 { p.row_back(mut d, x) } else if x.whole { p.whole(mut d, x.b, x.s) } else { p.piece(mut d, x.b, x.s) } }
 
 /// A box drawn whole, whose raised parts belong to a box around it.
 fn Page.piece(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
@@ -293,6 +299,9 @@ fn Page.walk(mut p: Page, mut d: Draw, b: u32, s: State, phase: Phase, mut later
     if x.kind == .Table && phase == .Backs && d.probe.is_none() { p.rows(mut d, x, s) }
     if x.kind == .Lines && phase == .Text { p.text(mut d, x, s) }
     let c = x.first
+    // Rows that are positioned lie with their cells above what stands in the flow.
+    let lifted = x.kind == .Table && p.has_lifted_rows(x.data.to_u64())
+    let (cell, group, last) = (0u64, 0u64, 0u32)
     while c != 0 {
         let k = p.s.looks[p.boxes[c.to_u64()].look.to_u64()].own.to_u64()
         let kind = p.boxes[c.to_u64()].kind
@@ -300,6 +309,28 @@ fn Page.walk(mut p: Page, mut d: Draw, b: u32, s: State, phase: Phase, mut later
         let is_out = p.boxes[c.to_u64()].is_out
         let z = p.s.owns[k].z
         let is_raised = kind != .Lines && (p.s.owns[k].position != looks.css.STATIC || p.s.owns[k].is_stack() || is_row && z.is_some())
+        let order: Option<i32> = .None
+        if lifted && !p.tables[x.data.to_u64()].captions.contains(c) {
+            let t = x.data.to_u64()
+            while cell < p.tables[t].cells.len() && p.tables[t].cells[cell].b != c { cell += 1 }
+            if cell < p.tables[t].cells.len() {
+                let r = p.tables[t].cells[cell].row
+                let of = p.group_of(t, r.to_u64(), mut group)
+                let own = p.tables[t].rows[r.to_u64()].look
+                if p.lifts(of) { order = .Some(p.own_of(of).z ?? 0) } else if p.lifts(own) { order = .Some(p.own_of(own).z ?? 0) }
+                if order is .Some(up) { if phase == .Gather && d.probe.is_none() {
+                    // Behind the first cell of each: the group, then the row.
+                    let g = (p.tables[t].rows.len() + group).to_u32() + 1
+                    if p.lifts(of) && p.tables[t].groups[group].from >= last { later.push(Later { b, z: up, whole: false, s, row: g }) }
+                    if last != r + 1 { later.push(Later { b, z: up, whole: false, s, row: r + 1 }); last = r + 1 }
+                } }
+            }
+        }
+        if order is .Some(up) { if !is_raised {
+            if phase == .Gather { later.push(Later { b: c, z: up, whole: false, s }); p.raise(mut d, c, s, mut later) }
+            c = next
+            continue
+        } }
         if is_raised {
             if phase == .Gather {
                 let to = s
@@ -351,6 +382,24 @@ fn Page.own(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Le
     let e = p.sides(x.look, x.room.whole_w)
     let r = looks.geom.Rect.sized(0.0, 0.0, x.w, x.h)
     if x.kind == .Table { let t = x.data.to_u64(); r = looks.geom.Rect.sized(0.0, p.tables[t].top, x.w, p.tables[t].high) }
+    let legend = if x.node != 0 && x.kind == .Block && p.t.tag(x.node) == looks.word.FIELDSET { p.legend_of(b) } else { 0 }
+    if legend != 0 {
+        // The frame goes through the middle of the legend and leaves it free.
+        let l = p.boxes[legend.to_u64()]
+        r.y0 += std.f32.max((l.h - e.b[0]) / 2.0, 0.0)
+        let o = p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()]
+        if e.b[0] > 0.0 && l.w > 0.0 && o.back.over(p.text_of(x.look).color) >> 24 == 0 && o.backs[0] == 0 && o.shadows == 0 {
+            let far = 100000.0f32
+            for part in [looks.geom.Rect { x0: -far, y0: -far, x1: l.x, y1: far }, looks.geom.Rect { x0: l.x + l.w, y0: -far, x1: far, y1: far }, looks.geom.Rect { x0: l.x, y0: l.y + l.h, x1: l.x + l.w, y1: far }] {
+                let one = s
+                one.cut = d.add_cut(Cut { up: s.cut, m: s.m, r: part })
+                d.reach(one.cut)
+                p.decorate(mut d, b, x.look, r, e, one, true, true)
+            }
+            d.reach(s.cut)
+            return
+        }
+    }
     d.reach(s.cut)
     p.decorate(mut d, b, x.look, r, e, s, true, true)
     let inside = shrunk(shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e.b), e.p)
@@ -664,8 +713,22 @@ fn Page.rows(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.L
             if own != 0 { let a = p.column_at(k, at); p.behind_cell(mut d, own, looks.geom.Rect { x0: a.0, y0: first.y, x1: a.1, y1: last.y + last.h }, cell, e, s) }
         }
     }
-    for i in 0u64..p.tables[k].groups.len() { let g = p.tables[k].groups[i]; if g.look != 0 { if !p.text_of(g.look).hidden { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
-    for i in 0u64..p.tables[k].rows.len() { let g = p.tables[k].rows[i]; if g.look != 0 { if !p.text_of(g.look).hidden { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
+    for i in 0u64..p.tables[k].groups.len() { let g = p.tables[k].groups[i]; if g.look != 0 { if !p.text_of(g.look).hidden && !p.lifts(g.look) { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
+    let at: u64 = 0
+    for i in 0u64..p.tables[k].rows.len() { let g = p.tables[k].rows[i]; if g.look != 0 { if !p.text_of(g.look).hidden && !p.lifts(g.look) && !p.lifts(p.group_of(k, i, mut at)) { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
+}
+
+/// The background of one row or group that is positioned.
+fn Page.row_back(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters } {
+    if x.s.ink.is_some() { return }
+    let k = p.boxes[x.b.to_u64()].data.to_u64()
+    let (i, n) = (x.row.to_u64() - 1, p.tables[k].rows.len())
+    let e = Sides { m: [0.0, 0.0, 0.0, 0.0], b: [0.0, 0.0, 0.0, 0.0], p: [0.0, 0.0, 0.0, 0.0] }
+    let (look, r) = if i < n { let g = p.tables[k].rows[i]; (g.look, looks.geom.Rect.sized(p.tables[k].left + g.x, g.y, p.tables[k].wide, g.h)) } else { let g = p.tables[k].groups[i - n]; (g.look, looks.geom.Rect.sized(p.tables[k].left + g.x, g.y, p.tables[k].wide, g.h)) }
+    if look == 0 { return }
+    if p.text_of(look).hidden { return }
+    d.reach(x.s.cut)
+    p.decorate(mut d, 0, look, r, e, x.s, true, true)
 }
 
 fn Page.has_columns(p: Page, k: u64) -> bool {
@@ -1002,7 +1065,7 @@ fn Page.show(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) nee
 }
 
 /// Ticks, dots and arrows of fields.
-fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) {
+fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
     let (w, h) = (r.w(), r.h())
     let (l, t) = (r.x0, r.y0)
     let path = looks.path.Path {}
@@ -1035,6 +1098,18 @@ fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State
             d.l.fill_box(looks.geom.Rect { x0: l, y0: m - 3.0, x1: at, y1: m + 3.0 }, looks.path.Radii.all(3.0), plain(BLUE))
             d.l.fill_box(looks.geom.Rect.sized(at - 8.0, m - 8.0, 16.0, 16.0), looks.path.Radii.all(8.0), plain(BLUE))
         }
+        HOLLOW => p.draw_slider(mut d, x, r, s)
+        COLOR => {
+            let look = p.s.looks[x.look.to_u64()]
+            let e = if look.marker != 0 { p.sides(look.marker, w).p } else { [4.0f32, 2.0, 4.0, 2.0] }
+            let at = shrunk(r, e)
+            let edge = if look.hint != 0 { p.sides(look.hint, w).b } else { [1.0f32, 1.0, 1.0, 1.0] }
+            let radii = if look.hint != 0 { p.decorate(mut d, 0, look.hint, at, p.sides(look.hint, w), s, true, true); p.radii(p.s.looks[look.hint.to_u64()].own.to_u64(), at.w(), at.h()) } else { d.l.fill_box(at, looks.path.Radii {}, plain(0xFF767676)); looks.path.Radii {} }
+            let color: u32 = 0xFF000000
+            if p.t.value(x.node, looks.word.VALUE) is .Some(v) { if v.len == 7 && v[0] == '#' { let c: u32 = 0; let good = true; for i in 1u64..7 { let k = looks.css.hex(v[i]); good = good && k < 16; c = c << 4 | k & 15 }; if good { color = 0xFF000000 | c } } }
+            d.l.place = s.m
+            d.l.fill_box(shrunk(at, edge), radii.less(edge[0], edge[1], edge[2], edge[3]), plain(color))
+        }
         BAR => {
             let part = p.share(x.node, 0.0, 1.0, 0.0)
             d.l.fill_box(looks.geom.Rect.sized(l, t, w, h), looks.path.Radii.all(h / 2.0), plain(0xFFE1E1E1))
@@ -1042,6 +1117,34 @@ fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State
         }
         _ => {}
     }
+}
+
+/// A slider that the page dresses itself: its track and its handle.
+fn Page.draw_slider(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
+    let look = p.s.looks[x.look.to_u64()]
+    let (wide, high, above) = (0.0f32, 0.0f32, 0.0f32)
+    if look.hint != 0 {
+        let (z, o) = (p.sides(look.hint, r.w()), p.own_of(look.hint))
+        let k = p.s.looks[look.hint.to_u64()].own.to_u64()
+        let bare: f32 = if o.plain_look { 0.0 } else { 16.0 }
+        wide = std.f32.max(p.size_of(k, o.width, r.w(), across(z)), std.f32.max(across(z), bare))
+        high = std.f32.max(p.size_of(k, o.height, r.h(), along(z)), std.f32.max(along(z), bare))
+        above = z.m[0]
+    }
+    let tall = high + above
+    if look.marker != 0 {
+        let z = p.sides(look.marker, r.w())
+        let k = p.s.looks[look.marker.to_u64()].own.to_u64()
+        let said = p.size_of(k, p.own_of(look.marker).height, r.h(), along(z))
+        if said >= 0.0 { tall = said }
+        let y = r.y0 + (r.h() - tall) / 2.0
+        p.decorate(mut d, 0, look.marker, looks.geom.Rect.sized(r.x0, y, r.w(), tall), z, s, true, true)
+        above += z.b[0] + z.p[0]
+    }
+    if look.hint == 0 || wide <= 0.0 || high <= 0.0 { return }
+    let at = r.x0 + (r.w() - wide) * p.share(x.node, 0.0, 100.0, 0.5)
+    let y = r.y0 + (r.h() - tall) / 2.0 + above
+    p.decorate(mut d, 0, look.hint, looks.geom.Rect.sized(at, y, wide, high), p.sides(look.hint, r.w()), s, true, true)
 }
 
 fn Page.number_at(p: Page, n: u32, name: str, or: f32) -> f32 {
@@ -1114,7 +1217,7 @@ fn Page.text(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.L
     let k = x.data.to_u64()
     d.reach(s.cut)
     if s.ink.is_none() {
-        for i in 0u64..p.lines[k].frames.len() {
+        for i in 0u64..p.lines[k].shown.to_u64() {
             let f = p.lines[k].frames[i]
             if p.text_of(f.look).hidden { continue }
             let e = p.sides(f.look, x.room.w)

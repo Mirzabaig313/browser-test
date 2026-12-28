@@ -4,11 +4,11 @@ known.txt holds two rows of bits in the order of the names: what Chrome for Test
 drawn.py --keep: prints a new second row."""
 import os,sys,re,subprocess,select,threading,collections
 W=os.environ['WORK']; H=os.path.dirname(os.path.abspath(__file__)); SHA='4ad746aa56904f76f7ae069c404c66de1e30564d'
-FOLDERS='css/css-flexbox css/css-grid css/css-tables css/CSS2 css/css-position css/css-overflow css/css-text css/selectors css/css-cascade css/css-variables css/reference css/support css/fonts fonts images common resources'.split()
+FOLDERS='css/css-flexbox css/css-grid css/css-tables css/CSS2 css/css-position css/css-overflow css/css-text css/selectors css/css-cascade css/css-variables css/reference css/support fonts images common resources'.split()
 if not os.path.exists(W+'/ref.tsv'):
     os.makedirs(W+'/wpt',exist_ok=True)
-    a=subprocess.Popen(['curl','-sSL','--fail','--max-time','900',f'https://codeload.github.com/web-platform-tests/wpt/tar.gz/{SHA}'],stdout=subprocess.PIPE)
-    b=subprocess.run(['tar','-xz','-C',W+'/wpt','--strip-components','1',*[f'wpt-{SHA}/{x}/*' for x in FOLDERS]],stdin=a.stdout)
+    a=subprocess.Popen(['curl','-sSL','--fail','--retry','5','--retry-delay','30','--max-time','900',f'https://codeload.github.com/web-platform-tests/wpt/tar.gz/{SHA}'],stdout=subprocess.PIPE)
+    b=subprocess.run(['tar','-xz','-C',W+'/wpt','--strip-components','1',*[f'wpt-{SHA}/{x}' for x in FOLDERS]],stdin=a.stdout)
     if a.wait() or b.returncode: sys.exit('Error: the tests could not be fetched')
     subprocess.run([sys.executable,'-I',H+'/list.py',W],check=True,stdout=subprocess.DEVNULL)
 L=[x.rstrip('\n').split('\t') for x in open(W+'/ref.tsv')]

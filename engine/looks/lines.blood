@@ -87,6 +87,8 @@ pub struct Lines {
     /// It has no floating boxes: then its lines may be tried at several widths.
     even: bool
     pub frames: Vec<Frame> = []
+    /// How many of the frames show. Those behind them stand on lines that `line-clamp` hides: they have a place, for scripts, and are not drawn.
+    pub shown: u32 = 0
     /// Three dots at the end of cut lines: the word, its look and place.
     pub dots: Vec<Tok> = []
     /// Its lines from the upper to the lowest.
@@ -225,6 +227,7 @@ fn Page.pen(mut p: Page, text: u32) -> Pen needs { looks.letters.Letters } {
         x.each = std.f32.max(x.each, std.f32.floor(x.each + 0.5))
         x.more = std.f32.max(m.up - x.each, 0.0)
     }
+    if p.f.said_width(face, t.size) is .Some(s) { x.each = std.f32.max(s.0, std.f32.floor(s.0 + 0.5)); x.more = s.1 }
     p.pens[k] = x
     x
 }
@@ -397,6 +400,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         if hard { to = at + 2 }
         while !hard && to < end && text[to] != ' ' && text[to] != '\t' && !marks[to] && (!back || ways[to] == level) {
             if t.word != 0.0 && is_hard_space(text, to) { break }
+            if t.break_spaces && text[to] & 0xC0 != 0x80 && looks.words.is_wide_space(looks.words.letter_before(text, to)) { break }
             // Signs that share their empty halves are pieces of their own.
             if text[to] >= 0xE1 { let (c, _) = looks.words.letter_at(text, to); let last = looks.words.letter_before(text, to); if looks.words.closes_up(last, c) || looks.words.is_wide_space(c) && !looks.words.is_wide_space(last) { break } }
             to += 1
@@ -430,7 +434,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         if hard { p.toks[z].w += t.word }
         // Where nothing else helps, a line may end after any piece.
         if t.break_word && t.wraps { p.toks[z].last_help = true }
-        if looks.words.is_wide_space(ends_with) && t.wraps && !t.break_spaces { p.toks[z].hangs = true }
+        if looks.words.is_wide_space(ends_with) && t.wraps { if !t.break_spaces { p.toks[z].hangs = true } else if to < text.len { p.toks[z].breaks = true } }
         if t.wraps && t.break_all && !is_break && to < text.len && !marks[to] && text[to] != ' ' && looks.words.parts_all(ends_with, looks.words.letter_at(text, to).0) { p.toks[z].breaks = true }
         if t.line_mode == 4 && t.wraps && to < text.len { p.toks[z].breaks = true }
         if p.toks[z].parts { let kept: u32 = if piece.len >= 12 { 4 } else { 2 }; for _ in 0..kept { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
@@ -590,8 +594,9 @@ fn Page.add_word(mut p: Page, text: [u8], look: u32, face: u32, t: looks.css.Tex
                 let two: Vec<u8> = []
                 looks.words.put_letter(p.tail, mut two)
                 // The half that is gone cannot reach over the end as well.
-                if looks.words.closes_up(p.tail, first) && p.toks[n - 1].shuts > 0 { p.toks[n - 1].shuts -= 1 }
-                p.toks[n - 1].w += if looks.words.closes_up(p.tail, first) { -0.5 * t.size } else { p.f.pair(h, two, text[0..k]) * t.size }
+                let shares = looks.words.closes_up(p.tail, first) && p.fills_square(h, two.view_of()) && p.fills_square(h, text[0..k])
+                if shares && p.toks[n - 1].shuts > 0 { p.toks[n - 1].shuts -= 1 }
+                p.toks[n - 1].w += if shares { -0.5 * t.size } else { p.f.pair(h, two, text[0..k]) * t.size }
             }
         }
         let at = text.len - 1
@@ -605,6 +610,12 @@ fn Page.add_word(mut p: Page, text: [u8], look: u32, face: u32, t: looks.css.Tex
         p.whole_text.push_bytes(text)
     }
     p.toks.push(Tok { kind: WORD, look, a, level, w, parts, shuts: if level % 2 == 0 { looks.words.empty_halves(p.tail) } else { 0 }, east: looks.words.is_east(looks.words.letter_at(text, 0).0) })
+}
+
+/// Is this sign as wide as it is tall? In Korean fonts and some others it is narrower, and has no empty half to give.
+fn Page.fills_square(mut p: Page, h: looks.letters.How, one: [u8]) -> bool needs { looks.letters.Letters } {
+    let w = p.f.word(h, one)
+    std.f32.abs(p.f.all[w.to_u64()].w - 1.0) < 0.004
 }
 
 // Sizes.
@@ -623,7 +634,19 @@ pub fn Page.sides(p: Page, look: u32, whole: f32) -> Sides {
         let l = p.s.owns[o].padding[i]
         if l.v != 0.0 || l.unit == .Calc { x.p[i] = std.f32.max(p.s.kept.steps(l, whole), 0.0) }
     }
+    let bars = if p.s.owns[o].gutter > 0 { p.bars(look) } else { 0 }
+    if bars > 0 {
+        let end = if p.text_of(look).rtl { 3u64 } else { 1 }
+        x.p[end] += BAR_WIDE
+        if bars > 1 { x.p[4 - end] += BAR_WIDE }
+    }
     x
+}
+
+/// At how many sides a box keeps room for a bar to scroll with. The window does it for the whole page.
+pub fn Page.bars(p: Page, look: u32) -> u8 {
+    let o = p.own_of(look)
+    if p.f.is_linux() && look != p.boxes[p.root.to_u64()].look && o.over_y != looks.css.VISIBLE && o.over_y != looks.css.CLIP && o.bar != 2 { o.gutter } else { 0 }
 }
 
 /// The width an element adds where it opens or closes.
@@ -778,28 +801,71 @@ fn Page.lay_lines(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
     let t = p.text_of(p.lines[k].look)
     let h = p.set_lines(b, q, q.w, mut fl, ox, oy)
     let count = p.lines[k].count
-    if t.balance && !beside && p.lines[k].even && count > 1 && count < 7 {
-        let (low, high) = (q.w / 2.0, q.w)
-        while high - low > 1.0 {
-            let middle = (low + high) / 2.0
-            let _ = p.set_lines(b, q, middle, mut fl, ox, oy)
-            if p.lines[k].count > count { low = middle } else { high = middle }
+    if (t.balance && count < 7 || t.pretty && p.ends_alone(k)) && !beside && p.lines[k].even && count > 1 {
+        // Few lines are made as equal as they can be; else only the last four, so that no short word stands alone at the end.
+        let from = if t.balance || p.lines[k].rows.len() < 5 { p.lines[k].at } else { p.lines[k].rows[p.lines[k].rows.len() - 5].to }
+        if p.even_lines(k, q.w, from, t.pretty) { h = p.set_lines(b, q, q.w, mut fl, ox, oy) } else if t.balance {
+            let (low, high) = (q.w / 2.0, q.w)
+            while high - low > 1.0 {
+                let middle = (low + high) / 2.0
+                let _ = p.set_lines(b, q, middle, mut fl, ox, oy)
+                if p.lines[k].count > count { low = middle } else { high = middle }
+            }
+            h = p.set_lines(b, q, high, mut fl, ox, oy)
         }
-        h = p.set_lines(b, q, high, mut fl, ox, oy)
-    }
-    if t.pretty && !beside && p.lines[k].even && count > 1 && count < 200 && p.ends_alone(k) {
-        // The widest limit that brings a second word down and needs no line more.
-        let (low, high) = (q.w * 0.6, q.w)
-        while high - low > 1.0 {
-            let middle = (low + high) / 2.0
-            let _ = p.set_lines(b, q, middle, mut fl, ox, oy)
-            if p.lines[k].count > count || !p.ends_alone(k) { low = middle } else { high = middle }
-        }
-        h = p.set_lines(b, q, low, mut fl, ox, oy)
-        if p.lines[k].count > count || p.ends_alone(k) { h = p.set_lines(b, q, q.w, mut fl, ox, oy) }
     }
     let x = b.to_u64()
     p.boxes[x].h = if q.h >= 0.0 { q.h } else { h }
+}
+
+/// A place where a line may begin: the piece, how far the text before it reaches, with and without the spaces at its end, and how many spaces there are.
+@derive(Copy)
+priv struct Start { piece: u32, x: f32, end: f32, blanks: u32 }
+
+/// Finds the lines whose empty ends, each times itself, make the least sum, and puts where they begin into `stops`.
+/// `last_free`: the end of the last line does not count, but at least two words stand there. False: the lines stay as they are.
+fn Page.even_lines(mut p: Page, k: u64, room: f32, from: u32, last_free: bool) -> bool {
+    p.stops.clear()
+    let (at, end) = (p.lines[k].at, p.lines[k].at + p.lines[k].len)
+    let x = if from == at { p.s.kept.steps(p.text_of(p.lines[k].look).indent, room) } else { 0.0 }
+    let all: Vec<Start> = [Start { piece: from, x: 0.0, end: 0.0, blanks: 0 }]
+    let (solid, blanks, inner) = (x, 0u32, 0u32)
+    for i in from..end {
+        let c = p.toks[i.to_u64()]
+        if c.idle || c.kind == ASIDE { continue }
+        if c.soft || c.tab || c.kind == LINE_END && i + 1 < end || all.len() > 250 { return false }
+        if c.kind == LINE_END { continue }
+        if c.kind == BLANK || c.kind == SPACE { if x > 0.0 { x += c.w }; blanks += 1 } else { x += c.w; if c.w > 0.0 { solid = x; inner = blanks } }
+        if c.breaks && i + 1 < end { all.push(Start { piece: i + 1, x, end: solid, blanks }) }
+    }
+    all.push(Start { piece: end, x, end: solid, blanks: inner })
+    let n = all.len()
+    if n < 3 { return false }
+    // A last line that is not so short stays.
+    if last_free { let r = p.lines[k].rows[p.lines[k].rows.len() - 2].to; for a in all { if a.piece == r && solid - a.x > room / 3.0 { return false } } }
+    let best: Vec<(f32, u64)> = Vec.filled(n, (OPEN, 0))
+    best[0] = (0.0, 0)
+    for e in 1u64..n {
+        let a = e
+        while a > 0 {
+            a -= 1
+            let free = room - (all[e].end - all[a].x)
+            if free < -0.01 { break }
+            let is_last = e == n - 1 && last_free
+            if best[a].0 < 0.0 || is_last && all[e].blanks == all[a].blanks { continue }
+            let cost = best[a].0 + (if is_last { 0.0 } else { free * free })
+            if best[e].0 < 0.0 || cost < best[e].0 { best[e] = (cost, a) }
+        }
+    }
+    if best[n - 1].0 < 0.0 { return false }
+    let e = n - 1
+    while e > 0 { e = best[e].1; p.stops.push(all[e].piece) }
+    // The lines before them stay as they are.
+    for i in 0u64..p.lines[k].rows.len() {
+        let to = p.lines[k].rows[i].to
+        if to < from { p.stops.push(to) }
+    }
+    true
 }
 
 /// Is there only one word in the last line?
@@ -818,6 +884,9 @@ fn Page.ends_alone(p: Page, k: u64) -> bool {
 fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: f32, oy: f32) -> f32 needs { looks.letters.Letters } {
     let k = p.boxes[b.to_u64()].data.to_u64()
     let widest = std.f32.min(q.w, limit)
+    // Boxes among the text have lines of their own, so the list is taken away first.
+    let stops = p.stops.clone()
+    p.stops.clear()
     let tongue: Vec<u8> = []
     if p.text_of(p.lines[k].look).parted || p.whole_words.len() > 0 {
         tongue.push_bytes(p.tongue_of(b))
@@ -857,11 +926,14 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
     let (y, i, count) = (0.0f32, at, 0u32)
     let waiting: Vec<u64> = []
     let placed: u64 = at
+    // The height, and how many frames there are, up to the last line that shows.
+    let (closed, seen_y, shown) = (false, 0.0f32, 0u32)
     while i < end {
         let (after, slot, rounds, to, tall) = (y, Slot {}, 0u32, i, least)
         let was: Vec<Level> = if fl.reaches(y + oy) { open.clone() } else { [] }
         let r = Set { solid: false }
         let cut = false
+        let have = p.lines[k].frames.len()
         loop {
         // Which pieces stand on this line, and beside which floating boxes.
         loop {
@@ -871,7 +943,9 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
             let (solid, last_break, last_help, j, next_slot) = (0.0f32, 0u64, 0u64, i, false)
             let room = std.f32.min(slot.right - slot.left, limit)
             let run = Span {}
-            while j < end {
+            let stop = end
+            for s in stops { if s.to_u64() > i && s.to_u64() < stop { stop = s.to_u64() } }
+            while j < stop {
                 let c = p.toks[j]
                 if c.kind != ASIDE && !c.idle { x = run.at(x, c) }
                 if c.idle { j += 1; continue }
@@ -913,7 +987,7 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
             after = slot.next - oy
         }
         while to < end && p.toks[to].kind == CLOSES { to += 1 }
-        cut = clamp > 0 && clamp == p.lines[k].rows.len() + 1
+        cut = clamp > 0 && !closed && clamp == p.lines[k].rows.len() + 1
         r = p.one_line(b, k, i, to, sizes, at, slot.y - oy, slot.left - ox, slot.right - slot.left, whole, q.whole_h, mut open, mut all, cut, to == end, pen, t)
         // A line that is taller than was thought may meet more floating boxes: then it is made again.
         if r.solid && r.h > tall + 0.01 && rounds < 200 && fl.reaches(y + oy) {
@@ -922,7 +996,6 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
                 tall = r.h
                 after = slot.y - oy
                 open = was.clone()
-                let have = if p.lines[k].rows.len() > 0 { p.lines[k].rows[p.lines[k].rows.len() - 1].frames.to_u64() } else { 0 }
                 p.lines[k].frames.truncate(have)
                 continue
             }
@@ -931,19 +1004,33 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
         }
         count += 1
         if r.solid {
+            y = slot.y - oy + r.h
+        }
+        if r.solid && !closed {
             if first_line == NO_LINE { first_line = r.line }
             last_line = r.line
-            y = slot.y - oy + r.h
             let frames = p.lines[k].frames.len().to_u32()
             p.lines[k].rows.push(LineAt { to: to.to_u32(), frames, y: slot.y - oy, h: r.h })
             far = std.f32.max(far, r.right)
             down = std.f32.max(down, y)
         }
+        let was_i = i
         i = to
         for j in waiting { p.put_float(p.toks[j].a, sizes[j - at], y + oy, mut fl, ox, oy, whole) }
         waiting.clear()
-        if cut { for j in to..end { p.toks[j].gone = true; if p.toks[j].kind == ATOM { p.boxes[p.toks[j].a.to_u64()].x = -1.0e6 } }; break }
+        // The lines behind the last one that shows keep their places, but nothing of them is drawn or counted.
+        if closed {
+            let shows = p.own_of(block).over_y == looks.css.VISIBLE
+            for j in was_i..to {
+                p.toks[j].gone = true
+                // Where nothing cuts the block off, a box among the hidden text must not show.
+                if shows && p.toks[j].kind == ATOM { p.boxes[p.toks[j].a.to_u64()].x = -1.0e6 }
+            }
+        }
+        if cut { closed = true; seen_y = y; shown = p.lines[k].frames.len().to_u32() }
     }
+    if closed { y = seen_y } else { shown = p.lines[k].frames.len().to_u32() }
+    p.lines[k].shown = shown
     p.lines[k].count = count
     let x = b.to_u64()
     p.boxes[x].line = first_line

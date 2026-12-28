@@ -438,7 +438,9 @@ fn Page.probe_box(p: Page, mut d: Draw, x: Box, s: State) {
 
 fn Page.probe_lines(p: Page, mut d: Draw, x: Box, s: State) {
     let .Some(q) = d.probe else { return }
-    for f in p.lines[x.data.to_u64()].frames {
+    let k = x.data.to_u64()
+    for i in 0u64..p.lines[k].shown.to_u64() {
+        let f = p.lines[k].frames[i]
         if f.node == 0 { continue }
         let t = p.text_of(f.look)
         if !t.hidden && !t.untouched && d.is_hit(q, s.m, looks.geom.Rect.sized(f.x, f.y, f.w, f.h), s.cut) { q.found = f.node }

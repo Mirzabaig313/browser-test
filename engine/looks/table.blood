@@ -21,6 +21,7 @@ pub struct Table {
     columns: Vec<u32> = []
     column_groups: Vec<Group> = []
     pub captions: Vec<u32> = []
+    look: u32 = 0
     is_loose: bool = false
     /// For each column, up to which row a cell from above reaches.
     taken: Vec<u32> = []
@@ -171,11 +172,11 @@ fn Page.halved(mut p: Page, look: u32, own: looks.css.Own, w: [f32; 4]) -> u32 {
 
 /// What each column asks for. `fixed` and `share`: `OPEN` if nothing is said.
 @derive(Copy)
-priv struct Column { min: f32 = 0.0, max: f32 = 0.0, fixed: f32 = OPEN, share: f32 = OPEN }
+priv struct Column { min: f32 = 0.0, max: f32 = 0.0, fixed: f32 = OPEN, share: f32 = OPEN, sides: f32 = 0.0 }
 
 fn Column.set(mut c: Column, l: looks.css.Len, sides: f32) {
     if l.unit == .Px && l.v > 0.0 { c.fixed = std.f32.max(c.fixed, l.v + sides) }
-    if l.unit == .P && l.v > 0.0 { c.share = std.f32.max(c.share, l.v) }
+    if l.unit == .P && l.v > 0.0 && l.v > c.share { c.share = l.v; c.sides = sides }
 }
 
 fn Page.table_columns(mut p: Page, k: u64, is_fixed: bool) -> Vec<Column> needs { looks.letters.Letters } {
@@ -193,6 +194,8 @@ fn Page.table_columns(mut p: Page, k: u64, is_fixed: bool) -> Vec<Column> needs 
         let o = p.s.looks[look.to_u64()].own.to_u64()
         let sides = if p.s.owns[o].border_box { 0.0 } else { across(p.sides(look, 0.0)) }
         let l = p.s.owns[o].width
+        // Never narrower than its edges.
+        if p.s.owns[o].border_box && l.unit == .Px && l.v > 0.0 { l.v = std.f32.max(l.v, across(p.sides(look, 0.0))) }
         let (min, max) = if is_fixed { (0.0f32, 0.0f32) } else { p.wants(c.b) }
         let limit = p.s.owns[o].max_w
         if limit.unit == .Px { max = std.f32.max(std.f32.min(max, limit.v + sides), min) }
@@ -268,12 +271,15 @@ fn Page.table_gaps(p: Page, k: u64, n: u64) -> f32 { if n == 0 { 0.0 } else { p.
 /// Without border and padding, which are added outside.
 fn Page.table_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
     let k = p.boxes[b.to_u64()].data.to_u64()
-    let w = p.table_columns(k, p.is_fixed_table(b))
+    let is_fixed = p.is_fixed_table(b)
+    let w = p.table_columns(k, is_fixed)
     let gaps = p.table_gaps(k, w.len())
     let (min, max, by_share) = (gaps, gaps, 0.0f32)
     // Columns with a share need the whole to be wide enough for the share to hold.
     for c in w { min += c.min; max += c.max; if c.share > 0.0 { by_share = std.f32.max(by_share, c.max / c.share) } }
     for i in 0u64..p.tables[k].captions.len() { let c = p.tables[k].captions[i]; min = std.f32.max(min, p.outer_wants(c).0) }
+    // A fixed table that is a share of what is around it takes all it can get.
+    if is_fixed && p.s.kept.is_share(p.s.owns[p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()].width) { max = 100000.0 }
     (min, std.f32.max(max, std.f32.min(by_share, 100000.0)))
 }
 
@@ -286,6 +292,36 @@ fn Page.caption(mut p: Page, c: u32, y: f32, w: f32) -> f32 needs { looks.letter
     p.boxes[c.to_u64()].x = s.m[3] + dx
     p.boxes[c.to_u64()].y = y + s.m[0] + dy
     y + s.m[0] + p.boxes[c.to_u64()].h + s.m[2]
+}
+
+/// Shares `more` height out to the rows: first to those that ask for a share of `whole`, then to those that say no height,
+/// each by its own height; to empty ones only if all others say theirs.
+fn Page.spread_rows(p: Page, k: u64, mut tall: Vec<f32>, more: f32, whole: f32) {
+    let rows = tall.len()
+    if rows == 0 { return }
+    // For each row: 0 it says nothing, 1 a length, 2 a share.
+    let says: Vec<u8> = Vec.filled(rows, 0)
+    let part: Vec<f32> = Vec.filled(rows, 0.0)
+    for r in 0u64..rows { let l = p.tables[k].rows[r].look; if l != 0 { p.note_height(p.own_of(l).height, r, mut says, mut part) } }
+    for c in p.tables[k].cells { if c.rows == 1 { p.note_height(p.own_of(p.boxes[c.b.to_u64()].look).height, c.row.to_u64(), mut says, mut part) } }
+    let more = more
+    for r in 0u64..rows { if says[r] == 2 && more > 0.0 { let by = std.f32.min(std.f32.max(whole * part[r] - tall[r], 0.0), more); tall[r] += by; more -= by } }
+    if more <= 0.0 { return }
+    // Rounds: rows with content that say nothing, empty ones that say nothing, all rows.
+    for round in 0u8..3 {
+        let (sum, n) = (0.0f32, 0u32)
+        for r in 0u64..rows { if fits_round(round, says[r], tall[r]) { sum += tall[r]; n += 1 } }
+        if n == 0 { continue }
+        for r in 0u64..rows { if fits_round(round, says[r], tall[r]) { tall[r] += if sum > 0.0 { more * tall[r] / sum } else { more / n.to_f32() } } }
+        return
+    }
+}
+
+fn fits_round(round: u8, says: u8, tall: f32) -> bool { round == 2 || says == 0 && (tall > 0.0) == (round == 0) }
+
+fn Page.note_height(p: Page, l: looks.css.Len, r: u64, mut says: Vec<u8>, mut part: Vec<f32>) {
+    if !l.is_said() || r >= says.len() { return }
+    if p.s.kept.is_share(l) { let v = p.s.kept.steps(l, 1000.0) / 1000.0; if v > 0.0 { says[r] = 2; part[r] = std.f32.max(part[r], v) } } else if says[r] == 0 && p.s.kept.steps(l, 0.0) > 0.0 { says[r] = 1 }
 }
 
 fn Page.lay_table(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
@@ -352,11 +388,7 @@ fn Page.lay_table(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } 
     for t in tall { total += t }
     high += total
     let want = if q.h >= 0.0 { q.h } else { p.hold_h(o, 0.0, q.whole_h, frame) }
-    if want > high {
-        let more = want - high
-        for r in 0u64..rows { tall[r] += if total > 0.0 { more * tall[r] / total } else { more / rows.to_f32() } }
-        high = want
-    }
+    if want > high { p.spread_rows(k, mut tall, want - high, want - high + total); high = want }
     let y = top + s.b[0] + s.p[0] + out_y
     for r in 0u64..rows { p.tables[k].rows[r].y = y; p.tables[k].rows[r].x = 0.0; p.tables[k].rows[r].h = tall[r]; y += tall[r] + gap_y }
 
@@ -407,27 +439,46 @@ fn Page.move_rows(mut p: Page, k: u64, w: f32) {
         let g = p.tables[k].groups[i]
         p.tables[k].groups[i].x = 0.0
         if g.look == 0 { continue }
-        let (dx, dy) = p.moved(g.look, w, OPEN)
+        let (dx, dy) = p.moved(g.look, w, p.said_height(p.tables[k].look))
         if dx == 0.0 && dy == 0.0 { continue }
         any = true
         p.tables[k].groups[i].x = dx
         p.tables[k].groups[i].y += dy
         for r in g.from.to_u64()..g.to.to_u64() { p.tables[k].rows[r].x = dx; p.tables[k].rows[r].y += dy }
     }
+    let at: u64 = 0
     for r in 0u64..p.tables[k].rows.len() {
         let l = p.tables[k].rows[r].look
         if l == 0 { continue }
-        let (dx, dy) = p.moved(l, w, OPEN)
+        let (dx, dy) = p.moved(l, w, p.said_height(p.group_of(k, r, mut at)))
         if dx != 0.0 || dy != 0.0 { any = true; p.tables[k].rows[r].x += dx; p.tables[k].rows[r].y += dy }
     }
     for i in 0u64..p.tables[k].cells.len() {
         let c = p.tables[k].cells[i]
         let j = c.b.to_u64()
-        let (dx, dy) = p.moved(p.boxes[j].look, w, OPEN)
+        let (dx, dy) = p.moved(p.boxes[j].look, w, p.said_height(p.tables[k].rows[c.row.to_u64()].look))
         if any { let r = p.tables[k].rows[c.row.to_u64()]; dx += r.x; dy += r.y - p.boxes[j].y }
         p.boxes[j].x += dx
         p.boxes[j].y += dy
     }
+}
+
+/// The height in points that a style says, for shares of it.
+fn Page.said_height(p: Page, look: u32) -> f32 { let l = p.own_of(look).height; if look != 0 && l.unit == .Px { l.v } else { OPEN } }
+
+/// The look of the group that the row `r` stands in, or 0. `at`: where to go on looking; rows are asked for in their order.
+fn Page.group_of(p: Page, k: u64, r: u64, mut at: u64) -> u32 {
+    while at < p.tables[k].groups.len() && p.tables[k].groups[at].to.to_u64() <= r { at += 1 }
+    if at < p.tables[k].groups.len() && p.tables[k].groups[at].from.to_u64() <= r { p.tables[k].groups[at].look } else { 0 }
+}
+
+/// Does the look of a row or a group lift it above what stands in the flow?
+fn Page.lifts(p: Page, look: u32) -> bool { look != 0 && p.own_of(look).position != looks.css.STATIC }
+
+fn Page.has_lifted_rows(p: Page, k: u64) -> bool {
+    for g in p.tables[k].groups { if p.lifts(g.look) { return true } }
+    for r in p.tables[k].rows { if p.lifts(r.look) { return true } }
+    false
 }
 
 /// The row or the group that boxes out of the flow in the cell `c` are placed in, seen from the table.
@@ -469,7 +520,8 @@ fn Page.shift_inside(mut p: Page, b: u32, by: f32) {
     p.boxes[b.to_u64()].over_y = std.f32.max(p.boxes[b.to_u64()].over_y + more, p.boxes[b.to_u64()].h)
 }
 
-fn said_width(c: Column, room: f32) -> f32 { if c.fixed >= 0.0 { c.fixed } else if c.share >= 0.0 { c.share * room } else { OPEN } }
+/// In a fixed table the edges of a cell come on top of its share.
+fn said_width(c: Column, room: f32) -> f32 { if c.fixed >= 0.0 { c.fixed } else if c.share >= 0.0 { c.share * room + c.sides } else { OPEN } }
 
 fn goal_width(c: Column, step: u8, room: f32) -> f32 { if c.share >= 0.0 { if step == 0 { c.share * room } else { OPEN } } else if c.fixed >= 0.0 { if step == 1 { c.fixed } else { OPEN } } else if step == 2 { c.max } else { OPEN } }
 

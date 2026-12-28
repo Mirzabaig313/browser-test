@@ -247,6 +247,14 @@ white letters). Measured, not taken from its code.
 
 No wrong results of the compiler were found.
 
+## On Linux
+
+- The fonts are those that Chrome takes there: Liberation for the usual names, DejaVu for the system's own font, Noto for other scripts, by the table `LINUX` in `letters.blood`.
+- `owl_letters_ready()` lists the folders of fonts and opens what is needed often. Call it before the process gives up its right to open files.
+- Fields are as wide as the font says (its average width), and a bar to scroll with takes 15 points where `scrollbar-gutter` asks for it. On macOS it lies over the page.
+- `checks/drawn/known.txt` is from a Mac. On Linux about 60 of its tests fail because of other fonts, with the old layout as well as with the new one: compare
+  two states of the layout on the same system, not one with that list.
+
 ## Not done
 
 - `filter` other than `blur`, and `backdrop-filter`; borders `groove` and `ridge` as two halves, `double` around round corners,

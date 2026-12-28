@@ -606,7 +606,7 @@ fn Page.across_tiles(mut p: Page, x: Plan, gap: f32, depth: u32) -> Vec<Tile> ne
         let e = p.s.looks[p.boxes[t.b.to_u64()].look.to_u64()].own.to_u64()
         let own = p.gap_of(t.b, e, true, 0.0)
         let inner = p.plan(t.b, OPEN, OPEN, own, p.gap_of(t.b, e, false, 0.0))
-        p.tiles_across(mut inner)
+        p.tiles_across(mut inner, OPEN, 0.0)
         for i in 0u64..inner.tiles.len() { inner.tiles[i].least = inner.tiles[i].min }
         for z in p.across_tiles(inner, own, depth + 1) {
             let y = asked_of(z, 0, z.c == 0, z.c + z.cn == n, before, after, (own - gap) / 2.0)
@@ -667,20 +667,29 @@ fn Page.area_of(mut p: Page, x: Plan, b: u32, c: u32, o: u64, e: u64, w: f32, h:
 fn track_at(x: Plan, side: u64, i: u64) -> (f32, f32) { let t = if side == 0 { x.rows[i] } else { x.columns[i] }; (t.at, t.base) }
 
 /// What the items ask for across.
-fn Page.tiles_across(mut p: Page, mut x: Plan) needs { looks.letters.Letters } {
+fn Page.tiles_across(mut p: Page, mut x: Plan, h: f32, gap_y: f32) needs { looks.letters.Letters } {
     for i in 0u64..x.tiles.len() {
         let b = x.tiles[i].b
+        // Rows of a height that is known: a picture in them may get its width from it.
+        let tall = std.f32.max(gap_y * (x.tiles[i].rn - 1).to_f32(), 0.0)
+        for j in x.tiles[i].r..x.tiles[i].r + x.tiles[i].rn {
+            let t = x.rows[j.to_u64()]
+            if t.min != FIX || t.max != FIX || h < 0.0 && (p.s.kept.is_share(t.low) || p.s.kept.is_share(t.high)) { tall = OPEN; break }
+            tall += p.definite(t, h)
+        }
+        p.boxes[b.to_u64()].area = tall
         let e = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
         let w = p.outer_wants(b)
         let m = x.tiles[i].s.m[1] + x.tiles[i].s.m[3]
         x.tiles[i].min = w.0
         x.tiles[i].max = w.1
-        let clips = p.s.owns[e].over_x != looks.css.VISIBLE && p.s.owns[e].over_x != looks.css.CLIP
+        let clips = p.s.owns[e].over_x != looks.css.VISIBLE && p.s.owns[e].over_x != looks.css.CLIP || p.t.tag(p.boxes[b.to_u64()].node) == looks.word.TEXTAREA
         // Over several tracks with one of `fr` there is no least size by content.
         let (auto, fr) = (false, false)
         for j in x.tiles[i].c..x.tiles[i].c + x.tiles[i].cn { let t = x.columns[j.to_u64()]; auto = auto || t.min == BY_AUTO; fr = fr || t.max == FR }
         let none = clips || !auto || (fr && x.tiles[i].cn > 1)
-        x.tiles[i].least = if p.s.owns[e].min_w.unit == .Auto && none { m + across(x.tiles[i].s) } else { w.0 }
+        let edges = across(x.tiles[i].s)
+        x.tiles[i].least = if p.s.owns[e].min_w.unit == .Auto && none { m + edges } else if p.s.owns[e].min_w.unit != .Auto && p.s.owns[e].open_w() { std.f32.min(m + std.f32.max(p.width_said(b, p.s.owns[e].min_w, OPEN, edges), edges), w.0) } else { w.0 }
     }
 }
 
@@ -688,7 +697,7 @@ fn Page.grid_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Lett
     let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
     let gap = p.gap_of(b, o, true, 0.0)
     let x = p.plan(b, OPEN, OPEN, gap, 0.0)
-    p.tiles_across(mut x)
+    p.tiles_across(mut x, OPEN, p.gap_of(b, o, false, 0.0))
     let tiles = p.across_tiles(x, gap, 0)
     p.size_tracks(mut x.columns, tiles, true, OPEN, gap, true, false)
     let min = tracks_sum(x.columns, gap)
@@ -712,7 +721,7 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
     let (mine_x, mine_y) = match p.subs.lookup(b) { .Some(z) => if z.up == me.up { (z.columns == 0 || z.x.len() != x.columns.len(), z.rows == 0) } else { (true, true) }, .None => (true, true) }
     let known_y = !mine_y && (match p.subs.lookup(b) { .Some(z) => z.y.len() == x.rows.len(), .None => false })
     if mine_x {
-        p.tiles_across(mut x)
+        p.tiles_across(mut x, h, gap_y)
         let tiles = p.across_tiles(x, gap_x, 0)
         p.size_tracks(mut x.columns, tiles, true, w, gap_x, false, justify < 2)
         let _ = set_tracks(mut x.columns, w, gap_x, justify)
@@ -734,7 +743,7 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         let auto = p.s.owns[e].margin[1].unit == .Auto || p.s.owns[e].margin[3].unit == .Auto
         let is_picture = kind == .Picture || kind == .Mark
         let stretches = p.s.owns[e].open_w() && !auto && (word == 1 || word == 0 && (!is_picture || p.s.owns[e].soft & 1 != 0) && (p.s.owns[e].ratio == 0.0 || !p.s.owns[e].height.is_said()))
-        let v = if stretches { p.hold_w(c, room, aw, across(z)) } else { p.fit_width(c, aw, h, room) }
+        let v = if stretches { p.hold_w(c, room, aw, across(z)) } else { p.fit_width(c, aw, if p.boxes[c.to_u64()].area >= 0.0 { p.boxes[c.to_u64()].area } else { h }, room) }
         widths.push(v)
         let (shares_x, shares_y) = match p.subs.lookup(c) { .Some(z) => (z.columns > 0, z.rows > 0), .None => (false, false) }
         if shares_x { p.give_tracks(t, x.columns, true) }
@@ -789,6 +798,8 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         if p.s.owns[o].ratio > 0.0 { ih = std.f32.max(ih, p.by_ratio_h(b, q.w, q.whole_w) - ey) }
         // A least height gives the rows more room.
         if ih > end + 0.01 && mine_y { p.size_tracks(mut x.rows, down, false, ih, gap_y, false, align < 2); let _ = set_tracks(mut x.rows, ih, gap_y, align) }
+        // A gap that is a share of the height counts now that this is known; the height stays.
+        if mine_y && p.s.kept.is_share(p.s.owns[o].gap_y) { let _ = set_tracks(mut x.rows, ih, p.gap_of(b, o, false, ih), align) }
     }
     let (left, top) = (s.b[3] + s.p[3], s.b[0] + s.p[0])
     let (line, last_line, far, low) = (NO_LINE, NO_LINE, 0.0f32, 0.0f32)
@@ -814,11 +825,13 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let wide = p.side_word(o, e, true, rtl, p.text_of(look).rtl, 0.0)
             if p.s.owns[e].width.is_said() || p.s.owns[e].max_w.is_said() || wide < 2 { r.h = OPEN } else { r.w = p.by_ratio_w(t.b, r.h, aw) }
         }
+        // A picture that is as tall as its rows is as wide as its shape says, unless its columns decide that too.
+        if p.boxes[c].kind == .Picture && r.h >= 0.0 && p.picture_ratio(t.b) > 0.0 && p.s.owns[e].open_w() && p.side_word(o, e, true, rtl, p.text_of(look).rtl, 0.0) != 1 { r.w = p.picture_size(t.b, Room { h: r.h, whole_w: aw, whole_h: ah }, OPEN).0 }
         p.lay_alone(t.b, r)
         let y = p.boxes[c]
         let free = aw - y.w - z.m[1] - z.m[3]
         let side = p.side_word(o, e, true, rtl, p.text_of(look).rtl, free)
-        let px = if m[3].unit == .Auto || m[1].unit == .Auto { p.across_at(look, z, free, rtl, 0) } else { z.m[3] + (match side { 3 | 11 => if rtl { 0.0 } else { free }, 8 => free / 2.0, _ => if rtl { free } else { 0.0 } }) }
+        let px = if m[3].unit == .Auto || m[1].unit == .Auto { p.across_at(look, z, free, rtl, 0, 0) } else { z.m[3] + (match side { 3 | 11 => if rtl { 0.0 } else { free }, 8 => free / 2.0, _ => if rtl { free } else { 0.0 } }) }
         let ax = if rtl { w - ax - aw } else { ax }
         let free = ah - y.h - z.m[0] - z.m[2]
         word = p.side_word(o, e, false, false, false, free)

@@ -133,3 +133,38 @@ test "wide blurs are worked out small and look the same" {
     for i in 0u64..area { let v = (255 - (points[i] & 255)).to_i32() - (full[i] >> 24).to_i32(); worst = std.num.max(worst, if v < 0 { -v } else { v }) }
     assert worst <= 3
 }
+
+test "`<use>` takes a part from another file of the website, and none from elsewhere" {
+    provide { looks.letters.Letters } {
+        for (name, asks) in [("a.svg#k", true), ("//x.y/a.svg#k", false), ("https://x.y/a.svg#k", false), ("#k", false)] {
+            let t = looks.tree.Tree.new()
+            let html = t.element(.Html, "html")
+            let _ = t.put(looks.tree.PAGE, html, 0)
+            let svg = t.element(.Svg, "svg")
+            let u = t.element(.Svg, "use")
+            t.set_attr(u, "href", name)
+            let _ = t.put(svg, u, 0)
+            let _ = t.put(html, svg, 0)
+            let s = looks.css.Styles.new(looks.css.Screen { w: 40.0, h: 20.0 }, mut t)
+            s.sheets.add("svg{display:block;width:40px;height:20px}", 0, 1, 0, mut t.atoms)
+            let p = looks.lay.Page.new(move t, move s)
+            let _ = p.rect(svg)
+            assert p.wanted.len() == (if asks { 1 } else { 0 })
+            if !asks { continue }
+            let root = p.t.top()
+            let file = p.t.element(.Svg, "svg")
+            let r = p.t.element(.Svg, "rect")
+            for a in [("id", "k"), ("width", "10"), ("height", "10"), ("fill", "#f00")] { p.t.set_attr(r, a.0, a.1) }
+            let _ = p.t.put(file, r, 0)
+            let _ = p.t.put(root, file, 0)
+            let _ = p.give_drawing(p.wanted[0], root)
+            let d = Draw {}
+            p.draw(mut d, 40, 20, 0.0, 0.0)
+            let points: Vec<u32> = Vec.filled(800, 0)
+            let b = looks.band.Brush {}
+            let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+            assert points[5 * 40 + 5] == 0xFF0000FF
+            assert points[5 * 40 + 15] == 0xFFFFFFFF
+        }
+    }
+}

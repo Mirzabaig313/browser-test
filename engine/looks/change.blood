@@ -483,6 +483,7 @@ pub fn Page.rect(mut p: Page, n: u32) -> Option<looks.geom.Rect> needs { looks.l
     if n.to_u64() >= p.box_of.len() { return .None }
     let b = p.box_of[n.to_u64()]
     if b != 0 { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
+    if p.t.node(n).space == .Svg { return p.drawn_frame(n, false) }
     if p.s.look_of(n) == 0 { return .None }
     // It stands in lines or is a part of a table: look in the box around it.
     let up = p.t.shown_up(n)

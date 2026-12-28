@@ -161,6 +161,10 @@ pub struct Own {
     pub border_box: bool = false
     pub over_x: u8 = VISIBLE
     pub over_y: u8 = VISIBLE
+    /// Room kept for a bar to scroll with: 1 at the end, 2 at both sides.
+    pub gutter: u8 = 0
+    /// `scrollbar-width`: 0 auto, 1 thin, 2 none.
+    pub bar: u8 = 0
     pub isolate: bool = false
     /// The display of the box around, for what stands in an element without a box (`contents`).
     pub around: u8 = 0
@@ -310,7 +314,7 @@ pub enum Prop {
     ListType, ListImage, ListPosition, Visibility, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
     Fill, Stroke, StrokeWidth, FillRule, ClipRule, FillOpacity, StrokeOpacity, LineCap, LineJoin, DashArray, DashOffset, MiterLimit
     // Not taken over.
-    Display, Position, Float, Clear, BoxSizing, OverflowX, OverflowY, ZIndex, Opacity, Zoom, Filter, BackdropFilter, MixBlend, Isolation, BackFixed
+    Display, Position, Float, Clear, BoxSizing, OverflowX, OverflowY, Gutter, BarWidth, ZIndex, Opacity, Zoom, Filter, BackdropFilter, MixBlend, Isolation, BackFixed
     Top, Right, Bottom, Left, InsetStart, InsetEnd
     MarginTop, MarginRight, MarginBottom, MarginLeft, MarginStart, MarginEnd
     PaddingTop, PaddingRight, PaddingBottom, PaddingLeft, PaddingStart, PaddingEnd
@@ -437,6 +441,8 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .BoxSizing => s.o.border_box = as_on(v)
         .OverflowX => s.o.over_x = as_word(v)
         .OverflowY => s.o.over_y = as_word(v)
+        .Gutter => s.o.gutter = as_word(v)
+        .BarWidth => s.o.bar = as_word(v)
         .ZIndex => s.o.z = match v { .Num(n) => .Some(n.to_i32()), _ => .None }
         .Opacity => s.o.opacity = as_num(v)
         .Zoom => s.o.zoom = as_num(v)
@@ -672,6 +678,8 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .BoxSizing => flag(s.o.border_box)
         .OverflowX => .Word(s.o.over_x)
         .OverflowY => .Word(s.o.over_y)
+        .Gutter => .Word(s.o.gutter)
+        .BarWidth => .Word(s.o.bar)
         .ZIndex => match s.o.z { .Some(z) => .Num(z.to_f32()), .None => .Word(0) }
         .Opacity => .Num(s.o.opacity)
         .Zoom => .Num(s.o.zoom)

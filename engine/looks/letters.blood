@@ -8,6 +8,8 @@ namespace looks.letters
 pub extern service Letters {
     fn open(data: [u8], index: u32) -> u32 = "owl_letters_open"
     fn file(path: [u8], index: u32) -> u32 = "owl_letters_file"
+    /// 1: Linux, where fonts are asked for by the name of their file alone. 0: macOS.
+    fn system() -> u32 = "owl_letters_system"
     fn vary(font: u32, axes: [u32]) -> u32 = "owl_letters_vary"
     fn close(font: u32) = "owl_letters_close"
     fn facts(font: u32, mut to: [f32]) -> u64 = "owl_letters_facts"
@@ -50,6 +52,9 @@ pub struct Face {
     pub cap: f32 = 0.7
     /// 1: its letters are pictures, 2: they have several colours.
     pub colors: u8 = 0
+    /// How wide a common letter is, and all letters laid over each other.
+    common: f32 = 0.0
+    widest: f32 = 0.0
     /// Whether letters come closer to a space beside them: 0 not known yet, 1 no, 2 yes.
     kerns: u8 = 0
     /// What the page says about its own font: how much larger it is, its height, and its switches.
@@ -106,6 +111,8 @@ pub struct Fonts {
     /// Versions of fonts, by the font and what the page says about its axes.
     versions: std.Map<u64, u32> = std.Map.new()
     seed: u64 = 0
+    /// 0: not asked yet, 1: macOS, 2: Linux.
+    system: u8 = 0
 }
 
 /// The address to try next, or 0.
@@ -123,7 +130,7 @@ const LATER: u32 = 0x80000000
 /// A family of the system: its names, and its files. `#` and a number: only that font of the file.
 priv struct Known { names: str, files: str, taller: bool = false }
 
-const FAMILIES: [Known; 105] = [
+const FAMILIES: [Known; 108] = [
     Known { names: "times,serif,-webkit-standard", files: "Times.ttc", taller: true }
     Known { names: "helvetica,sans-serif", files: "Helvetica.ttc", taller: true }
     Known { names: "helvetica neue", files: "HelveticaNeue.ttc" }
@@ -141,7 +148,7 @@ const FAMILIES: [Known; 105] = [
     Known { names: "new york", files: "NewYork.ttf|NewYorkItalic.ttf" }
     Known { names: "cursive", files: "Supplemental/Apple Chancery.ttf" }
     Known { names: "fantasy,papyrus", files: "Supplemental/Papyrus.ttc" }
-    Known { names: "hiragino sans,hiragino kaku gothic pron,hiragino kaku gothic pro,ヒラギノ角ゴ pron w3,ヒラギノ角ゴ pro w3", files: "ヒラギノ角ゴシック W3.ttc|ヒラギノ角ゴシック W6.ttc" }
+    Known { names: "hiragino kaku gothic pron,hiragino kaku gothic pro,ヒラギノ角ゴ pron w3,ヒラギノ角ゴ pro w3", files: "ヒラギノ角ゴシック W3.ttc|ヒラギノ角ゴシック W6.ttc" }
     Known { names: "hiragino mincho pron,hiragino mincho pro", files: "ヒラギノ明朝 ProN.ttc" }
     Known { names: "hiragino sans gb", files: "Hiragino Sans GB.ttc" }
     Known { names: "stheiti,heiti sc,heiti tc", files: "STHeiti Light.ttc|STHeiti Medium.ttc" }
@@ -229,6 +236,9 @@ const FAMILIES: [Known; 105] = [
     Known { names: "silom", files: "Supplemental/Silom.ttf" }
     Known { names: "sathu", files: "Supplemental/Sathu.ttf" }
     Known { names: "stixgeneral", files: "Supplemental/STIXGeneral.otf" }
+    Known { names: "hiragino sans", files: "ヒラギノ角ゴシック W0.ttc#0|ヒラギノ角ゴシック W1.ttc#0|ヒラギノ角ゴシック W2.ttc#0|ヒラギノ角ゴシック W3.ttc#0|ヒラギノ角ゴシック W4.ttc#0|ヒラギノ角ゴシック W5.ttc#0|ヒラギノ角ゴシック W6.ttc#0|ヒラギノ角ゴシック W7.ttc#0|ヒラギノ角ゴシック W8.ttc#0|ヒラギノ角ゴシック W9.ttc#0" }
+    Known { names: "devanagari mt", files: "Supplemental/DevanagariMT.ttc" }
+    Known { names: "noto nastaliq urdu", files: "NotoNastaliq.ttc#0|NotoNastaliq.ttc#2" }
 ]
 
 /// What a list of fonts begins with decides which fonts of the system help out.
@@ -265,13 +275,79 @@ const SCRIPTS: [Script; 22] = [
     Script { from: 0x1D400, to: 0x1D7FF, by: [53, 53, 53, 53] }
 ]
 
-fn kind_of(family: u32) -> u8 { match family { 0 | 10 | 14 | 18 | 31 | 32 | 33 | 202 | 205 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 99 | 104 => SERIF, 4 | 5 | 6 | 7 | 204 | 70 | 71 => MONO, 3 => SYSTEM, _ => SANS } }
-const EMOJI: u32 = 100
+fn kind_of(family: u32) -> u8 { match family { 0 | 10 | 14 | 18 | 31 | 32 | 33 | 202 | 205 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 99 | 104 => SERIF, 4 | 5 | 6 | 7 | 204 | 70 | 71 => MONO, 3 => SYSTEM, 301 | 302 => SERIF, 303 | 304 | 306 => MONO, _ => SANS } }
+const EMOJI: u32 = 190
 /// The family that lends its marks to fonts whose outlines cannot be read.
 const MARKS: u32 = 2
 /// Families of four files with the endings the system gives them.
 const FOURS: [str; 11] = ["Arial", "Verdana", "Georgia", "Trebuchet MS", "Courier New", "Times New Roman", "Tahoma", "Arial Narrow", "Impact", "Comic Sans MS", "Arial Black"]
 const FOLDER: str = "/System/Library/Fonts/"
+
+/// The same families on Linux, by the same numbers, and some that are only there; a family that is not in this list is not there.
+/// `-*` stands for the four usual faces. After `;` comes what is taken when nothing before it is installed.
+priv struct There { family: u32, names: str, files: str }
+
+const LINUX: [There; 59] = [
+    There { family: 0, names: "times,times new roman,liberation serif,serif,-webkit-standard", files: "LiberationSerif-*;DejaVuSerif.ttf|DejaVuSerif-Bold.ttf" }
+    There { family: 1, names: "helvetica,arial,liberation sans,sans-serif", files: "LiberationSans-*;DejaVuSans.ttf|DejaVuSans-Bold.ttf" }
+    There { family: 4, names: "courier,courier new,liberation mono", files: "LiberationMono-*;DejaVuSansMono.ttf|DejaVuSansMono-Bold.ttf" }
+    There { family: 6, names: "monospace,dejavu sans mono", files: "DejaVuSansMono.ttf|DejaVuSansMono-Bold.ttf|DejaVuSansMono-Oblique.ttf|DejaVuSansMono-BoldOblique.ttf;LiberationMono-*" }
+    There { family: 3, names: "system-ui", files: "DejaVuSans.ttf|DejaVuSans-Bold.ttf|DejaVuSans-Oblique.ttf|DejaVuSans-BoldOblique.ttf;LiberationSans-*" }
+    There { family: 25, names: "dejavu sans", files: "DejaVuSans.ttf|DejaVuSans-Bold.ttf|DejaVuSans-Oblique.ttf|DejaVuSans-BoldOblique.ttf" }
+    There { family: 207, names: "arial narrow,liberation sans narrow", files: "LiberationSansNarrow-*" }
+    There { family: 202, names: "georgia,gelasio", files: "Gelasio-*" }
+    There { family: 200, names: "", files: "LiberationSans-*" }
+    There { family: 204, names: "", files: "LiberationMono-*" }
+    There { family: 205, names: "", files: "LiberationSerif-*;DejaVuSerif.ttf|DejaVuSerif-Bold.ttf" }
+    There { family: 300, names: "noto sans", files: "NotoSans-*" }
+    There { family: 301, names: "noto serif", files: "NotoSerif-*" }
+    There { family: 302, names: "dejavu serif", files: "DejaVuSerif.ttf|DejaVuSerif-Bold.ttf|DejaVuSerif-Italic.ttf|DejaVuSerif-BoldItalic.ttf" }
+    There { family: 303, names: "noto sans mono", files: "NotoSansMono-Regular.ttf|NotoSansMono-Bold.ttf" }
+    There { family: 305, names: "ubuntu", files: "Ubuntu-R.ttf|Ubuntu-B.ttf|Ubuntu-RI.ttf|Ubuntu-BI.ttf" }
+    There { family: 306, names: "ubuntu mono", files: "UbuntuMono-R.ttf|UbuntuMono-B.ttf|UbuntuMono-RI.ttf|UbuntuMono-BI.ttf" }
+    There { family: 307, names: "roboto", files: "Roboto-*" }
+    There { family: 308, names: "open sans", files: "OpenSans-*" }
+    There { family: 17, names: "noto sans cjk jp", files: "NotoSansCJK-Regular.ttc#0|NotoSansCJK-Bold.ttc#0" }
+    There { family: 21, names: "noto sans cjk kr", files: "NotoSansCJK-Regular.ttc#1|NotoSansCJK-Bold.ttc#1" }
+    There { family: 28, names: "noto sans cjk sc", files: "NotoSansCJK-Regular.ttc#2|NotoSansCJK-Bold.ttc#2" }
+    There { family: 29, names: "noto sans cjk tc", files: "NotoSansCJK-Regular.ttc#3|NotoSansCJK-Bold.ttc#3" }
+    There { family: 30, names: "noto sans cjk hk", files: "NotoSansCJK-Regular.ttc#4|NotoSansCJK-Bold.ttc#4" }
+    There { family: 19, names: "", files: "NotoSansCJK-Regular.ttc#2|NotoSansCJK-Bold.ttc#2" }
+    There { family: 18, names: "noto serif cjk jp", files: "NotoSerifCJK-Regular.ttc#0|NotoSerifCJK-Bold.ttc#0;NotoSansCJK-Regular.ttc#0|NotoSansCJK-Bold.ttc#0" }
+    There { family: 33, names: "noto serif cjk kr", files: "NotoSerifCJK-Regular.ttc#1|NotoSerifCJK-Bold.ttc#1;NotoSansCJK-Regular.ttc#1|NotoSansCJK-Bold.ttc#1" }
+    There { family: 31, names: "noto serif cjk sc", files: "NotoSerifCJK-Regular.ttc#2|NotoSerifCJK-Bold.ttc#2;NotoSansCJK-Regular.ttc#2|NotoSansCJK-Bold.ttc#2" }
+    There { family: 32, names: "noto serif cjk tc", files: "NotoSerifCJK-Regular.ttc#3|NotoSerifCJK-Bold.ttc#3;NotoSansCJK-Regular.ttc#3|NotoSansCJK-Bold.ttc#3" }
+    There { family: 22, names: "noto sans arabic", files: "NotoSansArabic-Regular.ttf|NotoSansArabic-Bold.ttf" }
+    There { family: 54, names: "", files: "NotoSansArabic-Regular.ttf|NotoSansArabic-Bold.ttf" }
+    There { family: 8, names: "noto sans hebrew", files: "NotoSansHebrew-Regular.ttf|NotoSansHebrew-Bold.ttf" }
+    There { family: 23, names: "", files: "NotoSansHebrew-Regular.ttf|NotoSansHebrew-Bold.ttf" }
+    There { family: 24, names: "noto sans thai", files: "NotoSansThai-Regular.ttf|NotoSansThai-Bold.ttf" }
+    There { family: 34, names: "", files: "NotoSansThai-Regular.ttf|NotoSansThai-Bold.ttf" }
+    There { family: 35, names: "", files: "NotoSansThai-Regular.ttf|NotoSansThai-Bold.ttf" }
+    There { family: 36, names: "noto sans devanagari", files: "NotoSansDevanagari-Regular.ttf|NotoSansDevanagari-Bold.ttf" }
+    There { family: 37, names: "", files: "NotoSansDevanagari-Regular.ttf|NotoSansDevanagari-Bold.ttf" }
+    There { family: 38, names: "noto sans bengali", files: "NotoSansBengali-Regular.ttf|NotoSansBengali-Bold.ttf" }
+    There { family: 39, names: "noto sans gurmukhi", files: "NotoSansGurmukhi-Regular.ttf|NotoSansGurmukhi-Bold.ttf" }
+    There { family: 40, names: "noto sans gujarati", files: "NotoSansGujarati-Regular.ttf|NotoSansGujarati-Bold.ttf" }
+    There { family: 41, names: "noto sans oriya", files: "NotoSansOriya-Regular.ttf|NotoSansOriya-Bold.ttf" }
+    There { family: 42, names: "noto sans tamil", files: "NotoSansTamil-Regular.ttf|NotoSansTamil-Bold.ttf" }
+    There { family: 43, names: "noto sans telugu", files: "NotoSansTelugu-Regular.ttf|NotoSansTelugu-Bold.ttf" }
+    There { family: 44, names: "noto sans kannada", files: "NotoSansKannada-Regular.ttf|NotoSansKannada-Bold.ttf" }
+    There { family: 45, names: "noto sans malayalam", files: "NotoSansMalayalam-Regular.ttf|NotoSansMalayalam-Bold.ttf" }
+    There { family: 46, names: "noto sans sinhala", files: "NotoSansSinhala-Regular.ttf|NotoSansSinhala-Bold.ttf" }
+    There { family: 47, names: "noto sans lao", files: "NotoSansLao-Regular.ttf|NotoSansLao-Bold.ttf" }
+    There { family: 49, names: "noto sans myanmar", files: "NotoSansMyanmar-Regular.ttf|NotoSansMyanmar-Bold.ttf" }
+    There { family: 50, names: "noto sans ethiopic", files: "NotoSansEthiopic-Regular.ttf|NotoSansEthiopic-Bold.ttf" }
+    There { family: 51, names: "noto sans khmer", files: "NotoSansKhmer-Regular.ttf|NotoSansKhmer-Bold.ttf" }
+    There { family: 52, names: "noto sans armenian", files: "NotoSansArmenian-Regular.ttf|NotoSansArmenian-Bold.ttf" }
+    There { family: 48, names: "noto serif tibetan", files: "NotoSerifTibetan-Regular.ttf|NotoSerifTibetan-Bold.ttf" }
+    There { family: 53, names: "noto sans math", files: "NotoSansMath-Regular.ttf" }
+    There { family: 106, names: "noto serif devanagari", files: "NotoSerifDevanagari-Regular.ttf|NotoSerifDevanagari-Bold.ttf;NotoSansDevanagari-Regular.ttf" }
+    There { family: 107, names: "noto nastaliq urdu", files: "NotoNastaliqUrdu-Regular.ttf|NotoNastaliqUrdu-Bold.ttf;NotoSansArabic-Regular.ttf" }
+    There { family: 26, names: "noto sans symbols2", files: "NotoSansSymbols2-Regular.ttf" }
+    There { family: 27, names: "noto sans symbols", files: "NotoSansSymbols-Regular.ttf|NotoSansSymbols-Bold.ttf" }
+    There { family: 190, names: "noto color emoji,emoji", files: "NotoColorEmoji.ttf" }
+]
 
 /// Where a letter is looked for when no font of the page has it: places in `FAMILIES`, 200 and more in `FOURS`.
 const NEXT: [u32; 10] = [1, 22, 23, 17, 19, 21, 24, 26, 27, 25]
@@ -296,6 +372,12 @@ fn family_of(name: [u8]) -> Option<u32> {
 
 /// The general families are others in a text of these languages.
 fn of_tongue(name: [u8], tongue: u8) -> Option<u32> {
+    // Hindi and Urdu, whose own fonts make taller lines.
+    if tongue == 10 || tongue == 11 {
+        let sans = looks.atoms.equal(name, "sans-serif")
+        if !sans && !looks.atoms.equal(name, "serif") && !looks.atoms.equal(name, "-webkit-standard") { return .None }
+        return .Some(if tongue == 11 { 107 } else if sans { 36 } else { 106 })
+    }
     if tongue == 0 || tongue > 5 { return .None }
     let k = tongue.to_u64() - 1
     if looks.atoms.equal(name, "sans-serif") { return .Some([28u32, 29, 30, 17, 21][k]) }
@@ -306,7 +388,49 @@ fn of_tongue(name: [u8], tongue: u8) -> Option<u32> {
     .None
 }
 
-fn family_in(name: [u8], tongue: u8) -> Option<u32> { if of_tongue(name, tongue) is .Some(k) { return .Some(k) }; family_of(name) }
+fn family_in(name: [u8], tongue: u8, linux: bool) -> Option<u32> {
+    if of_tongue(name, tongue) is .Some(k) { return .Some(k) }
+    if !linux { return family_of(name) }
+    for i in 0u64..LINUX.len { let names: [u8] = LINUX[i].names; if has_name(names, name) { return .Some(LINUX[i].family) } }
+    .None
+}
+
+/// The same, once it is known.
+pub fn Fonts.is_linux(f: Fonts) -> bool { f.system == 2 }
+
+pub fn Fonts.on_linux(mut f: Fonts) -> bool needs { Letters } {
+    if f.system == 0 { f.system = if Letters.system() == 1 { 2 } else { 1 } }
+    f.system == 2
+}
+
+/// Opens the faces of a family on Linux.
+fn Fonts.family_there(mut f: Fonts, n: u32) needs { Letters } {
+    let files: [u8] = b""
+    for i in 0u64..LINUX.len { if LINUX[i].family == n { let all: [u8] = LINUX[i].files; files = all } }
+    let (i, from, before) = (0u64, 0u64, f.family_faces.len())
+    while i <= files.len {
+        if i < files.len && files[i] != '|' && files[i] != ';' { i += 1; continue }
+        let one = files[from..i]
+        if one.len > 2 {
+            if one[one.len - 1] == '*' {
+                for end in ["Regular.ttf", "Bold.ttf", "Italic.ttf", "BoldItalic.ttf"] {
+                    let name: Vec<u8> = []
+                    name.push_bytes(one[0..one.len - 1])
+                    name.push_bytes(end)
+                    f.add_face(name.view_of(), 0)
+                }
+            } else if one[one.len - 2] == '#' { f.add_face(one[0..one.len - 2], (one[one.len - 1] - '0').to_u32()) } else { f.add_face(one, 0) }
+        }
+        if i < files.len && files[i] == ';' && f.family_faces.len() > before { return }
+        i += 1
+        from = i
+    }
+}
+
+fn Fonts.add_face(mut f: Fonts, name: [u8], index: u32) needs { Letters } {
+    let x = f.open_face(Letters.file(name, index), false)
+    if x != 0 { f.family_faces.push(x) }
+}
 
 pub fn Fonts.new() -> Fonts { Fonts { seed: looks.atoms.join(std.perf.now_ns(), 77) } }
 
@@ -367,9 +491,9 @@ pub fn Fonts.give(mut f: Fonts, source: u32, data: [u8]) needs { Letters } {
 
 fn Fonts.open_face(mut f: Fonts, id: u32, taller: bool) -> u32 needs { Letters } {
     if id == 0 { return 0 }
-    let x: [f32; 11] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    if Letters.facts(id, mut x) != 11 { return 0 }
-    f.faces.push(Face { id, weight: x[0], italic: x[1] > 0.0, narrow: x[2] > 0.0, has_weight: x[3] > 0.0, has_size: x[4] > 0.0, up: x[5], down: x[6], gap: x[7], high: x[8], cap: x[9], colors: x[10].to_u8(), taller, old: taller })
+    let x: [f32; 13] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if Letters.facts(id, mut x) != 13 { return 0 }
+    f.faces.push(Face { id, weight: x[0], italic: x[1] > 0.0, narrow: x[2] > 0.0, has_weight: x[3] > 0.0, has_size: x[4] > 0.0, up: x[5], down: x[6], gap: x[7], high: x[8], cap: x[9], colors: x[10].to_u8(), common: x[11], widest: x[12], taller, old: taller })
     (f.faces.len() - 1).to_u32()
 }
 
@@ -377,7 +501,7 @@ fn Fonts.open_face(mut f: Fonts, id: u32, taller: bool) -> u32 needs { Letters }
 fn Fonts.family(mut f: Fonts, n: u32) -> (u32, u32) needs { Letters } {
     if f.families.lookup(n) is .Some(r) { return r }
     let at = f.family_faces.len().to_u32()
-    if n >= 200 {
+    if f.on_linux() { f.family_there(n) } else if n >= 200 {
         let name = FOURS[(n - 200).to_u64()]
         for end in ["", " Bold", " Italic", " Bold Italic"] { let x = f.open_face(Letters.file("${FOLDER}Supplemental/$name$end.ttf", 0), false); if x != 0 { f.family_faces.push(x) } }
     } else {
@@ -436,6 +560,7 @@ fn Fonts.chain(mut f: Fonts, a: looks.atoms.Atoms, family: u32, weight: f32, ita
     if f.chains.lookup(key) is .Some(n) { return n }
     let at = f.chain_faces.len()
     let names = a.text(family)
+    let linux = f.on_linux()
     let (i, from, kind) = (0u64, 0u64, 255u8)
     while i <= names.len {
         if i < names.len && names[i] != ',' { i += 1; continue }
@@ -447,9 +572,9 @@ fn Fonts.chain(mut f: Fonts, a: looks.atoms.Atoms, family: u32, weight: f32, ita
         // A page often cuts one face into many files by script: all of them belong to it. Those said later come first.
         if least < 1.0e9 { for i in 0u64..f.brought.len() { let k = f.brought.len() - 1 - i; if looks.atoms.equal(a.text(f.brought[k].family), name) && f.brought[k].misfit(weight, italic) == least { any = true; f.chain_faces.push(LATER | k.to_u32()) } } }
         if any && kind == 255 { kind = SANS }
-        if !any { if family_in(name, tongue) is .Some(n) { let x = f.best(n, weight, italic); if x != 0 { f.chain_faces.push(x); if kind == 255 { kind = kind_of(n) } } } }
+        if !any { if family_in(name, tongue, linux) is .Some(n) { let x = f.best(n, weight, italic); if x != 0 { f.chain_faces.push(x); if kind == 255 { kind = kind_of(n) } } } }
     }
-    let x = f.best(0, weight, italic)
+    let x = f.best(of_tongue("-webkit-standard", tongue) ?? 0, weight, italic)
     f.chain_faces.push(x)
     let c = Chain { at: at.to_u32(), len: (f.chain_faces.len() - at).to_u32(), first: 0, plain: false, tongue, kind: if kind == 255 { SERIF } else { kind } }
     // Only text and what is measured by it asks for a font. A line without any is as tall as the first font that is there makes it.
@@ -528,6 +653,15 @@ pub fn Fonts.x_high(f: Fonts, face: u32, weight: f32, size: f32) -> f32 needs { 
     let x = f.faces[face.to_u64()]
     let v = if x.has_weight || x.has_size { Letters.high(x.id, weight, size * x.scale) } else { 0.0 }
     (if v > 0.0 && v < 4.0 { v } else { x.high }) * x.scale
+}
+
+/// How wide a field is for each letter, and how much more in all, on systems where the font itself says it: Linux.
+pub fn Fonts.said_width(mut f: Fonts, face: u32, size: f32) -> Option<(f32, f32)> needs { Letters } {
+    if !f.on_linux() { return .None }
+    let x = f.faces[face.to_u64()]
+    if x.common <= 0.0 { return .None }
+    let each = x.common * x.scale * size
+    .Some((each, std.f32.max(std.f32.floor(x.widest * x.scale * size + 0.5) - std.f32.floor(each + 0.5), 0.0)))
 }
 
 /// Whether browsers take the width of an x for that of a common letter: not for some old fonts of this system, there it is the 0.

@@ -12,6 +12,10 @@ pub fn part(b: &mut [u8], offset: f64, n: f64) -> Result<&mut [u8], String> {
 /// The first `n` words of `b`.
 pub fn words(b: &[u8], n: f64) -> Result<&[u32], String> {
     let n = size(n)?.min(b.len() / 4);
+    // An empty list lies nowhere, so its place says nothing.
+    if n == 0 {
+        return Ok(&[]);
+    }
     if b.as_ptr() as usize % 4 != 0 {
         return Err("a list of commands must begin at a whole word".into());
     }
@@ -118,6 +122,7 @@ mod tests {
         assert_eq!(words(raw, 1e9).unwrap().len(), 3);
         assert!(words(&raw[1..], 1.0).is_err());
         assert!(words(raw, -1.0).is_err());
+        assert_eq!(words(&raw[1..1], 0.0).unwrap(), &[]);
     }
     #[test]
     fn budgets() {
