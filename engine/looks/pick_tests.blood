@@ -1,0 +1,135 @@
+/// Pictures from files: which one, when they are read, and at what size.
+namespace looks.lay
+
+/// A picture in one colour as a file.
+fn file(w: u64, h: u64, color: u32) -> Vec<u8> {
+    let points: Vec<u32> = Vec.filled(w * h, color)
+    match looks.png.Writer.start(w, h) { .Some(q) => { q.add(points.view_of()); q.out }, .None => [] }
+}
+
+/// A page with one `<img>` and its address.
+fn with_image(style: str) -> (Page, u32) needs { looks.letters.Letters } {
+    let t = looks.tree.Tree.new()
+    let html = t.element(.Html, "html")
+    let _ = t.put(looks.tree.PAGE, html, 0)
+    let body = t.element(.Html, "body")
+    let _ = t.put(html, body, 0)
+    let n = t.element(.Html, "img")
+    t.set_attr(n, "src", "a.png")
+    let _ = t.put(body, n, 0)
+    let s = looks.css.Styles.new(looks.css.Screen { w: 800.0, h: 600.0 }, mut t)
+    let p = Page.new(move t, move s)
+    p.add_sheet(1, "body{margin:0}img{display:block}", "", 0)
+    p.add_sheet(2, style, "", 0)
+    p.refresh()
+    (p, n)
+}
+
+fn sized(mut p: Page, n: u32) -> (f32, f32) needs { looks.letters.Letters } { match p.rect(n) { .Some(r) => (r.w(), r.h()), .None => (-1.0, -1.0) } }
+
+test "a picture is read when it is drawn, at the size it has there" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_image("img{width:20px}")
+        assert p.wanted.len() == 1
+        let a = p.wanted[0]
+        assert p.give_picture(a, file(40, 30, 0xFF0000FF))
+        assert sized(mut p, n) == (20.0, 15.0)
+        let d = Draw {}
+        // Scrolled away: nothing is read.
+        p.draw(mut d, 100, 100, 0.0, 500.0)
+        assert d.ready_keys.len() == 0
+        p.draw(mut d, 100, 100, 0.0, 0.0)
+        assert d.ready_keys.len() == 1
+        assert d.ready_points == 300
+        let points: Vec<u32> = Vec.filled(10000, 0)
+        let b = looks.band.Brush {}
+        let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+        assert points[0] == 0xFF0000FF
+        assert points[14 * 100 + 19] == 0xFF0000FF
+        assert points[20] == 0xFFFFFFFF
+        // It stays for the next drawing, and goes when one does not need it.
+        p.draw(mut d, 100, 100, 0.0, 0.0)
+        assert d.ready_keys.len() == 1
+        p.draw(mut d, 100, 100, 0.0, 500.0)
+        p.draw(mut d, 100, 100, 0.0, 500.0)
+        assert d.ready_points == 0
+    }
+}
+
+test "what is no picture leaves the page as it is" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_image("")
+        let a = p.wanted[0]
+        assert !p.give_picture(a, std.bytes.of_str("GIF89a and then nothing that fits"))
+        assert !p.give_picture(a, [])
+        let half = file(40, 30, 0xFF0000FF)
+        half.truncate(half.len() / 2)
+        // The head is sound, the rest is missing: it has a size and shows nothing.
+        let _ = p.give_picture(a, half)
+        let d = Draw {}
+        p.draw(mut d, 100, 100, 0.0, 0.0)
+        let _ = sized(mut p, n)
+    }
+}
+
+test "which picture of a list" {
+    let s = looks.css.Screen { w: 800.0, h: 600.0 }
+    let x = pick_of("a.png 1x, b.png 2x", .None, s)
+    assert std.text.from_utf8_lossy(x.0) == "a.png"
+    let x = pick_of("a.png 200w, b.png 500w, c.png 1000w", .Some("(max-width: 700px) 100vw, 400px"), s)
+    assert std.text.from_utf8_lossy(x.0) == "b.png"
+    assert x.1 == 1.25
+    let x = pick_of("a.png 200w,b.png 300w", .None, s)
+    assert std.text.from_utf8_lossy(x.0) == "b.png"
+    assert pick_of(" , ,", .None, s).0.len() == 0
+    assert width_of("(min-width: 700px) calc(1px), 3px", s) == 800.0
+    assert width_of("50vw", s) == 400.0
+}
+
+test "a drawing as a picture has only its own rules" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_image("rect{fill:#0f0}")
+        let a = p.wanted[0]
+        let root = p.t.top()
+        let g = p.t.element(.Svg, "svg")
+        p.t.set_attr(g, "viewBox", "0 0 2 1")
+        p.t.set_attr(g, "width", "30")
+        let _ = p.t.put(root, g, 0)
+        let style = p.t.element(.Svg, "style")
+        let words = p.t.text(".x{fill:#f00}")
+        let _ = p.t.put(style, words, 0)
+        let _ = p.t.put(g, style, 0)
+        let r = p.t.element(.Svg, "rect")
+        p.t.set_attr(r, "class", "x")
+        p.t.set_attr(r, "width", "2")
+        p.t.set_attr(r, "height", "1")
+        let _ = p.t.put(g, r, 0)
+        assert p.give_drawing(a, root)
+        assert sized(mut p, n) == (30.0, 15.0)
+        let d = Draw {}
+        p.draw(mut d, 40, 20, 0.0, 0.0)
+        let points: Vec<u32> = Vec.filled(800, 0)
+        let b = looks.band.Brush {}
+        let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+        assert points[5 * 40 + 5] == 0xFF0000FF
+        assert points[5 * 40 + 35] == 0xFFFFFFFF
+    }
+}
+
+test "wide blurs are worked out small and look the same" {
+    let area: u64 = 200 * 200
+    let l = looks.list.List.sized(200, 200)
+    l.group(looks.list.Group { effects: [looks.list.Effect.Blur(12.0)] })
+    l.fill_box(looks.geom.Rect { x0: 60.0, y0: 60.0, x1: 140.0, y1: 140.0 }, looks.path.Radii {}, l.color(looks.pixels.Color {}))
+    l.end_group()
+    let points: Vec<u32> = Vec.filled(area, 0)
+    let b = looks.band.Brush {}
+    let _ = b.draw(mut l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+    // The same worked out in full.
+    let full: Vec<u32> = Vec.filled(area, 0)
+    for y in 60u64..140 { for x in 60u64..140 { full[y * 200 + x] = 0xFF000000 } }
+    looks.blur.colors(mut full.view_of_mut(), 200, 200, 12.0)
+    let worst: i32 = 0
+    for i in 0u64..area { let v = (255 - (points[i] & 255)).to_i32() - (full[i] >> 24).to_i32(); worst = std.num.max(worst, if v < 0 { -v } else { v }) }
+    assert worst <= 3
+}

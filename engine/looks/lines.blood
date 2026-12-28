@@ -1,0 +1,1324 @@
+/// Text and what stands in it: gathering, breaking into lines, and placing.
+namespace looks.lay
+
+// Kinds of pieces.
+pub const WORD: u8 = 0
+/// `BLANK` vanishes at the end of a line; `SPACE` does not.
+pub const SPACE: u8 = 1
+pub const BLANK: u8 = 2
+pub const OPENS: u8 = 3
+pub const CLOSES: u8 = 4
+pub const ATOM: u8 = 5
+pub const ASIDE: u8 = 6
+pub const LINE_END: u8 = 7
+const TEXT: u8 = 8
+
+@derive(Copy)
+priv struct Item { kind: u8, whole: bool = true, look: u32, a: u32 = 0, b: u32 = 0 }
+
+/// The pieces of a line while the boxes are built.
+struct Run {
+    text: Vec<u8> = []
+    items: Vec<Item> = []
+    /// Something was put in that takes room.
+    solid: bool = false
+    /// The text so far ends with a space that swallows the next one.
+    space: bool = true
+    /// Something in it may run from right to left.
+    back: bool = false
+    /// The texts in it and where they begin, if that is kept.
+    texts: Vec<(u32, u32, bool)> = []
+}
+
+/// A piece of a line. `a`: the word, the box or the node.
+@derive(Copy)
+pub struct Tok {
+    pub kind: u8
+    pub level: u8 = 0
+    /// Whether the element begins or ends here, and does not go on from another line.
+    pub whole: bool = true
+    /// A line may end after it, or only when nothing else helps.
+    pub breaks: bool = false
+    pub last_help: bool = false
+    /// How many halves of its last letter are empty, which may reach over the end of a line.
+    pub shuts: u8 = 0
+    /// It does not show: a line that is too long was cut.
+    pub gone: bool = false
+    /// It may reach over the end of a line, as spaces do.
+    pub hangs: bool = false
+    /// Its width follows from its place.
+    pub tab: bool = false
+    /// A hyphen that shows only at the end of a line.
+    pub soft: bool = false
+    /// The word may part by the rules of its language: then the next two pieces are kept for its hyphen and its end.
+    parts: bool = false
+    /// Kept for such a word, and not in use.
+    idle: bool = false
+    /// One letter of a word that was too long for its line.
+    letter: bool = false
+    /// It begins with a sign of Chinese or Japanese.
+    pub east: bool = false
+    pub look: u32
+    pub a: u32 = 0
+    pub w: f32 = 0.0
+    /// Its place in the box of the lines; `y` is the line that letters stand on.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// The part of an inline element on one line.
+@derive(Copy)
+pub struct Frame { pub node: u32, pub look: u32, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub first: bool, pub last: bool }
+
+/// One line: up to which piece and which frame it goes, and where it stands.
+@derive(Copy)
+pub struct LineAt { pub to: u32, pub frames: u32, pub y: f32, pub h: f32 }
+
+pub struct Lines {
+    /// Its pieces are `Page.toks[at..at + len]`.
+    pub at: u32
+    pub len: u32
+    /// The look of the block around: it says how the text stands.
+    pub look: u32
+    back: bool
+    rtl: bool
+    /// It has nothing in it but words and elements.
+    plain: bool
+    /// It has no floating boxes: then its lines may be tried at several widths.
+    even: bool
+    pub frames: Vec<Frame> = []
+    /// Three dots at the end of cut lines: the word, its look and place.
+    pub dots: Vec<Tok> = []
+    /// Its lines from the upper to the lowest.
+    pub rows: Vec<LineAt> = []
+    count: u32 = 0
+    /// Only so many lines are shown, and more text follows (`line-clamp`).
+    limit: u32 = 0
+}
+
+/// What the text of a style needs again and again.
+@derive(Copy)
+pub struct Pen {
+    known: bool = false
+    pub face: u32 = 0
+    /// How far a line of this text reaches above and below the line its letters stand on.
+    pub up: f32 = 0.0
+    pub down: f32 = 0.0
+    pub m: looks.letters.Metrics = looks.letters.Metrics { up: 0.0, down: 0.0, gap: 0.0 }
+    /// How tall an x is.
+    pub high: f32 = 0.0
+    pub space: f32 = 0.0
+    pub zero: f32 = 0.0
+    /// How wide a field is for each letter it shall hold, and how much more in all.
+    pub each: f32 = 0.0
+    pub more: f32 = 0.0
+    kerns: bool = false
+    how: looks.letters.How = looks.letters.How { face: 0, size: 0.0, weight: 0.0 }
+}
+
+/// The text of one paragraph is cut here.
+const MOST_RUN: u64 = 1048576
+
+fn Run.clear(mut r: Run) { r.text.clear(); r.items.clear(); r.solid = false; r.space = true; r.back = false; r.texts.clear() }
+
+fn Run.note(mut r: Run, n: u32) { r.texts.push((n, r.text.len().to_u32(), r.space)) }
+
+/// Puts text in. Space is kept or falls into one, as the style says.
+fn Run.put(mut r: Run, text: [u8], look: u32, t: looks.css.Text) {
+    if r.text.len() + text.len > MOST_RUN || text.len == 0 { return }
+    if t.case != 0 { r.put_as_is(looks.words.cased(text, t.case, t.tongue).view_of(), look, t) } else { r.put_as_is(text, look, t) }
+}
+
+fn Run.put_as_is(mut r: Run, text: [u8], look: u32, t: looks.css.Text) {
+    let start = r.text.len()
+    let i: u64 = 0
+    while i < text.len {
+        let c = text[i]
+        if c > ' ' && c < 0x80 {
+            // Most text is this.
+            let from = i
+            while i < text.len && text[i] > ' ' && text[i] < 0x80 { i += 1 }
+            r.text.push_bytes(text[from..i])
+            r.space = false
+            r.solid = true
+            continue
+        }
+        if c >= 0x80 {
+            let (letter, n) = looks.words.letter_at(text, i)
+            r.back = r.back || looks.words.runs_back(letter)
+            // This letter stands for boxes.
+            if letter == 0xFFFC { r.text.push_bytes("\u{FFFD}") } else { r.text.push_bytes(text[i..i + n]) }
+            r.space = false
+            r.solid = true
+            i += n
+            continue
+        }
+        i += 1
+        if c == '\n' && t.keep_lines {
+            if !t.keep_spaces && r.space && r.text.len() > start { let _ = r.text.try_pop() }
+            r.end_text(start, look)
+            r.new_line(look, 0)
+            start = r.text.len()
+        } else if c == '\r' { } else if c == '\t' && t.keep_spaces {
+            r.text.push('\t')
+            r.space = false
+            r.solid = true
+        } else if t.keep_spaces { if c == ' ' || c == '\n' { r.text.push(' '); r.solid = true; r.space = false } } else if looks.tree.is_space(c) { if !r.space { r.text.push(' '); r.space = true } }
+    }
+    r.end_text(start, look)
+}
+
+fn Run.end_text(mut r: Run, start: u64, look: u32) {
+    let end = r.text.len()
+    if start < end { r.items.push(Item { kind: TEXT, look, a: start.to_u32(), b: end.to_u32() }) }
+}
+
+fn Run.new_line(mut r: Run, look: u32, node: u32) {
+    r.text.push('\n')
+    r.items.push(Item { kind: LINE_END, look, a: node })
+    r.space = true
+    r.solid = true
+}
+
+fn Run.open(mut r: Run, look: u32, node: u32, solid: bool) { r.solid = r.solid || solid; r.items.push(Item { kind: OPENS, look, a: node }) }
+
+fn Run.close(mut r: Run, look: u32, node: u32, whole: bool, solid: bool) { r.solid = r.solid || solid; r.items.push(Item { kind: CLOSES, look, a: node, whole }) }
+
+fn Run.atom(mut r: Run, b: u32, look: u32) {
+    r.text.push_bytes("\u{FFFC}")
+    r.items.push(Item { kind: ATOM, look, a: b, b: r.text.len().to_u32() - 3 })
+    r.space = false
+    r.solid = true
+}
+
+// Words.
+
+/// What the text with this number needs.
+fn Page.pen(mut p: Page, text: u32) -> Pen needs { looks.letters.Letters } {
+    let k = text.to_u64()
+    while p.pens.len() <= k { p.pens.push(Pen {}) }
+    if p.pens[k].known { return p.pens[k] }
+    let t = p.s.texts[k]
+    p.f.need(p.t.atoms, t)
+    let face = p.f.first(p.t.atoms, t)
+    let m = p.f.metrics(face, t.size)
+    // The size itself counts in 64ths too.
+    let tall = if t.line.unit == .P { t.line.v * std.f32.floor(t.size * 64.0 + 0.5) / 64.0 } else if t.line.unit == .Px { t.line.v } else { m.up + m.down + m.gap }
+    // A height said as a length is brought to the nearest 64th, one said as a number is cut.
+    tall = looks.css.step(if t.line.unit == .Px { tall + 0.5 / 64.0 } else { tall })
+    let extra = tall - (m.up + m.down)
+    let up = m.up + std.f32.floor(extra / 2.0)
+    let x = Pen { known: true, face, up, down: tall - up, m, high: p.f.x_high(face, t.weight, t.size) * t.size }
+    let h = p.f.how(p.t.atoms, t, face, false)
+    x.how = h
+    let by = p.f.of_space(p.t.atoms, t, face)
+    let w = if by == face { p.f.word(h, b" ") } else { let other = p.f.how(p.t.atoms, t, by, false); p.f.word(other, b" ") }
+    x.space = p.f.all[w.to_u64()].w * t.size
+    let _ = p.f.space(h, b"", b"")
+    x.kerns = p.f.faces[face.to_u64()].kerns == 2
+    w = p.f.word(h, b"0")
+    x.zero = p.f.all[w.to_u64()].w * t.size
+    x.each = x.zero
+    if p.f.has_good_width(face) {
+        w = p.f.word(h, b"x")
+        x.each = p.f.all[w.to_u64()].w * t.size
+        x.each = std.f32.max(x.each, std.f32.floor(x.each + 0.5))
+        x.more = std.f32.max(m.up - x.each, 0.0)
+    }
+    p.pens[k] = x
+    x
+}
+
+fn Page.pen_of(mut p: Page, look: u32) -> Pen needs { looks.letters.Letters } { let t = p.s.looks[look.to_u64()].text; p.pen(t) }
+
+/// Letters that fill a square and never move closer: signs of Chinese and Korean.
+fn is_square(c: u32) -> bool { c >= 0x3400 && c < 0xA000 || c >= 0xAC00 && c < 0xD7B0 || c >= 0x20000 }
+
+/// How wide a text is on one line.
+fn Page.width_of(mut p: Page, t: looks.css.Text, text: [u8]) -> f32 needs { looks.letters.Letters } {
+    let cuts: Vec<(u32, u32)> = []
+    p.f.split(p.t.atoms, t, text, mut cuts)
+    let (from, w) = (0u64, 0.0f32)
+    for c in cuts { let h = p.f.how(p.t.atoms, t, c.1, false); let n = p.f.word(h, text[from..c.0.to_u64()]); w += p.f.all[n.to_u64()].w * t.size; from = c.0.to_u64() }
+    w
+}
+
+/// Makes the lines of the box `b` from what was gathered.
+fn Page.finish(mut p: Page, b: u32, block: u32, mut r: Run) needs { looks.letters.Letters } {
+    let t = p.text_of(block)
+    for x in r.texts { p.text_at.insert(x.0, TextAt { box: b, from: x.1, space: x.2 }) }
+    // A space at the very end is not shown.
+    if r.space && r.text.len() > 0 && r.text[r.text.len() - 1] == ' ' {
+        let _ = r.text.try_pop()
+        let end = r.text.len().to_u32()
+        for i in 0u64..r.items.len() { if r.items[i].kind == TEXT && r.items[i].b > end { r.items[i].b = end } }
+    }
+    let own_way = p.own_of(block).bidi
+    let base: u8 = if own_way == 5 { (if looks.words.first_way(r.text.view_of()) == .Some(true) { 1 } else { 0 }) } else if t.rtl { 1 } else { 0 }
+    let turns = own_way == 3 || own_way == 4
+    for x in r.items { if x.kind == OPENS { let o = p.s.looks[x.look.to_u64()]; if p.s.owns[o.own.to_u64()].bidi != 0 { turns = true } } }
+    let back = r.back || base == 1 || turns
+    let marks = std.mem.replace(mut p.marks, [])
+    let ways = std.mem.replace(mut p.ways, [])
+    looks.words.breaks(r.text.view_of(), mut marks)
+    for x in r.items {
+        if x.kind != TEXT { continue }
+        let v = p.text_of(x.look)
+        if v.line_mode == 1 || v.line_mode == 2 { looks.words.loosen(r.text.view_of(), x.a.to_u64(), x.b.to_u64(), v.line_mode, v.tongue >= 1 && v.tongue <= 4, mut marks) }
+    }
+    if turns { p.said_levels(r, block, base, mut ways) } else if back { looks.words.levels(r.text.view_of(), base, mut ways) }
+    let at = p.toks.len()
+    // The first word stands beside nothing.
+    p.tail_at = 0xFFFFFFFF
+    let (plain, even) = (true, true)
+    // The elements around the item, for the places between two of them.
+    let open: Vec<u32> = []
+    for i in 0u64..r.items.len() {
+        let x = r.items[i]
+        if x.kind == OPENS { open.push(x.look) } else if x.kind == CLOSES { let _ = open.try_pop() }
+        if x.kind == TEXT {
+            if x.a >= x.b { continue }
+            let between = if marks[x.b.to_u64()] && i + 1 < r.items.len() && r.items[i + 1].kind != TEXT { p.wraps_after(r.items, i, open, t.wraps) } else { p.text_of(x.look).wraps }
+            p.add_text(r.text.view_of(), x, between, marks, ways, back)
+            continue
+        }
+        if x.kind == ATOM || x.kind == ASIDE { plain = false; if x.kind == ASIDE && p.is_float(x.a) { even = false }; p.append(b, x.a) }
+        let level = if back { if x.kind == ATOM { ways[x.b.to_u64()] } else { base } } else { 0 }
+        p.toks.push(Tok { kind: x.kind, look: x.look, a: x.a, whole: x.whole, level, breaks: x.kind == ATOM && marks[x.b.to_u64() + 3] && p.wraps_after(r.items, i, open, t.wraps) })
+    }
+    let end = p.toks.len()
+    // Elements stand in the direction of what is beside them.
+    if back {
+        let last = base
+        for i in at..end {
+            let k = p.toks[i].kind
+            if k == WORD || k == SPACE || k == BLANK || k == ATOM { last = p.toks[i].level } else if k == OPENS {
+                let n = i + 1
+                while n < end && n < i + 50 && p.toks[n].kind > BLANK && p.toks[n].kind != ATOM { n += 1 }
+                p.toks[i].level = if n < end && (p.toks[n].kind <= BLANK || p.toks[n].kind == ATOM) { p.toks[n].level } else { last }
+            } else if k != LINE_END { p.toks[i].level = last }
+        }
+    }
+    p.marks = move marks
+    p.ways = move ways
+    p.lines.push(Lines { at: at.to_u32(), len: (end - at).to_u32(), look: block, back, rtl: base == 1, plain, even })
+    p.boxes[b.to_u64()].data = (p.lines.len() - 1).to_u32()
+}
+
+/// What holds both the item `i` and the next one with something to see says whether a line may break between them.
+fn Page.wraps_after(p: Page, items: Vec<Item>, i: u64, open: Vec<u32>, or: bool) -> bool {
+    let (depth, least, k) = (open.len(), open.len(), i + 1)
+    while k < items.len() && (items[k].kind == OPENS || items[k].kind == CLOSES || items[k].kind == ASIDE) {
+        if items[k].kind == OPENS { depth += 1 } else if items[k].kind == CLOSES && depth > 0 { depth -= 1; least = std.num.min(least, depth) }
+        k += 1
+    }
+    if least == 0 { or } else { p.text_of(open[least - 1]).wraps }
+}
+
+/// The levels where `unicode-bidi` says something: the signs that mean the same are put in for the elements, and only the levels of the text are kept.
+fn Page.said_levels(p: Page, r: Run, block: u32, base: u8, mut ways: Vec<u8>) {
+    let text: Vec<u8> = []
+    // Where each item begins there.
+    let places: Vec<u32> = Vec.with_capacity(r.items.len())
+    let own = p.own_of(block).bidi
+    let around: (u8, bool) = (if own == 3 || own == 4 { 3 } else { 0 }, p.text_of(block).rtl)
+    let open: Vec<(u8, bool)> = [around]
+    put_way(mut text, around)
+    for x in r.items {
+        places.push(text.len().to_u32())
+        if x.kind == TEXT { text.push_bytes(r.text[x.a.to_u64()..x.b.to_u64()]) } else if x.kind == ATOM { text.push_bytes("\u{FFFC}") } else if x.kind == OPENS {
+            let w = (p.own_of(x.look).bidi, p.text_of(x.look).rtl)
+            open.push(w)
+            put_way(mut text, w)
+        } else if x.kind == CLOSES { if open.len() > 1 { if open.try_pop() is .Some(w) { end_way(mut text, w.0) } } } else if x.kind == LINE_END {
+            // A new line begins anew.
+            text.push('\n')
+            for w in open { put_way(mut text, w) }
+        }
+    }
+    let all: Vec<u8> = []
+    looks.words.levels(text.view_of(), base, mut all)
+    ways = Vec.filled(r.text.len(), base)
+    for i in 0u64..r.items.len() {
+        let (x, at) = (r.items[i], places[i].to_u64())
+        if x.kind == TEXT { for k in x.a.to_u64()..x.b.to_u64() { ways[k] = all[at + k - x.a.to_u64()] } } else if x.kind == ATOM { ways[x.b.to_u64()] = all[at] }
+    }
+}
+
+fn put_way(mut out: Vec<u8>, w: (u8, bool)) {
+    match w.0 {
+        1 => out.push_bytes(if w.1 { "\u{202B}" } else { "\u{202A}" })
+        2 => out.push_bytes(if w.1 { "\u{2067}" } else { "\u{2066}" })
+        3 => out.push_bytes(if w.1 { "\u{202E}" } else { "\u{202D}" })
+        4 => out.push_bytes(if w.1 { "\u{2067}\u{202E}" } else { "\u{2066}\u{202D}" })
+        5 => out.push_bytes("\u{2068}")
+        _ => {}
+    }
+}
+
+fn end_way(mut out: Vec<u8>, kind: u8) { match kind { 1 | 3 => out.push_bytes("\u{202C}"), 2 | 5 => out.push_bytes("\u{2069}"), 4 => out.push_bytes("\u{202C}\u{2069}"), _ => {} } }
+
+/// Cuts the text of one item into words and spaces. Gives whether lines may break in it.
+fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<bool>, ways: Vec<u8>, back: bool) -> bool needs { looks.letters.Letters } {
+    let n = p.s.looks[x.look.to_u64()].text
+    let t = p.s.texts[n.to_u64()]
+    let pen = p.pen(n)
+    let (at, end) = (x.a.to_u64(), x.b.to_u64())
+    let splits = std.mem.replace(mut p.splits, [])
+    while at < end {
+        let level = if back { ways[at] } else { 0u8 }
+        if text[at] == '\t' {
+            p.toks.push(Tok { kind: SPACE, look: x.look, level, breaks: t.wraps, hangs: t.wraps && !t.break_spaces, tab: true })
+            at += 1
+            continue
+        }
+        if text[at] == ' ' {
+            let w = pen.space
+            if pen.kerns && level % 2 == 0 {
+                let a = at
+                while a > x.a.to_u64() && at - a < 4 && (a == at || text[a] & 0xC0 == 0x80) { a -= 1 }
+                let before = if a < at && text[a] != ' ' { text[a..at] } else { text[0..0] }
+                let after = if at + 1 < end && text[at + 1] != ' ' { text[at + 1..std.num.min(looks.words.next_letter(text, at + 1), end)] } else { text[0..0] }
+                let two: Vec<u8> = []
+                if at == x.a.to_u64() && p.toks.len() > 0 {
+                    let k = p.joined(p.toks.len())
+                    if k > 0 && p.tail_at.to_u64() == k - 1 && p.toks[k - 1].kind == WORD && p.same_letters(p.toks[k - 1].look, t) { looks.words.put_letter(p.tail, mut two) }
+                }
+                w = p.f.space(pen.how, if two.len() > 0 { two.view_of() } else { before }, after) * t.size
+            }
+            p.toks.push(Tok { kind: if t.keep_spaces { SPACE } else { BLANK }, look: x.look, level, w: w + t.letter + t.word, breaks: t.wraps, hangs: t.keep_spaces && t.wraps && !t.break_spaces })
+            at += 1
+            continue
+        }
+        // Pieces end where a line may break, beside spaces, and where the direction turns.
+        let to = at + 1
+        // A space that holds together gets the room between words too.
+        let hard = t.word != 0.0 && is_hard_space(text, at)
+        if hard { to = at + 2 }
+        while !hard && to < end && text[to] != ' ' && text[to] != '\t' && !marks[to] && (!back || ways[to] == level) {
+            if t.word != 0.0 && is_hard_space(text, to) { break }
+            // Signs that share their empty halves are pieces of their own.
+            if text[to] >= 0xE1 { let (c, _) = looks.words.letter_at(text, to); let last = looks.words.letter_before(text, to); if looks.words.closes_up(last, c) || looks.words.is_wide_space(c) && !looks.words.is_wide_space(last) { break } }
+            to += 1
+        }
+        let piece = text[at..to]
+        let ends_with = looks.words.letter_before(piece, piece.len)
+        let is_break = marks[to] && to < text.len && (if to == end { between } else { t.wraps }) && !(t.keep_all && looks.words.stays_whole(ends_with, looks.words.letter_at(text, to).0)) && !(ends_with == 0xAD && t.unparted)
+        at = to
+        let turned: Vec<u8> = []
+        if level % 2 == 1 {
+            let (i, any) = (0u64, false)
+            while i < piece.len { let (c, k) = looks.words.letter_at(piece, i); let m = looks.words.mirrored(c); any = any || m != c; looks.words.put_letter(m, mut turned); i += k }
+            if !any { turned.clear() }
+        }
+        let piece = if turned.len() > 0 { turned.view_of() } else { piece }
+        p.f.split(p.t.atoms, t, piece, mut splits)
+        let single = t.break_all || t.line_mode == 4
+        let from: u64 = 0
+        for i in 0u64..splits.len() {
+            let (stop, face) = (splits[i].0.to_u64(), splits[i].1)
+            if !single { p.add_word(piece[from..stop], x.look, face, t, level); from = stop; continue }
+            while from < stop {
+                let k = std.num.min(looks.words.next_letter(piece, from), stop)
+                p.add_word(piece[from..k], x.look, face, t, level)
+                let z = p.toks.len() - 1
+                p.toks[z].breaks = t.wraps && k < piece.len && (t.line_mode == 4 || looks.words.parts_all(looks.words.letter_before(piece, k), looks.words.letter_at(piece, k).0))
+                from = k
+            }
+        }
+        let z = p.toks.len() - 1
+        if hard { p.toks[z].w += t.word }
+        // Where nothing else helps, a line may end after any piece.
+        if t.break_word && t.wraps { p.toks[z].last_help = true }
+        if looks.words.is_wide_space(ends_with) && t.wraps && !t.break_spaces { p.toks[z].hangs = true }
+        if t.wraps && t.break_all && !is_break && to < text.len && !marks[to] && text[to] != ' ' && looks.words.parts_all(ends_with, looks.words.letter_at(text, to).0) { p.toks[z].breaks = true }
+        if t.line_mode == 4 && t.wraps && to < text.len { p.toks[z].breaks = true }
+        if p.toks[z].parts { let kept: u32 = if piece.len >= 12 { 4 } else { 2 }; for _ in 0..kept { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
+        if is_break {
+            if ends_with == 0xAD { p.add_hyphen(x.look, t, level) } else { p.toks[z].breaks = true }
+        }
+    }
+    p.splits = move splits
+    t.wraps
+}
+
+fn is_hard_space(text: [u8], i: u64) -> bool { text[i] == 0xC2 && i + 1 < text.len && text[i + 1] == 0xA0 }
+
+/// The hyphen of a place where a word may part.
+fn Page.add_hyphen(mut p: Page, look: u32, t: looks.css.Text, level: u8) needs { looks.letters.Letters } {
+    let cuts: Vec<(u32, u32)> = []
+    p.f.split(p.t.atoms, t, "\u{2010}", mut cuts)
+    let face = p.pen_of(look).face
+    let own = cuts.len() > 0 && cuts[0].1 == face
+    let a = p.f.word(p.f.how(p.t.atoms, t, face, false), if own { "\u{2010}" } else { "-" })
+    p.toks.push(Tok { kind: WORD, look, a, level, w: p.f.all[a.to_u64()].w * t.size + t.letter, breaks: true, soft: true, gone: true })
+}
+
+/// The language of a box: the nearest one said above it.
+fn Page.tongue_of(p: Page, b: u32) -> [u8] {
+    let b = b
+    while b != 0 && p.boxes[b.to_u64()].node == 0 { b = p.boxes[b.to_u64()].up }
+    let (n, left) = (if b != 0 { p.boxes[b.to_u64()].node } else { 0 }, p.t.steps())
+    while n != 0 {
+        left -= 1
+        if p.t.value(n, looks.word.LANG) is .Some(v) { return looks.css.trimmed(v) }
+        n = p.t.shown_up(n)
+    }
+    p.t.letters(0)
+}
+
+/// Is nothing to see behind the word `i`? Such a word only parts if it does not fit alone.
+fn Page.is_last_word(p: Page, i: u64, end: u64) -> bool {
+    for k in i + 1..end { let c = p.toks[k]; if !c.idle && c.kind != CLOSES && c.kind != BLANK { return false } }
+    true
+}
+
+/// Parts the word `i` so that its beginning and a hyphen fit into `room`. Its end becomes a piece of its own.
+fn Page.part_word(mut p: Page, i: u64, tongue: [u8], room: f32) -> bool needs { looks.letters.Letters } {
+    let c = p.toks[i]
+    let Some((at, len)) = p.whole_words.lookup(c.a) else { return false }
+    if room <= 0.0 { return false }
+    let places: [u32; 32] = [0; 32]
+    let word = p.whole_text[at.to_u64()..(at + len).to_u64()].to_vec()
+    let n = looks.letters.Letters.parts(tongue, word.view_of(), mut places)
+    if n == 0 { return false }
+    let t = p.text_of(c.look)
+    let face = p.f.all[c.a.to_u64()].face
+    let h = p.f.how(p.t.atoms, t, face, false)
+    let was = p.toks.len()
+    p.add_hyphen(c.look, t, 0)
+    let line = p.toks[was]
+    p.toks.truncate(was)
+    for k in 0u64..n {
+        let cut = places[k].to_u64()
+        let a = p.f.word(h, word[0..cut])
+        let w = p.f.all[a.to_u64()].w * t.size + t.letter * p.f.all[a.to_u64()].len.to_f32()
+        if w + line.w > room + 0.02 { continue }
+        let z = p.f.word(h, word[cut..word.len()])
+        p.parted.insert(i.to_u32(), c)
+        p.toks[i].a = a
+        p.toks[i].w = w
+        p.toks[i].parts = false
+        p.toks[i].breaks = false
+        p.toks[i].shuts = 0
+        p.toks[i + 1] = line
+        let end = c
+        end.a = z
+        end.w = std.f32.max(c.w - w, 0.0)
+        // A long word may part once more.
+        end.parts = i + 4 < p.toks.len() && p.toks[i + 3].idle && p.toks[i + 4].idle && cut + 5 <= word.len()
+        if end.parts && !p.whole_words.contains(z) { p.whole_words.insert(z, (at + cut.to_u32(), len - cut.to_u32())) }
+        p.toks[i + 2] = end
+        return true
+    }
+    false
+}
+
+/// Parts the words of a box of lines that are too wide for it into their letters.
+fn Page.part_words(mut p: Page, k: u64, room: f32) {
+    let (from, to) = (p.lines[k].at.to_u64(), (p.lines[k].at + p.lines[k].len).to_u64())
+    let at = p.toks.len()
+    for i in from..to {
+        let c = p.toks[i]
+        if !is_too_long(p, c, room) { p.toks.push(c); continue }
+        let t = p.text_of(c.look)
+        let n = p.f.all[c.a.to_u64()].len
+        let g: u32 = 0
+        while g < n {
+            let (a, next) = p.f.letter_of(c.a, g)
+            let is_end = next >= n
+            p.toks.push(Tok { kind: WORD, level: c.level, breaks: is_end && c.breaks, last_help: true, letter: true, shuts: if is_end { c.shuts } else { 0 }, east: c.east, look: c.look, a, w: p.f.all[a.to_u64()].w * t.size + t.letter * (next - g).to_f32() })
+            g = next
+        }
+    }
+    p.lines[k].at = at.to_u32()
+    p.lines[k].len = (p.toks.len() - at).to_u32()
+}
+fn is_too_long(p: Page, c: Tok, room: f32) -> bool {
+    if c.kind != WORD || c.w <= room || c.letter || c.level % 2 == 1 || c.soft { return false }
+    let t = p.text_of(c.look)
+    t.break_word && t.wraps && p.f.all[c.a.to_u64()].len > 1
+}
+
+/// How wide a tab is that begins at `x`.
+fn Page.tab_width(mut p: Page, look: u32, x: f32) -> f32 needs { looks.letters.Letters } {
+    let t = p.text_of(look)
+    let pen = p.pen_of(look)
+    let one = if t.tab_points { t.tab } else { t.tab * (pen.space + t.letter + t.word) }
+    if one <= 0.01 { return 0.0 }
+    let w = one - (x - std.f32.floor(x / one) * one)
+    if w < pen.zero / 2.0 { w + one } else { w }
+}
+
+/// Are letters of the other style set like those of `t`?
+fn Page.same_letters(p: Page, look: u32, t: looks.css.Text) -> bool { let o = p.text_of(look); o.size == t.size && o.weight == t.weight && o.letter == t.letter && o.switches == t.switches && o.axes == t.axes && o.stretch == t.stretch && o.italic == t.italic && o.small_caps == t.small_caps }
+
+/// Goes back over elements that begin or end without an edge there: what stands beside each other is set as one text.
+fn Page.joined(p: Page, n: u64) -> u64 {
+    let k = n
+    while k > 0 && (p.toks[k - 1].idle || (p.toks[k - 1].kind == OPENS || p.toks[k - 1].kind == CLOSES) && p.edge(p.toks[k - 1].look, 0.0, p.toks[k - 1].kind == OPENS) == 0.0) { k -= 1 }
+    k
+}
+
+fn Page.add_word(mut p: Page, text: [u8], look: u32, face: u32, t: looks.css.Text, level: u8) needs { looks.letters.Letters } {
+    let h = p.f.how(p.t.atoms, t, face, level % 2 == 1)
+    let a = p.f.word(h, text)
+    let w = p.f.all[a.to_u64()].w * t.size
+    if t.letter != 0.0 { w += t.letter * p.f.all[a.to_u64()].len.to_f32() }
+    if t.airs != 0 {
+        // Room between signs of Chinese and other letters, also where an element begins between them.
+        let k = p.toks.len()
+        while k > 0 && (p.toks[k - 1].kind == OPENS || p.toks[k - 1].kind == CLOSES) { k -= 1 }
+        if k > 0 && p.tail_at.to_u64() == k - 1 && p.toks[k - 1].kind == WORD {
+            let (x, y) = (looks.words.air_kind(p.tail), looks.words.air_kind(looks.words.letter_at(text, 0).0))
+            let other = if x == 4 { y } else if y == 4 { x } else { 0 }
+            if other & t.airs & 3 != 0 { p.toks[k - 1].w += t.size / 8.0 }
+        }
+    }
+    if level % 2 == 0 {
+        // Letters of two pieces stand as close as in one.
+        let (first, k) = looks.words.letter_at(text, 0)
+        let n = p.toks.len()
+        n = p.joined(n)
+        if n > 0 && n < p.toks.len() && (p.toks[n - 1].kind == BLANK || p.toks[n - 1].kind == SPACE) && !p.toks[n - 1].tab && p.same_letters(p.toks[n - 1].look, t) {
+            let none = text[0..0]
+            p.toks[n - 1].w += (p.f.space(h, none, text[0..k]) - p.f.space(h, none, none)) * t.size
+        }
+        if n > 0 && p.tail_at.to_u64() == n - 1 && !(is_square(first) && is_square(p.tail)) {
+            let z = p.toks[n - 1]
+            if z.kind == WORD && (z.look == look || p.same_letters(z.look, t)) && p.f.all[z.a.to_u64()].face == face {
+                let two: Vec<u8> = []
+                looks.words.put_letter(p.tail, mut two)
+                // The half that is gone cannot reach over the end as well.
+                if looks.words.closes_up(p.tail, first) && p.toks[n - 1].shuts > 0 { p.toks[n - 1].shuts -= 1 }
+                p.toks[n - 1].w += if looks.words.closes_up(p.tail, first) { -0.5 * t.size } else { p.f.pair(h, two, text[0..k]) * t.size }
+            }
+        }
+        let at = text.len - 1
+        while at > 0 && text[at] & 0xC0 == 0x80 { at -= 1 }
+        p.tail = looks.words.letter_at(text, at).0
+        p.tail_at = p.toks.len().to_u32()
+    }
+    let parts = t.parted && t.wraps && level == 0 && text.len >= 5
+    if parts && !p.whole_words.contains(a) && p.whole_text.len() < 1 << 22 {
+        p.whole_words.insert(a, (p.whole_text.len().to_u32(), text.len.to_u32()))
+        p.whole_text.push_bytes(text)
+    }
+    p.toks.push(Tok { kind: WORD, look, a, level, w, parts, shuts: if level % 2 == 0 { looks.words.empty_halves(p.tail) } else { 0 }, east: looks.words.is_east(looks.words.letter_at(text, 0).0) })
+}
+
+// Sizes.
+
+/// Margin, border and padding of an element.
+@derive(Copy)
+pub struct Sides { pub m: [f32; 4], pub b: [f32; 4], pub p: [f32; 4] }
+
+pub fn Page.sides(p: Page, look: u32, whole: f32) -> Sides {
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let x = Sides { m: [0.0, 0.0, 0.0, 0.0], b: p.s.owns[o].borders(), p: [0.0, 0.0, 0.0, 0.0] }
+    let whole = std.f32.max(whole, 0.0)
+    for i in 0u64..4 {
+        let l = p.s.owns[o].margin[i]
+        if l.v != 0.0 || l.unit == .Calc { x.m[i] = p.s.kept.steps(l, whole) }
+        let l = p.s.owns[o].padding[i]
+        if l.v != 0.0 || l.unit == .Calc { x.p[i] = std.f32.max(p.s.kept.steps(l, whole), 0.0) }
+    }
+    x
+}
+
+/// The width an element adds where it opens or closes.
+fn Page.edge(p: Page, look: u32, whole: f32, start: bool) -> f32 {
+    let o = p.s.looks[look.to_u64()]
+    let i = if start != p.s.texts[o.text.to_u64()].rtl { 3u64 } else { 1 }
+    let k = o.own.to_u64()
+    std.f32.max(p.s.kept.steps(p.s.owns[k].padding[i], whole), 0.0) + p.s.owns[k].borders()[i] + p.s.kept.steps(p.s.owns[k].margin[i], whole)
+}
+
+/// The narrowest and the widest the lines can be.
+fn Page.measure(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let k = p.boxes[b.to_u64()].data.to_u64()
+    let (at, end, block) = (p.lines[k].at.to_u64(), (p.lines[k].at + p.lines[k].len).to_u64(), p.lines[k].look)
+    let (min, max, chunk, line, hanging, floats) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let t = p.text_of(block)
+    let indent = p.s.kept.steps(t.indent, 0.0)
+    line += indent
+    chunk += std.f32.max(indent, 0.0)
+    let run = Span {}
+    for i in at..end {
+        let x = p.toks[i]
+        let (a, w) = (x.w, x.w)
+        if x.idle { continue }
+        if x.kind != ASIDE { let v = run.at(line, x); chunk += v - line; line = v }
+        if x.soft { min = std.f32.max(min, chunk + w); chunk = 0.0; continue }
+        if x.tab { w = p.tab_width(x.look, line); a = w }
+        if x.hangs {
+            // It counts for the whole line, but not where the line may end after it.
+            hanging = 0.0
+            line += w
+            min = std.f32.max(min, chunk)
+            if x.breaks { chunk = 0.0 } else { chunk += a }
+            continue
+        }
+        match x.kind {
+            WORD => {
+                let v = p.text_of(x.look)
+                if v.break_least && v.wraps && x.level % 2 == 0 {
+                    min = std.f32.max(min, std.f32.max(chunk, p.f.widest(x.a) * v.size + v.letter))
+                    chunk = 0.0
+                    a = 0.0
+                }
+            }
+            ATOM => { let z = p.outer_wants(x.a); a = z.0; w = z.1 }
+            ASIDE => {
+                if !p.boxes[x.a.to_u64()].is_out { let z = p.outer_wants(x.a); min = std.f32.max(min, z.0); floats += z.1 }
+                continue
+            }
+            OPENS | CLOSES => { w = if x.whole { p.edge(x.look, 0.0, x.kind == OPENS) } else { 0.0 }; a = w }
+            LINE_END => {
+                max = std.f32.max(max, line - hanging)
+                min = std.f32.max(min, chunk)
+                chunk = 0.0
+                line = 0.0
+                hanging = 0.0
+                continue
+            }
+            BLANK => {
+                hanging += w
+                line += w
+                if x.breaks { min = std.f32.max(min, chunk); chunk = 0.0 } else { chunk += a }
+                continue
+            }
+            _ => {}
+        }
+        if w != 0.0 && x.kind != CLOSES { hanging = 0.0 }
+        line += w
+        chunk += a
+        if x.breaks { min = std.f32.max(min, chunk); chunk = 0.0 }
+    }
+    max = std.f32.max(max, line - hanging) + floats
+    min = std.f32.max(min, chunk)
+    // A little up, so that the same text fits in the width it asked for.
+    (std.f32.ceil(min * 64.0) / 64.0, std.f32.ceil(std.f32.max(max, min) * 64.0) / 64.0)
+}
+
+// Placing.
+
+/// An inline element that is open on the line being placed.
+@derive(Copy)
+priv struct Level {
+    look: u32
+    node: u32
+    /// How far its line lies below that of the block.
+    shift: f32
+    pen: Pen
+    whole_start: bool
+    /// Moved by `position: relative`, its own and that of the ones around it.
+    dx: f32
+    dy: f32
+    /// The element that places boxes out of the flow.
+    holder: u32
+    /// The place of the element around it in the same list, plus 1.
+    up: u32
+    from: f32 = 0.0
+    to: f32 = -1.0
+    ended: bool = false
+}
+
+/// The outer size of a box in a line, and how far down in it the line lies.
+@derive(Copy)
+priv struct AtomSize { w: f32 = 0.0, h: f32 = 0.0, line: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// Lays out a box that stands in a line or floats.
+fn Page.lay_atom(mut p: Page, b: u32, whole: f32, whole_h: f32) -> AtomSize needs { looks.letters.Letters } {
+    let look = p.boxes[b.to_u64()].look
+    let s = p.sides(look, whole)
+    let w = p.fit_width(b, whole, whole_h, std.f32.max(whole - s.m[1] - s.m[3], 0.0))
+    p.lay_alone(b, Room { w, h: OPEN, whole_w: whole, whole_h })
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let d = p.s.owns[o].display
+    let cut = p.s.owns[o].over_y != looks.css.VISIBLE && p.s.owns[o].over_y != looks.css.CLIP && (d == looks.css.INLINE_BLOCK || d == looks.css.INLINE)
+    let line = if d == looks.css.INLINE_BLOCK || d == looks.css.INLINE { if x.last_line != NO_LINE || x.kind == .Block { x.last_line } else { x.line } } else { x.line }
+    // The field of a colour stands a little below the line.
+    let line = if x.kind == .Mark && x.data == COLOR { x.h - 6.0 } else { line }
+    let small = x.kind == .Mark && (x.data == TICK || x.data == DOT || x.data == SLIDER || x.data == HOLLOW || x.data == EMPTY && !p.s.owns[o].plain_look)
+    // The foot of a small field stands on the line, its margin below it.
+    let line = if small { s.m[0] + x.h } else if line != NO_LINE && !cut && x.kind != .Picture { s.m[0] + line } else { s.m[0] + x.h + s.m[2] }
+    AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line, x: s.m[3], y: s.m[0] }
+}
+
+/// How far `position: relative` moves a box.
+fn Page.moved(p: Page, look: u32, whole: f32, whole_h: f32) -> (f32, f32) {
+    let l = p.s.looks[look.to_u64()]
+    let o = l.own.to_u64()
+    if p.s.owns[o].position != looks.css.RELATIVE { return (0.0, 0.0) }
+    let (top, right, bottom, left) = (inset_of(p, p.s.owns[o].inset[0], whole_h), inset_of(p, p.s.owns[o].inset[1], whole), inset_of(p, p.s.owns[o].inset[2], whole_h), inset_of(p, p.s.owns[o].inset[3], whole))
+    let rtl = p.s.texts[l.text.to_u64()].rtl
+    let x = if rtl { match right { .Some(v) => -v, .None => left ?? 0.0 } } else { match left { .Some(v) => v, .None => -(right ?? 0.0) } }
+    (x, match top { .Some(v) => v, .None => -(bottom ?? 0.0) })
+}
+
+/// How far the elements without a box from `n` upwards are moved, for a block that stands in them.
+fn Page.moved_by(p: Page, n: u32, whole: f32, whole_h: f32) -> (f32, f32) {
+    let (n, x, y, left) = (n, 0.0f32, 0.0f32, p.t.steps())
+    while n != 0 && n != p.s.top && p.box_of[n.to_u64()] == 0 {
+        left -= 1
+        let l = p.s.look_of(n)
+        if l != 0 { let by = p.moved(l, whole, whole_h); x += by.0; y += by.1 }
+        n = p.t.shown_up(n)
+    }
+    (x, y)
+}
+
+/// Lays out the lines of a box at the width it is given.
+fn Page.lay_lines(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32) needs { looks.letters.Letters } {
+    let k = p.boxes[b.to_u64()].data.to_u64()
+    p.lines[k].limit = 0
+    let beside = fl.reaches(oy)
+    let t = p.text_of(p.lines[k].look)
+    let h = p.set_lines(b, q, q.w, mut fl, ox, oy)
+    let count = p.lines[k].count
+    if t.balance && !beside && p.lines[k].even && count > 1 && count < 7 {
+        let (low, high) = (q.w / 2.0, q.w)
+        while high - low > 1.0 {
+            let middle = (low + high) / 2.0
+            let _ = p.set_lines(b, q, middle, mut fl, ox, oy)
+            if p.lines[k].count > count { low = middle } else { high = middle }
+        }
+        h = p.set_lines(b, q, high, mut fl, ox, oy)
+    }
+    if t.pretty && !beside && p.lines[k].even && count > 1 && count < 200 && p.ends_alone(k) {
+        // The widest limit that brings a second word down and needs no line more.
+        let (low, high) = (q.w * 0.6, q.w)
+        while high - low > 1.0 {
+            let middle = (low + high) / 2.0
+            let _ = p.set_lines(b, q, middle, mut fl, ox, oy)
+            if p.lines[k].count > count || !p.ends_alone(k) { low = middle } else { high = middle }
+        }
+        h = p.set_lines(b, q, low, mut fl, ox, oy)
+        if p.lines[k].count > count || p.ends_alone(k) { h = p.set_lines(b, q, q.w, mut fl, ox, oy) }
+    }
+    let x = b.to_u64()
+    p.boxes[x].h = if q.h >= 0.0 { q.h } else { h }
+}
+
+/// Is there only one word in the last line?
+fn Page.ends_alone(p: Page, k: u64) -> bool {
+    let n = p.lines[k].rows.len()
+    if n < 2 { return false }
+    let (words, open) = (0u32, false)
+    for i in p.lines[k].rows[n - 2].to.to_u64()..p.lines[k].rows[n - 1].to.to_u64() {
+        let x = p.toks[i]
+        if x.kind == BLANK || x.kind == SPACE { open = false } else if x.kind == WORD { if !open { words += 1; open = true } }
+    }
+    words == 1
+}
+
+/// Puts everything of a box of lines into lines that end at `limit`. Gives how tall they are.
+fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: f32, oy: f32) -> f32 needs { looks.letters.Letters } {
+    let k = p.boxes[b.to_u64()].data.to_u64()
+    let widest = std.f32.min(q.w, limit)
+    let tongue: Vec<u8> = []
+    if p.text_of(p.lines[k].look).parted || p.whole_words.len() > 0 {
+        tongue.push_bytes(p.tongue_of(b))
+        // What was parted for another width becomes whole again.
+        if p.parted.len() > 0 { for i in p.lines[k].at..p.lines[k].at + p.lines[k].len { if p.parted.lookup(i) is .Some(c) {
+            p.toks[i.to_u64()] = c
+            let more = p.parted.contains(i + 2)
+            if more { p.parted.remove(i + 2) }
+            for n in 1u64..(if more { 5 } else { 3 }) { p.toks[i.to_u64() + n] = Tok { kind: WORD, look: c.look, level: c.level, soft: true, gone: true, idle: true } }
+            p.parted.remove(i)
+        } } }
+    }
+    for i in p.lines[k].at.to_u64()..(p.lines[k].at + p.lines[k].len).to_u64() { if p.toks[i].w > widest && is_too_long(p, p.toks[i], widest) { p.part_words(k, widest); break } }
+    let (at, end, block, plain) = (p.lines[k].at.to_u64(), (p.lines[k].at + p.lines[k].len).to_u64(), p.lines[k].look, p.lines[k].plain)
+    p.lines[k].frames.clear()
+    p.lines[k].dots.clear()
+    p.lines[k].rows.clear()
+    let whole = q.w
+    let t = p.text_of(block)
+    t.rtl = p.lines[k].rtl
+    let clamp = p.lines[k].limit.to_u64()
+    let cuts_text = !t.wraps && p.own_of(block).ellipsis && p.own_of(block).over_x != looks.css.VISIBLE
+    let pen = p.pen_of(block)
+    let least = std.f32.max(pen.up + pen.down, 1.0)
+    // Boxes among the text are laid out first, floating ones when their turn comes.
+    let sizes: Vec<AtomSize> = []
+    if !plain { for i in at..end { sizes.push(if p.toks[i].kind == ATOM { p.lay_atom(p.toks[i].a, whole, q.whole_h) } else { AtomSize {} }) } }
+    for i in at..end {
+        let x = p.toks[i]
+        p.toks[i].gone = x.soft
+        if x.kind == ATOM { p.toks[i].w = sizes[i - at].w } else if (x.kind == OPENS || x.kind == CLOSES) && x.whole { p.toks[i].w = p.edge(x.look, whole, x.kind == OPENS) }
+    }
+    let indent = p.s.kept.steps(t.indent, whole)
+    let open: Vec<Level> = []
+    let all: Vec<Level> = []
+    let (first_line, last_line, far, down) = (NO_LINE, NO_LINE, 0.0f32, 0.0f32)
+    let (y, i, count) = (0.0f32, at, 0u32)
+    let waiting: Vec<u64> = []
+    let placed: u64 = at
+    while i < end {
+        let (after, slot, rounds, to, tall) = (y, Slot {}, 0u32, i, least)
+        let was: Vec<Level> = if fl.reaches(y + oy) { open.clone() } else { [] }
+        let r = Set { solid: false }
+        let cut = false
+        loop {
+        // Which pieces stand on this line, and beside which floating boxes.
+        loop {
+            rounds += 1
+            slot = fl.slot(after + oy, tall, 0.0, ox, ox + whole)
+            let x = if i == at { indent } else { 0.0 }
+            let (solid, last_break, last_help, j, next_slot) = (0.0f32, 0u64, 0u64, i, false)
+            let room = std.f32.min(slot.right - slot.left, limit)
+            let run = Span {}
+            while j < end {
+                let c = p.toks[j]
+                if c.kind != ASIDE && !c.idle { x = run.at(x, c) }
+                if c.idle { j += 1; continue }
+                if c.tab { c.w = p.tab_width(c.look, x); p.toks[j].w = c.w }
+                if c.soft {
+                    // Here a word may part if its hyphen fits, or if there is no other place.
+                    j += 1
+                    if x + c.w <= room + 0.05 || last_break == 0 { last_break = j }
+                    continue
+                }
+                if c.hangs { x += c.w; j += 1; if c.breaks { last_break = j }; continue }
+                if c.kind == ASIDE {
+                    if !p.boxes[c.a.to_u64()].is_out && j >= placed {
+                        placed = j + 1
+                        let a = p.lay_atom(c.a, whole, q.whole_h)
+                        sizes[j - at] = a
+                        if solid > 0.0 && solid + a.w > slot.right - slot.left + 0.01 { waiting.push(j) } else {
+                            p.put_float(c.a, a, slot.y, mut fl, ox, oy, whole)
+                            slot = fl.slot(after + oy, tall, 0.0, ox, ox + whole)
+                            room = std.f32.min(slot.right - slot.left, limit)
+                        }
+                    }
+                } else if c.kind == LINE_END { j += 1; break } else if c.kind == BLANK { if x != 0.0 || solid != 0.0 { x += c.w } } else {
+                    if run.end(x + c.w) > room + 0.004 && c.w > 0.0 && !(c.shuts > 0 && x + c.w - c.shuts.to_f32() * p.s.texts[p.s.looks[c.look.to_u64()].text.to_u64()].size / 2.0 <= room + 0.05) {
+                        if c.parts && tongue.len() > 0 && (last_break == 0 || !p.is_last_word(j, end)) && p.part_word(j, tongue.view_of(), room - x) { j += 2; break }
+                        if last_break != 0 { j = last_break; break }
+                        if slot.right - slot.left < whole - 0.01 && !cuts_text && fl.reaches(slot.y) && rounds < 200 && slot.next > slot.y { next_slot = true; break }
+                        // Inside of a word only if there is no other place.
+                        if last_help != 0 { j = last_help; break }
+                    }
+                    x += c.w
+                    if c.w > 0.0 { solid = x }
+                }
+                j += 1
+                if c.breaks { last_break = j } else if c.last_help { last_help = j }
+            }
+            to = std.num.max(j, i + 1)
+            if !next_slot { break }
+            after = slot.next - oy
+        }
+        while to < end && p.toks[to].kind == CLOSES { to += 1 }
+        cut = clamp > 0 && clamp == p.lines[k].rows.len() + 1
+        r = p.one_line(b, k, i, to, sizes, at, slot.y - oy, slot.left - ox, slot.right - slot.left, whole, q.whole_h, mut open, mut all, cut, to == end, pen, t)
+        // A line that is taller than was thought may meet more floating boxes: then it is made again.
+        if r.solid && r.h > tall + 0.01 && rounds < 200 && fl.reaches(y + oy) {
+            let wider = fl.slot(slot.y, r.h, 0.0, ox, ox + whole)
+            if wider.left > slot.left || wider.right < slot.right {
+                tall = r.h
+                after = slot.y - oy
+                open = was.clone()
+                let have = if p.lines[k].rows.len() > 0 { p.lines[k].rows[p.lines[k].rows.len() - 1].frames.to_u64() } else { 0 }
+                p.lines[k].frames.truncate(have)
+                continue
+            }
+        }
+        break
+        }
+        count += 1
+        if r.solid {
+            if first_line == NO_LINE { first_line = r.line }
+            last_line = r.line
+            y = slot.y - oy + r.h
+            let frames = p.lines[k].frames.len().to_u32()
+            p.lines[k].rows.push(LineAt { to: to.to_u32(), frames, y: slot.y - oy, h: r.h })
+            far = std.f32.max(far, r.right)
+            down = std.f32.max(down, y)
+        }
+        i = to
+        for j in waiting { p.put_float(p.toks[j].a, sizes[j - at], y + oy, mut fl, ox, oy, whole) }
+        waiting.clear()
+        if cut { for j in to..end { p.toks[j].gone = true; if p.toks[j].kind == ATOM { p.boxes[p.toks[j].a.to_u64()].x = -1.0e6 } }; break }
+    }
+    p.lines[k].count = count
+    let x = b.to_u64()
+    p.boxes[x].line = first_line
+    p.boxes[x].last_line = last_line
+    p.boxes[x].over_x = far
+    p.boxes[x].over_y = down
+    y - p.trim_lines(b, block, pen, first_line, last_line, y)
+}
+
+/// `text-box-trim`: takes away the room above the letters of the first line and below those of the last. Gives how much.
+fn Page.trim_lines(mut p: Page, b: u32, block: u32, pen: Pen, first: f32, last: f32, h: f32) -> f32 {
+    let o = p.s.looks[block.to_u64()].own.to_u64()
+    let (trim, edge) = (p.s.owns[o].trim, p.s.owns[o].trim_edge)
+    let me = p.boxes[b.to_u64()]
+    // Text that stands bare in a flex box or a grid is an item of its own, which is not trimmed.
+    if trim == 0 || first == NO_LINE || me.up == 0 || p.boxes[me.up.to_u64()].kind != .Block { return 0.0 }
+    let size = p.text_of(block).size * p.f.scale(pen.face)
+    let above = if trim & 1 == 0 || p.boxes[me.up.to_u64()].first != b { 0.0 } else { first - (match edge & 3 { 1 => p.f.faces[pen.face.to_u64()].cap * size, 2 => pen.high, _ => pen.m.up }) }
+    let below = if trim & 2 == 0 || me.next != 0 { 0.0 } else { h - last - (if edge & 4 != 0 { 0.0 } else { pen.m.down }) }
+    if above == 0.0 && below == 0.0 { return 0.0 }
+    let k = me.data.to_u64()
+    for i in p.lines[k].at.to_u64()..(p.lines[k].at + p.lines[k].len).to_u64() {
+        p.toks[i].y -= above
+        if p.toks[i].kind == ATOM { p.boxes[p.toks[i].a.to_u64()].y -= above }
+    }
+    for i in 0u64..p.lines[k].frames.len() { p.lines[k].frames[i].y -= above }
+    for i in 0u64..p.lines[k].dots.len() { p.lines[k].dots[i].y -= above }
+    for i in 0u64..p.lines[k].rows.len() { p.lines[k].rows[i].y -= above }
+    let x = b.to_u64()
+    p.boxes[x].line -= above
+    if p.boxes[x].last_line != NO_LINE { p.boxes[x].last_line -= above }
+    p.boxes[x].over_y -= above
+    above + below
+}
+
+@derive(Copy)
+priv struct Set { solid: bool, line: f32 = 0.0, h: f32 = 0.0, right: f32 = 0.0 }
+
+/// Places the pieces `from..to` on one line. `at`: the first piece of the box, where `sizes` begins.
+fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<AtomSize>, at: u64, top: f32, left: f32, room: f32, whole: f32, whole_h: f32, mut open: Vec<Level>, mut all: Vec<Level>, clamped: bool, is_last: bool, pen: Pen, t: looks.css.Text) -> Set needs { looks.letters.Letters } {
+    // A word that parts here shows its hyphen.
+    if is_last == false {
+        let z = to
+        while z > from && (p.toks[z - 1].kind == CLOSES || p.toks[z - 1].kind == OPENS) { z -= 1 }
+        for i in from..to { p.toks[i].gone = p.toks[i].soft && i + 1 != z }
+    }
+    // Spaces at both ends vanish.
+    let (first, last) = (to, from)
+    for i in from..to {
+        let c = p.toks[i]
+        let solid = c.kind == WORD && !(c.soft && c.gone) || c.kind == ATOM || c.kind == SPACE
+        if solid { if first == to { first = i }; last = i }
+    }
+    // Borders alone make a line too, but the spaces beside them go as at any end.
+    if first == to { for i in from..to { let c = p.toks[i]; if (c.kind == OPENS || c.kind == CLOSES) && c.w != 0.0 { if first == to { first = i }; last = i } } }
+    let is_empty = first == to
+    // Elements that end behind a forced end still belong to this line.
+    let tail = to
+    while tail > from + 1 && p.toks[tail - 1].kind == CLOSES { tail -= 1 }
+    let forced = p.toks[tail - 1].kind == LINE_END
+    let indent = if from == at { p.s.kept.steps(t.indent, whole) } else { 0.0 }
+    let used = indent
+    let run = Span {}
+    for i in from..to { let c = p.toks[i]; let w = tok_width(c, i, first, last); if c.kind != ASIDE && w != 0.0 { used = run.at(used, c) }; used += w }
+    used = run.end(used)
+
+    // Spaces that hang over the end count for nothing; at the end of a paragraph only as far as they do not fit.
+    let (hang, solid_end) = (0.0f32, last)
+    if !is_empty {
+        let z = last + 1
+        while z > from {
+            let c = p.toks[z - 1]
+            if c.hangs { hang += c.w } else if c.kind != BLANK && !((c.kind == OPENS || c.kind == CLOSES) && c.w == 0.0) && c.kind != ASIDE && c.kind != LINE_END { break }
+            z -= 1
+        }
+        if hang > 0.0 { solid_end = if z > from { z - 1 } else { from } }
+        if is_last || forced { hang = std.f32.clamp(used - room, 0.0, hang) }
+        used -= hang
+    }
+
+    // Too long: letters go until three dots fit.
+    let o = p.s.looks[p.lines[k].look.to_u64()].own.to_u64()
+    let dots = clamped || (p.s.owns[o].ellipsis && p.s.owns[o].over_x != looks.css.VISIBLE)
+    let (cut, dot, part) = (to, Tok { kind: WORD, look: p.lines[k].look }, Tok { kind: WORD, look: 0 })
+    let has_dot = dots && (used > room + 0.5 || clamped)
+    if has_dot {
+        for i in from..to { if p.toks[i].kind == WORD { dot.look = p.toks[i].look; break } }
+        let dt = p.text_of(dot.look)
+        let cuts: Vec<(u32, u32)> = []
+        p.f.split(p.t.atoms, dt, "…", mut cuts)
+        let h = p.f.how(p.t.atoms, dt, cuts[0].1, false)
+        dot.a = p.f.word(h, "…")
+        dot.w = p.f.all[dot.a.to_u64()].w * dt.size
+        let x = indent
+        for i in from..to {
+            let c = p.toks[i]
+            let w = tok_width(c, i, first, last)
+            if (c.kind <= BLANK || c.kind == ATOM) && x + w + dot.w > room {
+                cut = i
+                // The first letters of the word may still fit.
+                if c.kind == WORD && c.level % 2 == 0 && !t.rtl {
+                    let ct = p.text_of(c.look)
+                    let k = p.f.part_of(c.a, (room - dot.w - x) / std.f32.max(ct.size, 0.01), ct.letter / std.f32.max(ct.size, 0.01))
+                    if k != 0 {
+                        part = Tok { kind: WORD, look: c.look, a: k, x }
+                        let z = p.f.all[k.to_u64()]
+                        x += z.w * ct.size + ct.letter * z.len.to_f32()
+                    }
+                }
+                break
+            }
+            x += w
+        }
+        dot.x = x
+        // What is cut off keeps its place, for scripts; it is only not drawn.
+        for i in cut..to { let kind = p.toks[i].kind; if kind != OPENS && kind != CLOSES { p.toks[i].gone = true } }
+    }
+
+    // How tall: each open element and each box counts.
+    // In old pages the text around does not count, but in the items of lists it does.
+    let quirky = p.s.low_lines && (!is_empty || forced) && !p.own_of(p.lines[k].look).item
+    // A line with nothing but its end is as tall as the text that the end belongs to.
+    let ending: Option<(f32, f32)> = .None
+    let (up, down) = if quirky { (0.0f32, 0.0f32) } else { (pen.up, pen.down) }
+    all.clear()
+    let around: u32 = 0
+    for l in open {
+        let l = l
+        l.whole_start = false
+        l.up = around
+        l.from = 0.0
+        l.to = -1.0
+        l.ended = false
+        all.push(l)
+        around = all.len().to_u32()
+        if !quirky { up = std.f32.max(up, l.pen.up - l.shift); down = std.f32.max(down, l.pen.down + l.shift) }
+    }
+    let edges = false
+    for i in from..to {
+        let c = p.toks[i]
+        let (shift, own) = if around > 0 { let a = all[around.to_u64() - 1]; (a.shift, a.pen) } else { (0.0f32, pen) }
+        // Until the places are known, `x` keeps the element around and `y` the shift.
+        p.toks[i].x = around.to_f32()
+        match c.kind {
+            OPENS => {
+                let l = p.s.looks[c.look.to_u64()]
+                let q = p.pen(l.text)
+                let size = if around > 0 { p.text_of(all[around.to_u64() - 1].look).size } else { t.size }
+                let e = l.own.to_u64()
+                let s = shift + (match p.s.owns[e].valign {
+                    1 => size / 5.0 + 1.0
+                    2 => -(size / 3.0 + 1.0)
+                    255 => -p.s.kept.steps(p.s.owns[e].lift, q.up + q.down)
+                    5 => -own.high / 2.0 + (q.up - q.down) / 2.0
+                    6 => -own.m.up + q.m.up
+                    7 => own.m.down - q.m.down
+                    _ => 0.0
+                })
+                let (dx, dy) = p.moved(c.look, whole, whole_h)
+                let holds = p.s.owns[e].position != looks.css.STATIC || p.s.owns[e].moves != 0
+                let (bx, by, holder) = if around > 0 { let a = all[around.to_u64() - 1]; (a.dx, a.dy, a.holder) } else { (0.0f32, 0.0f32, 0u32) }
+                all.push(Level { look: c.look, node: c.a, shift: s, pen: q, whole_start: c.whole, dx: bx + dx, dy: by + dy, holder: if holds { c.a } else { holder }, up: around })
+                around = all.len().to_u32()
+                p.toks[i].x = around.to_f32()
+                if !quirky { up = std.f32.max(up, q.up - s); down = std.f32.max(down, q.down + s) }
+            }
+            CLOSES => if around > 0 { if c.whole { all[around.to_u64() - 1].ended = true }; around = all[around.to_u64() - 1].up }
+            WORD => {
+                if quirky { up = std.f32.max(up, own.up - shift); down = std.f32.max(down, own.down + shift) }
+                let l = p.s.looks[c.look.to_u64()].text.to_u64()
+                if p.s.texts[l].line.unit == .Auto && !c.gone {
+                    let face = p.f.all[c.a.to_u64()].line
+                    if face != own.face { let m = p.f.metrics(face, p.s.texts[l].size); let half = std.f32.floor(m.gap / 2.0); up = std.f32.max(up, m.up + half - shift); down = std.f32.max(down, m.down + m.gap - half + shift) }
+                }
+                p.toks[i].y = shift
+            }
+            SPACE | BLANK | LINE_END => {
+                p.toks[i].y = shift
+                if quirky && c.kind == LINE_END { ending = .Some((own.up - shift, own.down + shift)) }
+                if quirky && c.kind != LINE_END && i > first && i < last { up = std.f32.max(up, own.up - shift); down = std.f32.max(down, own.down + shift) }
+            }
+            ATOM => {
+                let a = sizes[i - at]
+                let e = p.s.looks[c.look.to_u64()].own.to_u64()
+                let v = p.s.owns[e].valign
+                if v == 3 || v == 4 { edges = true; continue }
+                // Where its upper edge lies below the line.
+                let size = p.text_of(c.look).size
+                let y = shift + (match v {
+                    5 => -own.high / 2.0 - a.h / 2.0
+                    6 => -own.m.up
+                    7 => own.m.down - a.h
+                    1 => size / 5.0 + 1.0 - a.line
+                    2 => -(size / 3.0 + 1.0) - a.line
+                    255 => -p.s.kept.steps(p.s.owns[e].lift, own.up + own.down) - a.line
+                    _ => -a.line
+                })
+                p.toks[i].y = y
+                up = std.f32.max(up, -y)
+                down = std.f32.max(down, y + a.h)
+            }
+            _ => {}
+        }
+    }
+    if is_empty && ending is .Some(e) { up = std.f32.max(up, e.0); down = std.f32.max(down, e.1) }
+    if edges {
+        for round in 0u8..2 {
+            for i in from..to {
+                if p.toks[i].kind != ATOM { continue }
+                let v = p.s.owns[p.s.looks[p.toks[i].look.to_u64()].own.to_u64()].valign
+                if v != 3 && v != 4 { continue }
+                let h = sizes[i - at].h
+                if round == 1 { p.toks[i].y = if v == 3 { -up } else { down - h }; continue }
+                let extra = std.f32.max(h - up - down, 0.0)
+                if v == 3 { down += extra } else { up += extra }
+            }
+        }
+    }
+
+    // Across: the side it stands on, and room between words.
+    let free = room - used
+    let align = t.align
+    let ends = is_last || forced
+    if ends && t.align_last != 0 { align = t.align_last - 1 }
+    if align == 5 && (!ends || t.align_last == 6) && !t.unjustified { } else if align == 0 || align == 5 { align = if t.rtl { 2 } else { 1 } } else if align == 3 { align = if t.rtl { 1 } else { 2 } } else if align == 6 { align = 4 } else if align == 7 { align = 2 } else if align == 8 { align = 1 }
+    let x = left + (if t.rtl { 0.0 } else { indent })
+    let gap: f32 = 0.0
+    let gap_from = from
+    if free > 0.0 || t.rtl {
+        if align == 2 { x += free } else if align == 4 { x += std.f32.max(free / 2.0, 0.0) } else if align == 5 {
+            let gaps = 0u32
+            let was = to
+            // What stands before a tab keeps its place.
+            for i in from..to { if p.toks[i].tab && i < solid_end { gap_from = i + 1 } }
+            for i in gap_from..std.num.min(solid_end + 1, to) { if p.opens_up(i, was, first, solid_end) { gaps += 1 }; if p.toks[i].kind <= BLANK && !p.toks[i].gone || p.toks[i].kind == ATOM { was = i } }
+            if gaps > 0 { gap = free / gaps.to_f32() } else if t.rtl { x += free }
+        }
+    }
+    if t.rtl { x -= hang }
+    let line = top + up
+    let line_left = x
+    let x_first = x
+    let shift_cut = if cut < to { p.toks[cut].y } else { 0.0 }
+    // The order seen, which in text from right to left is not the order read.
+    let order: Vec<u32> = []
+    if p.lines[k].back {
+        let most: u8 = 0
+        for i in from..to { order.push(i.to_u32()); most = std.num.max(most, p.toks[i].level) }
+        let l = most
+        while l > 0 {
+            let a: u64 = 0
+            while a < order.len() {
+                if p.toks[order[a].to_u64()].level < l { a += 1; continue }
+                let z = a
+                while z < order.len() && p.toks[order[z].to_u64()].level >= l { z += 1 }
+                let (u, v) = (a, z - 1)
+                while u < v { let h = order[u]; order[u] = order[v]; order[v] = h; u += 1; v -= 1 }
+                a = z
+            }
+            l -= 1
+        }
+    }
+    let was = to
+    run = Span {}
+    for n in from..to {
+        let i = if order.len() > 0 { order[n - from].to_u64() } else { n }
+        let c = p.toks[i]
+        let w = tok_width(c, i, first, last)
+        if c.kind != ASIDE && c.kind != LINE_END && gap == 0.0 { x = run.at(x, c) }
+        if gap != 0.0 {
+            if i >= gap_from && i <= solid_end && p.opens_up(i, was, first, solid_end) { if c.kind == WORD { x += gap } else { w += gap } }
+            if c.kind <= BLANK && !c.gone || c.kind == ATOM { was = i }
+        }
+        let inside = c.x.to_u32()
+        let (dx, dy, holder) = if inside > 0 { let a = all[inside.to_u64() - 1]; (a.dx, a.dy, a.holder) } else { (0.0f32, 0.0f32, 0u32) }
+        // The elements reach as far as what is in them; their own margins stand outside.
+        if inside > 0 && c.kind != ASIDE && c.kind != LINE_END {
+            let (a, z) = (x, x + w)
+            let l = inside
+            if (c.kind == OPENS || c.kind == CLOSES) && c.whole {
+                let s = p.sides(c.look, whole)
+                let is_left = (c.kind == OPENS) != p.text_of(c.look).rtl
+                let e = l.to_u64() - 1
+                let (u, v) = if is_left { (a + s.m[3], z) } else { (a, z - s.m[1]) }
+                if all[e].to < all[e].from { all[e].from = u; all[e].to = v } else { all[e].from = std.f32.min(all[e].from, u); all[e].to = std.f32.max(all[e].to, v) }
+                l = all[e].up
+            }
+            // The widest part decides, so the ones further out need no look once they reach as far.
+            while l > 0 {
+                let e = l.to_u64() - 1
+                if all[e].to < all[e].from { all[e].from = a; all[e].to = z } else if all[e].from <= a && all[e].to >= z && c.kind == WORD { } else { all[e].from = std.f32.min(all[e].from, a); all[e].to = std.f32.max(all[e].to, z) }
+                l = all[e].up
+            }
+        }
+        match c.kind {
+            ATOM => {
+                let a = sizes[i - at]
+                let (mx, my) = p.moved(c.look, whole, whole_h)
+                let e = c.a.to_u64()
+                p.boxes[e].x = x + a.x + dx + mx + (if c.gone { -1.0e6 } else { 0.0 })
+                p.boxes[e].y = line + c.y + a.y + dy + my
+            }
+            ASIDE => if p.boxes[c.a.to_u64()].is_out {
+                // A box that would have been a block starts a new line, seen from its place in the text.
+                let e = c.a.to_u64()
+                let inlined = p.s.owns[p.s.looks[c.look.to_u64()].own.to_u64()].was_inline
+                p.boxes[e].still_x = if inlined { x } else if t.rtl { whole } else { 0.0 }
+                p.boxes[e].still_y = if !inlined && first < i { top + up + down } else { top }
+                p.boxes[e].at_x = if t.rtl && !inlined { 2 } else { 0 }
+                p.boxes[e].at_y = 0
+                p.boxes[e].holder = holder
+            }
+            _ => { p.toks[i].x = x + dx; p.toks[i].y = line + c.y + dy; if c.kind == BLANK { p.toks[i].w = c.w } }
+        }
+        x += w
+    }
+    if has_dot {
+        let from_left = x_first - indent
+        if part.a != 0 {
+            part.x = from_left + part.x
+            part.y = line + (if cut < to { shift_cut } else { 0.0 })
+            p.lines[k].dots.push(part)
+        }
+        dot.x = if t.rtl { line_left } else { from_left + dot.x }
+        dot.y = line
+        p.lines[k].dots.push(dot)
+    }
+    if !is_empty || forced || all.len() > 0 {
+        for e in all {
+            if e.to < e.from { continue }
+            // Nothing stands in it: a place without a size.
+            if is_empty && !forced && e.holder != e.node { if e.node != 0 { p.lines[k].frames.push(Frame { node: e.node, look: e.look, x: e.from, y: top, w: 0.0, h: 0.0, first: false, last: false }) }; continue }
+            let s = p.sides(e.look, whole)
+            let y = line + e.shift - e.pen.m.up - s.p[0] - s.b[0] + e.dy
+            let h = e.pen.m.up + e.pen.m.down + s.p[0] + s.p[2] + s.b[0] + s.b[2]
+            p.lines[k].frames.push(Frame { node: e.node, look: e.look, x: e.from + e.dx, y, w: e.to - e.from, h, first: if p.text_of(e.look).rtl { e.ended } else { e.whole_start }, last: if p.text_of(e.look).rtl { e.whole_start } else { e.ended } })
+        }
+    }
+    // What stays open goes on in the next line.
+    open.clear()
+    let path: Vec<u32> = []
+    while around > 0 { path.push(around); around = all[around.to_u64() - 1].up }
+    let n = path.len()
+    while n > 0 { n -= 1; open.push(all[path[n].to_u64() - 1]) }
+    Set { solid: !is_empty || forced, line, h: up + down, right: if t.rtl { x } else { x - hang } }
+}
+
+fn inset_of(p: Page, l: looks.css.Len, whole: f32) -> Option<f32> { if l.unit == .Auto || (whole < 0.0 && p.s.kept.is_share(l)) { .None } else { .Some(p.s.kept.steps(l, std.f32.max(whole, 0.0))) } }
+
+/// Does a line that is filled out get more room at this piece: at a space, or before it between signs of Chinese? `was`: the piece before it.
+fn Page.opens_up(p: Page, i: u64, was: u64, first: u64, last: u64) -> bool {
+    let c = p.toks[i]
+    if c.gone { return false }
+    if c.kind == BLANK || c.kind == SPACE { return !c.tab && tok_width(c, i, first, last) > 0.0 }
+    c.kind == WORD && was < i && p.toks[was].kind == WORD && (c.east || p.toks[was].east)
+}
+
+/// Pieces of text of one element are measured as one, and the sum goes up to a 64th.
+@derive(Copy)
+priv struct Span { from: f32 = 0.0, look: u32 = 0 }
+
+fn is_text(c: Tok) -> bool { c.kind <= BLANK && !c.tab }
+
+/// Where the next piece begins when `x` is reached.
+fn Span.at(mut s: Span, x: f32, c: Tok) -> f32 {
+    let look = if is_text(c) { c.look } else { 0 }
+    if look == s.look { return x }
+    let v = if s.look != 0 { s.from + snap(x - s.from) } else { x }
+    s.look = look
+    s.from = v
+    v
+}
+
+fn Span.end(s: Span, x: f32) -> f32 { if s.look != 0 { s.from + snap(x - s.from) } else { x } }
+
+fn snap(v: f32) -> f32 { std.f32.ceil(v * 64.0 - 0.02) / 64.0 }
+
+fn tok_width(c: Tok, i: u64, first: u64, last: u64) -> f32 { if c.soft && c.gone || c.kind == ASIDE || c.kind == LINE_END || (c.kind == BLANK && (i < first || i > last)) { 0.0 } else { c.w } }

@@ -1,0 +1,4 @@
+<!doctype html><title>Alpine</title><script defer src="/fw/alpine.js"></script>
+<main x-data="{ items: null, text: '', big: false, async add() { this.items.push(await (await fetch('/api/add', { method: 'POST', body: JSON.stringify({ name: this.text }) })).json()); this.text = ''; } }" x-init="items = await (await fetch('/api/items')).json()">
+<h1>Shopping</h1><p x-show="!items">Loading</p><template x-if="items"><div><ul><template x-for="x in items" :key="x.id"><li x-text="big ? x.name.toUpperCase() : x.name"></li></template></ul><p><span x-text="items.length"></span> things</p>
+<form @submit.prevent="add"><label>New thing <input x-model="text"></label><button :disabled="!text">Add</button></form><label><input type="checkbox" x-model="big">Large letters</label></div></template></main>

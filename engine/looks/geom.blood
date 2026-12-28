@@ -1,0 +1,139 @@
+/// Places: boxes, moves and turns.
+namespace looks.geom
+
+/// Far outside of any picture, and far from the end of the numbers.
+pub const FAR: f32 = 100000000.0
+
+/// `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+@derive(Copy, Eq, Show)
+pub struct Affine { pub a: f32 = 1.0, pub b: f32 = 0.0, pub c: f32 = 0.0, pub d: f32 = 1.0, pub e: f32 = 0.0, pub f: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f32, pub y: f32 }
+
+pub fn Affine.moved(x: f32, y: f32) -> Affine { Affine { e: x, f: y } }
+
+pub fn Affine.scale(x: f32, y: f32) -> Affine { Affine { a: x, d: y } }
+
+/// Clockwise on the screen.
+pub fn Affine.turn(degrees: f32) -> Affine {
+    let d = std.f32.rem_euclid(degrees, 360.0)
+    let sc: (f32, f32) = if d == 0.0 { (0.0, 1.0) } else if d == 90.0 { (1.0, 0.0) } else if d == 180.0 { (0.0, -1.0) } else if d == 270.0 { (-1.0, 0.0) } else { std.f32.sin_cos(d * std.f32.PI / 180.0) }
+    Affine { a: sc.1, b: sc.0, c: -sc.0, d: sc.1 }
+}
+
+/// First `n`, then `m`.
+pub fn Affine.after(m: Affine, n: Affine) -> Affine {
+    Affine {
+        a: m.a * n.a + m.c * n.b
+        b: m.b * n.a + m.d * n.b
+        c: m.a * n.c + m.c * n.d
+        d: m.b * n.c + m.d * n.d
+        e: m.a * n.e + m.c * n.f + m.e
+        f: m.b * n.e + m.d * n.f + m.f
+    }
+}
+
+@inline
+pub fn Affine.at(m: Affine, x: f32, y: f32) -> Point { Point { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f } }
+
+pub fn Affine.is_sound(m: Affine) -> bool {
+    std.f32.is_finite(m.a) && std.f32.is_finite(m.b) && std.f32.is_finite(m.c) && std.f32.is_finite(m.d) && std.f32.is_finite(m.e) && std.f32.is_finite(m.f)
+}
+
+/// The way back; none if this presses everything flat.
+pub fn Affine.back(m: Affine) -> Option<Affine> {
+    let (a, b, c, d, e, f) = (m.a.to_f64(), m.b.to_f64(), m.c.to_f64(), m.d.to_f64(), m.e.to_f64(), m.f.to_f64())
+    let det = a * d - b * c
+    if !(std.f64.abs(det) > 0.000000000001) { return .None }
+    let r = Affine {
+        a: (d / det).to_f32()
+        b: (-b / det).to_f32()
+        c: (-c / det).to_f32()
+        d: (a / det).to_f32()
+        e: ((c * f - d * e) / det).to_f32()
+        f: ((b * e - a * f) / det).to_f32()
+    }
+    if r.is_sound() { .Some(r) } else { .None }
+}
+
+/// Boxes stay upright, and nothing is mirrored.
+pub fn Affine.is_upright(m: Affine) -> bool { m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 }
+
+/// How much longer things get, about.
+pub fn Affine.stretch(m: Affine) -> f32 { std.f32.sqrt(std.f32.abs(m.a * m.d - m.b * m.c)) }
+
+/// The upright box around `r` after this.
+pub fn Affine.around(m: Affine, r: Rect) -> Rect {
+    let (p, q, s, t) = (m.at(r.x0, r.y0), m.at(r.x1, r.y0), m.at(r.x1, r.y1), m.at(r.x0, r.y1))
+    Rect {
+        x0: std.f32.min(std.f32.min(p.x, q.x), std.f32.min(s.x, t.x))
+        y0: std.f32.min(std.f32.min(p.y, q.y), std.f32.min(s.y, t.y))
+        x1: std.f32.max(std.f32.max(p.x, q.x), std.f32.max(s.x, t.x))
+        y1: std.f32.max(std.f32.max(p.y, q.y), std.f32.max(s.y, t.y))
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+
+/// From a corner and two sides.
+pub fn Rect.sized(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x0: x, y0: y, x1: x + std.f32.max(w, 0.0), y1: y + std.f32.max(h, 0.0) } }
+
+pub fn Rect.w(r: Rect) -> f32 { r.x1 - r.x0 }
+
+pub fn Rect.h(r: Rect) -> f32 { r.y1 - r.y0 }
+
+/// Also true when a side is not a number.
+pub fn Rect.is_empty(r: Rect) -> bool { !(r.x1 > r.x0 && r.y1 > r.y0) }
+
+pub fn Rect.grown(r: Rect, by: f32) -> Rect { Rect { x0: r.x0 - by, y0: r.y0 - by, x1: r.x1 + by, y1: r.y1 + by } }
+
+/// It can be drawn: no side is missing or too far away.
+pub fn Rect.is_near(r: Rect) -> bool { !r.is_empty() && r.x0 >= -FAR && r.y0 >= -FAR && r.x1 <= FAR && r.y1 <= FAR }
+
+priv fn whole(v: f32) -> i32 { std.f32.clamp(v, -FAR, FAR).to_i32() }
+
+/// All points this touches.
+pub fn Rect.outer(r: Rect) -> IRect {
+    if r.is_empty() { return IRect {} }
+    IRect { x0: whole(std.f32.floor(r.x0)), y0: whole(std.f32.floor(r.y0)), x1: whole(std.f32.ceil(r.x1)), y1: whole(std.f32.ceil(r.y1)) }
+}
+
+pub fn Rect.rounded(r: Rect) -> IRect {
+    IRect { x0: whole(std.f32.round(r.x0)), y0: whole(std.f32.round(r.y0)), x1: whole(std.f32.round(r.x1)), y1: whole(std.f32.round(r.y1)) }
+}
+
+priv fn is_whole(v: f32) -> bool { std.f32.abs(v - std.f32.round(v)) < 0.004 }
+
+/// The same box in whole points, if its sides lie on them.
+pub fn Rect.exact(r: Rect) -> Option<IRect> {
+    let is = is_whole(r.x0) && is_whole(r.y0) && is_whole(r.x1) && is_whole(r.y1)
+    let b = r.rounded()
+    if is && !b.is_empty() { .Some(b) } else { .None }
+}
+
+/// Whole points; the right and lower sides are outside.
+@derive(Copy, Eq, Show)
+pub struct IRect { pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0 }
+
+pub fn IRect.is_empty(r: IRect) -> bool { r.x1 <= r.x0 || r.y1 <= r.y0 }
+
+pub fn IRect.meet(a: IRect, b: IRect) -> IRect {
+    let r = IRect { x0: std.num.max(a.x0, b.x0), y0: std.num.max(a.y0, b.y0), x1: std.num.min(a.x1, b.x1), y1: std.num.min(a.y1, b.y1) }
+    if r.is_empty() { IRect {} } else { r }
+}
+
+pub fn IRect.join(a: IRect, b: IRect) -> IRect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    IRect { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+}
+
+pub fn IRect.grown(r: IRect, by: i32) -> IRect { IRect { x0: r.x0 - by, y0: r.y0 - by, x1: r.x1 + by, y1: r.y1 + by } }
+
+pub fn IRect.holds(a: IRect, b: IRect) -> bool { a.x0 <= b.x0 && a.y0 <= b.y0 && a.x1 >= b.x1 && a.y1 >= b.y1 }
+
+pub fn IRect.w(r: IRect) -> u64 { if r.x1 > r.x0 { (r.x1 - r.x0).to_u64() } else { 0 } }
+
+pub fn IRect.h(r: IRect) -> u64 { if r.y1 > r.y0 { (r.y1 - r.y0).to_u64() } else { 0 } }

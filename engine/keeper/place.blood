@@ -1,0 +1,65 @@
+/// A web address together with where it belongs, so that it is read only once.
+namespace owl.keeper.place
+
+pub struct NoAddress {}
+
+pub struct Place { pub u: std.url.Url, pub origin: str }
+
+/// No name is longer than 253 letters and a dot. Working on longer ones takes time by the square of their length, so there is no place with one.
+const NAME: u64 = 254
+
+priv fn made(move u: std.url.Url) -> Place fails { NoAddress } {
+    if u.host.len() > NAME { fail NoAddress {} }
+    let origin = u.origin()
+    Place { u, origin }
+}
+
+/// Any kind of address. Who opens it looks at `is_web` first.
+pub fn read(text: str) -> Place fails { NoAddress } {
+    if text.len() > 200_000 { fail NoAddress {} }
+    made(std.url.parse(text) catch { _ => fail NoAddress {} })?
+}
+
+pub fn Place.join(p: Place, text: str) -> Place fails { NoAddress } {
+    if text.len() > 200_000 { fail NoAddress {} }
+    made(p.u.resolve(text) catch { _ => fail NoAddress {} })?
+}
+
+pub fn Place.href(p: Place) -> str { p.u.href() }
+
+/// What is asked for: without what comes after `#`, and without a name and a password, which nothing here uses.
+pub fn Place.whole(p: Place) -> str {
+    let port = if p.u.port is .Some(n) { ":$n" } else { "" }
+    let query = if p.u.query is .Some(q) { "?$q" } else { "" }
+    "${p.u.scheme}://${p.u.host}$port${p.path()}$query"
+}
+
+/// Where a redirect leads keeps what comes after `#`, unless it says something else there.
+pub fn Place.marked_as(move p: Place, old: Place) -> Place {
+    if p.u.fragment is .None && old.u.fragment is .Some(f) { return read("${p.href()}#$f") catch { _ => p } }
+    p
+}
+
+/// The same with another beginning: `ws` as `http`, or `http` with encryption. It is read again, as the usual port is another one then.
+pub fn Place.as_scheme(p: Place, scheme: str) -> Place fails { NoAddress } {
+    let all = p.href()
+    read("$scheme${all[p.u.scheme.len()..all.len()]}")?
+}
+
+pub fn Place.path(p: Place) -> str { if p.u.path.len() == 0 { "/" } else { p.u.path.clone() } }
+pub fn Place.has_name(p: Place) -> bool { p.u.userinfo.len() > 0 }
+pub fn Place.is_safe(p: Place) -> bool { p.u.scheme == "https" }
+pub fn Place.is_web(p: Place) -> bool { (p.u.scheme == "http" || p.u.scheme == "https") && p.u.host.len() > 0 }
+
+/// Do both belong to the same website, as cookies see it?
+pub fn Place.is_near(a: Place, b: Place) -> bool { a.u.scheme == b.u.scheme && (a.u.host == b.u.host || owl.address.owner(a.u.host) == owl.address.owner(b.u.host)) }
+
+/// Ports of other programs, such as mail, are refused as in browsers: https://fetch.spec.whatwg.org/#port-blocking
+const FOREIGN: [u16; 83] = [0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+    389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]
+
+pub fn Place.is_foreign_port(p: Place) -> bool {
+    let .Some(n) = p.u.port else { return false }
+    for f in FOREIGN { if f == n { return true } }
+    false
+}

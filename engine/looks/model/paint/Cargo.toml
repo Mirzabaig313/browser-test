@@ -1,0 +1,10 @@
+[package]
+name = "owl-paint"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Draws boxes, paths, gradients, pictures and shadows on the processor, in narrow bands"
+publish = false
+
+# No other crates.
+[dependencies]

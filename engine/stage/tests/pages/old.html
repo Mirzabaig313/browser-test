@@ -1,0 +1,45 @@
+<!-- An animation of 90 pictures in which much of an old one still counts: settings made once, textures drawn once, now and then, or from the picture before.
+     It checks nothing itself: tests/pages.rs draws it at once and only at the end (--wait), and both must be the same. -->
+<canvas id=c width=400 height=200></canvas><script src="check.js"></script><script>
+const c = document.getElementById('c'), x = c.getContext('2d');
+const make = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const a = make(200, 200), g = a.getContext('webgl2'), V = `#version 300 es
+uniform vec4 at;out vec2 v;void main(){v=vec2(gl_VertexID&1,gl_VertexID>>1);gl_Position=vec4(at.xy+v*at.zw,0,1);}`;
+const program = (f) => { const p = g.createProgram(); for (const [t, s] of [[g.VERTEX_SHADER, V], [g.FRAGMENT_SHADER, `#version 300 es
+precision highp float;in vec2 v;uniform vec4 color;uniform sampler2D t;out vec4 o;void main(){${f}}`]]) { const h = g.createShader(t); g.shaderSource(h, s); g.compileShader(h); g.attachShader(p, h); } g.linkProgram(p); return { p, at: g.getUniformLocation(p, 'at'), color: g.getUniformLocation(p, 'color') }; };
+const plain = program('o=color;'), image = program('o=texture(t,v)*color;');
+const target = () => { const t = g.createTexture(), f = g.createFramebuffer(); g.bindTexture(g.TEXTURE_2D, t); g.texStorage2D(g.TEXTURE_2D, 1, g.RGBA8, 32, 32); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST); g.bindFramebuffer(g.FRAMEBUFFER, f); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0); return { t, f }; };
+const once = target(), often = target(), rare = target();
+const box = (p, x, y, w, h, ...color) => { g.useProgram(p.p); g.uniform4f(p.at, x, y, w, h); if (color.length) g.uniform4f(p.color, ...color); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); };
+const drawGL = (n) => {
+  if (!n) { g.bindFramebuffer(g.FRAMEBUFFER, once.f); g.viewport(0, 0, 32, 32); g.clearColor(0, 0, .5, 1); g.clear(g.COLOR_BUFFER_BIT); box(plain, -.5, -.5, 1, 1, 1, 1, 0, 1); g.useProgram(image.p); g.uniform4f(image.color, 1, 1, 1, 1); g.enable(g.BLEND); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA); }
+  if (n % 40 === 7) { g.bindFramebuffer(g.FRAMEBUFFER, rare.f); g.viewport(0, 0, 32, 32); box(plain, -1 + n / 50, -1, .3, 2, n / 90, 0, 1, 1); }
+  g.bindFramebuffer(g.FRAMEBUFFER, often.f); g.viewport(0, 0, 32, 32); if (n % 3) { g.clearColor(n / 90, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); } box(plain, -1, -1, n / 50, .5, 0, n / 90, 0, .5);
+  g.bindFramebuffer(g.FRAMEBUFFER, null); g.viewport(0, 0, 200, 200); g.clearColor(.1, .1, .1, 1); g.clear(g.COLOR_BUFFER_BIT);
+  for (const [i, t] of [once, often, rare].entries()) { g.bindTexture(g.TEXTURE_2D, t.t); box(image, -1 + i * .65, -.9 + n / 200, .6, .9); }
+  if (n < 60) g.disable(g.SCISSOR_TEST); else { g.enable(g.SCISSOR_TEST); g.scissor(0, 0, 150, 200); }
+  box(plain, -.2, .3, .9, .5, 1, n / 90, 0, .5);
+};
+const ready = (async () => {
+  const b = make(200, 200), adapter = await navigator.gpu.requestAdapter(), d = await adapter.requestDevice(), y = b.getContext('webgpu'), format = 'rgba8unorm', q = d.queue; y.configure({ device: d, format });
+  const module = d.createShaderModule({ code: `struct U{at:vec4f,color:vec4f};@group(0) @binding(0) var<uniform> u:U;@group(0) @binding(1) var t:texture_2d<f32>;struct O{@builtin(position) p:vec4f,@location(0) v:vec2f};
+@vertex fn vs(@builtin(vertex_index) i:u32)->O{let v=vec2f(f32(i&1),f32(i>>1));return O(vec4f(u.at.xy+v*u.at.zw,0,1),v);}@fragment fn fs(o:O)->@location(0) vec4f{return u.color*textureLoad(t,vec2i(o.v*31.9),0);}` });
+  const over = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, p = d.createRenderPipeline({ layout: 'auto', vertex: { module }, primitive: { topology: 'triangle-strip' }, fragment: { module, targets: [{ format, blend: { color: over, alpha: over } }] } });
+  const texture = () => { const t = d.createTexture({ size: [32, 32], format, usage: 4 | 16 | 2 }); return t; }, white = texture(), once = texture(), often = texture(), rare = texture(), mixed = texture();
+  q.writeTexture({ texture: white }, new Uint8Array(4096).fill(255), { bytesPerRow: 128 }, [32, 32]);
+  const item = (t) => { const u = d.createBuffer({ size: 32, usage: 64 | 8 }); return { u, g: d.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: u } }, { binding: 1, resource: t.createView() }] }) }; };
+  const set = (i, ...n) => q.writeBuffer(i.u, 0, new Float32Array(n)), items = [white, white, white, once, often, rare, white, mixed, often].map(item);
+  set(items[0], -.5, -.5, 1, 1, 1, 1, 0, 1);
+  const pass = (e, t, clear, list) => { const r = e.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: clear ? 'clear' : 'load', clearValue: clear, storeOp: 'store' }] }); r.setPipeline(p); for (const i of list) { r.setBindGroup(0, items[i].g); r.draw(4); } r.end(); };
+  return { b, draw(n) {
+    if (!n) { const e = d.createCommandEncoder(); pass(e, once, [0, 0, .5, 1], [0]); q.submit([e.finish()]); }
+    if (n % 40 === 7) { set(items[1], -1 + n / 50, -1, .3, 2, n / 90, 0, 1, 1); const e = d.createCommandEncoder(); pass(e, rare, null, [1]); q.submit([e.finish()]); }
+    set(items[2], -1, -1, n / 50, .5, 0, n / 90, 0, .5); [3, 4, 5].forEach((k, i) => set(items[k], -1 + i * .65, -.9 + n / 200, .6, .9, 1, 1, 1, 1)); set(items[6], -.2, .3, .9, .5, 1, n / 90, 0, .5); if (n < 30) set(items[7], -.9, .3, .5, .5, 1, 1, 1, 1); set(items[8], -.5, -.5, 1, .1, 1, 1, 1, 1);
+    const e = d.createCommandEncoder();
+    // For the first 45 pictures `mixed` takes a part of the picture before.
+    if (n < 45) pass(e, mixed, n % 5 ? null : [0, .2, 0, 1], [8]);
+    pass(e, often, [n / 90, 0, 0, 1], [2]); pass(e, y.getCurrentTexture(), [.1, .1, .1, 1], [3, 4, 5, 6, 7]); q.submit([e.finish()]);
+  } };
+})();
+ready.then(({ b, draw }) => { let n = 0; const next = () => { drawGL(n); draw(n); if (++n < 90) requestAnimationFrame(next); else { requestAnimationFrame(() => { x.drawImage(a, 0, 0); x.drawImage(b, 200, 0); const m = x.getImageData(0, 0, 400, 200).data; check('something is drawn', new Set(new Uint32Array(m.buffer)).size > 12); end(); }); } }; requestAnimationFrame(next); }).catch((e) => { check('failed ' + e + ' ' + e.stack, false); end(); });
+</script>

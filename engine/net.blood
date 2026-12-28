@@ -1,0 +1,298 @@
+/// Fetches one address: redirects, cookies and unpacking, all with limits.
+namespace owl.net
+
+/// Bytes of an answer as they come, and unpacked.
+const WIRE: u64 = 8_000_000
+const PLAIN: u64 = 16_000_000
+/// Redirects for one page, also those written in a page.
+pub const HOPS: u64 = 10
+/// Bytes of the lines before an answer.
+pub const HEAD: u64 = 65_536
+/// Longest time for one page, in milliseconds.
+pub const TIME: u64 = 20_000
+
+/// Bytes of all cookies in one request. Servers take no more, and there must be room for them, see `MAX_ASK` in `wire/src/fetch.rs`.
+const COOKIES: u64 = 12_000
+/// Longest address that is told as the page before, as in browsers.
+const REFERRER: u64 = 4096
+
+/// How long the first try may wait for an answer, in milliseconds.
+const FIRST: u64 = 7_000
+
+/// Its own name. Pages that refuse it are not tricked.
+const AGENT: str = "owl-engine/0.1 (reads pages as text for AI agents; runs no scripts)"
+
+pub struct Ask {
+    pub url: str
+    /// Kind and content of what is sent, for POST.
+    pub post: Option<(str, Vec<u8>)> = .None
+    /// The page whose link or form this is. Empty when the agent gave the address.
+    pub from: str = ""
+    /// It may lead to this computer or the local network: the agent gave the address, or the page before is from there too.
+    pub near: bool = false
+    /// What the page before says about naming it, see `refer`.
+    pub policy: str = ""
+}
+
+pub struct Got {
+    pub url: str
+    pub status: u16
+    pub kind: str
+    pub body: Vec<u8>
+    /// The website wants to check for a person first.
+    pub checking: bool = false
+    pub refresh: str = ""
+    /// It is the answer to what was sent with POST, not a page that this led on to.
+    pub sent: bool = false
+    /// It came from this computer or the local network.
+    pub local: bool = false
+    /// The headers `Referrer-Policy`.
+    pub policy: str = ""
+}
+
+/// A computer that wants to be asked with encryption only, until a time in seconds since 1970. `below`: also names below it.
+@derive(std.Json) pub struct Safe { pub host: str, pub below: bool, pub until: i64 }
+
+/// More than this and the oldest is forgotten.
+const SAFES: u64 = 1000
+
+pub struct Net {
+    pub jar: owl.cookie.Jar = owl.cookie.Jar {}
+    pub safe: Vec<Safe> = []
+    /// Refuse addresses on this computer and in the local network.
+    pub refuse_local: bool = false
+}
+
+/// Why nothing came, in words. `chrome` says that Chrome may do better.
+pub struct Failed { pub text: str, pub chrome: str = "" }
+
+priv fn explain(e: owl.wire.Lost, url: str, post: bool, option: bool) -> Failed {
+    let host = owl.address.host_of(url)
+    let why = owl.page.cut(owl.page.tidy(e.text), 200)
+    match e.why {
+        // Chrome may know a way through a proxy.
+        .Name => Failed { text: "there is no website with the name $host", chrome: "connection" }
+        .Local => Failed { text: "$host is on this computer or in the local network, ${if option { "which --no-local refuses" } else { "and a page from the internet led there, which is refused. If that is meant, open its address" }}" }
+        .Dead => Failed { text: "$host cannot be reached: $why", chrome: "connection" }
+        .Certificate => Failed { text: "the certificate of $host is not valid, so nothing was sent: $why" }
+        .Tls => Failed { text: "no secure connection to $host. This engine speaks TLS 1.2 and 1.3, which very old websites do not: $why", chrome: "tls" }
+        .Late => Failed { text: "$host did not answer within ${TIME / 1000} seconds" }
+        .Closed => Failed { text: "the connection to $host failed: $why${if post { ". The form may have arrived or not; it was not sent again" } else { "" }}", chrome: "connection" }
+        .Garbled => Failed { text: "$host sent an answer that cannot be read: $why", chrome: "connection" }
+        .Large => too_large()
+        .Broken => Failed { text: "this request cannot be sent: $why" }
+    }
+}
+
+priv fn too_large() -> Failed { Failed { text: "this page is larger than ${WIRE / 1_000_000} MB, or ${PLAIN / 1_000_000} MB unpacked, which is the limit", chrome: "size" } }
+
+pub fn Net.keep(mut n: Net, url: str, line: str, now: i64) {
+    n.jar.store(owl.address.host_of(url), owl.address.path_of(url), url.starts_with("https:"), line, now)
+}
+
+/// Takes a `Strict-Transport-Security` line, which counts only when it came with encryption. As in browsers, not for numbers and this computer.
+pub fn Net.secure(mut n: Net, url: str, line: str, now: i64) {
+    let host = owl.address.host_of(url)
+    if !url.starts_with("https:") || owl.address.is_ip(host) || host == "localhost" || host.ends_with(".localhost") { return }
+    let age: Option<u64> = .None
+    let below = false
+    for part in std.text.ascii_lower_str(line).split(";") {
+        let p = part.trim()
+        if p == "includesubdomains" { below = true }
+        let x = p.split_once("=") catch { _ => continue }
+        if x.before.trim() == "max-age" { age = .Some(std.num.parse_u64(x.after.trim().replace("\"", "")) catch { _ => return }) }
+    }
+    let .Some(a) = age else { return }
+    n.safe.retain({ s => s.host != host && s.until > now })
+    if a == 0 { return }
+    if n.safe.len() >= SAFES { let _ = n.safe.try_remove(0) }
+    n.safe.push(Safe { host, below, until: now + std.num.min(a, 100_000_000_000).to_i64() })
+}
+
+/// Did this computer ask for encryption?
+priv fn Net.is_safe(n: Net, host: str, now: i64) -> bool {
+    for s in n.safe { if s.until > now && (s.host == host || (s.below && host.ends_with(".${s.host}"))) { return true } }
+    false
+}
+
+/// The same address with encryption, if it should be asked so. A secure cookie shows that the website has it, at the usual port. But when it
+/// leads from there to an address without (`by`), it means that.
+pub fn Net.safer(n: Net, url: str, by: str, now: i64) -> str {
+    if !url.starts_with("http:") { return url.clone() }
+    let host = owl.address.host_of(url)
+    let there = "https${url[4..url.len()]}"
+    if n.is_safe(host, now) { return there }
+    if owl.address.origin(url) != "http://$host" || (by.starts_with("https:") && owl.address.host_of(by) == host) { return url.clone() }
+    for c in n.jar.kept { if c.secure && c.goes_to(host, now) { return there } }
+    url.clone()
+}
+
+/// The cookies that go with a request. `from` is the page it comes from.
+pub fn Net.cookies(n: Net, url: str, from: str, post: bool, now: i64) -> str {
+    let near = from.len() == 0 || owl.address.same_site(from, url)
+    let out = ""
+    let all = n.jar.matching(owl.address.host_of(url), owl.address.path_of(url), url.starts_with("https:"), now)
+    // Another site must not act in the name of the agent.
+    all.retain({ c => near || !(c.site is .Some(.Strict) || (post && !(c.site is .Some(.None)))) })
+    // Too many: those that only this very name could set come first, so that a neighbour cannot push them out.
+    let room = COOKIES
+    let fits: Vec<bool> = Vec.filled(all.len(), false)
+    for alone in [true, false] {
+        for i in 0..all.len() {
+            let size = all[i].name.len() + all[i].value.len() + 3
+            if all[i].alone == alone && size <= room { fits[i] = true; room -= size }
+        }
+    }
+    for i in 0..all.len() {
+        if !fits[i] { continue }
+        let c = all[i]
+        if out.len() > 0 { out.push("; ") }
+        if c.name.len() > 0 { out.push("${c.name}=") }
+        out.push(c.value)
+    }
+    out
+}
+
+/// A word of a server for an error: only the beginning that looks like the name of a format.
+pub fn plain_word(s: str) -> str {
+    let n: u64 = 0
+    while n < s.len() && n < 80 && (std.text.is_ascii_alnum(s.byte(n)) || s.byte(n) == '/' || s.byte(n) == '-' || s.byte(n) == '+' || s.byte(n) == '.') { n += 1 }
+    s[0..n].clone()
+}
+
+priv fn unpack(body: Vec<u8>, how: str) -> Vec<u8> fails { Failed } {
+    let bad = Failed { text: "the answer cannot be unpacked (${plain_word(how)})", chrome: "connection" }
+    match how {
+        "gzip" | "x-gzip" => std.compress.gzip.decompress(body, PLAIN) catch { std.compress.gzip.Error.OutputTooLarge => fail too_large(), _ => fail bad }
+        "br" => brotli.decompress(body, PLAIN) catch { brotli.Error.OutputTooLarge => fail too_large(), _ => fail bad }
+        "deflate" => std.compress.deflate.inflate_zlib(body, std.compress.deflate.Options { max_out: PLAIN }) catch {
+            std.compress.deflate.Error.OutputTooLarge => fail too_large()
+            // Some servers leave out the frame that belongs around it.
+            _ => std.compress.deflate.inflate_raw(body, PLAIN) catch { std.compress.deflate.Error.OutputTooLarge => fail too_large(), _ => fail bad }
+        }
+        _ => fail bad
+    }
+}
+
+/// The last word in a `Referrer-Policy` that is known, or `was`: https://w3c.github.io/webappsec-referrer-policy/
+pub fn policy_of(text: str, was: str) -> str {
+    let out = was.clone()
+    for part in text.split(",") {
+        let p = std.text.ascii_lower_str(part.trim())
+        match p {
+            "no-referrer" | "no-referrer-when-downgrade" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" => out = p
+            _ => ()
+        }
+    }
+    out
+}
+
+/// What a request to `url` says about the page `from` that it comes from: nothing, only where that is, or all of its address.
+/// A page can have less told than usual (`strict-origin-when-cross-origin`), but not more: no other website gets a whole address.
+pub fn refer(from: str, url: str, policy: str) -> str {
+    if from.len() == 0 || policy == "no-referrer" || (from.starts_with("https:") && url.starts_with("http:")) { return "" }
+    let same = owl.address.origin(from) == owl.address.origin(url)
+    if policy == "same-origin" && !same { return "" }
+    if same && policy != "origin" && policy != "strict-origin" && owl.address.whole(from).len() <= REFERRER { return owl.address.whole(from) }
+    "${owl.address.origin(from)}/"
+}
+
+/// Where a page came from, in one word for Owl Headless and for later: the address, and behind a space what that page said about naming it.
+/// An address has no space in it. A page that wants more told than usual does not get that later either.
+pub fn source(from: str, policy: str) -> str { if from.len() == 0 || policy.len() == 0 || policy == "unsafe-url" || policy == "no-referrer-when-downgrade" { from.clone() } else { "$from $policy" } }
+
+/// The two parts of that again.
+pub fn parted(source: str) -> (str, str) {
+    let at = source.find(" ") catch { _ => return (source.clone(), "") }
+    (source[0..at].clone(), policy_of(source[at + 1..source.len()], ""))
+}
+
+/// One request and its answer, without following it. `origin` is where a form comes from.
+priv fn one(n: Net, url: str, post: Option<(str, Vec<u8>)>, from: str, policy: str, origin: str, near: bool, left: u64, now: i64) -> owl.wire.Reply needs { owl.wire.Wire, std.sys.Clock } fails { Failed } {
+    let form = post is .Some(_)
+    // Once in a while a connection hangs that a second one would not. What sends a form is never sent twice.
+    let r = owl.wire.Request { url: url.clone(), refuse_local: n.refuse_local || !near, most: WIRE, first: if form { left } else { std.num.min(left, FIRST) }, total: left }
+    let refer = refer(from, url, policy)
+    // A page that wants not to be named is not named here either.
+    let told = if policy == "no-referrer" || (policy == "same-origin" && owl.address.origin(from) != owl.address.origin(url)) { "null" } else { origin.clone() }
+    let cookies = n.cookies(url, from, form, now)
+    let fine = r.set("User-Agent", AGENT) && r.set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+        && r.set("Accept-Language", "en,*;q=0.5") && r.set("Accept-Encoding", "gzip, deflate, br")
+        && (refer.len() == 0 || r.set("Referer", refer)) && (cookies.len() == 0 || r.set("Cookie", cookies))
+    if post is .Some(p) {
+        fine = fine && r.set("Content-Type", p.0) && (from.len() == 0 || r.set("Origin", told))
+        r.post = .Some(p.1.clone())
+    }
+    if !fine { fail Failed { text: "this request cannot be sent" } }
+    let begun = std.sys.Clock.now()
+    match try owl.wire.send(r) {
+        .Ok(got) => return got.clone()
+        .Err(e) => {
+            let spent = (std.sys.Clock.now() - begun) / 1_000_000
+            if e.why != .Late || form || spent + 500 > left { fail explain(e, url, form, n.refuse_local) }
+            r.first = left - spent
+            r.total = left - spent
+        }
+    }
+    owl.wire.send(r) catch { e => fail explain(e, url, form, n.refuse_local) }
+}
+
+/// Does this status lead to another address?
+priv fn leads_on(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+
+/// Fetches an address and follows where it leads. `hops` counts on.
+pub fn Net.fetch(mut n: Net, ask: Ask, mut hops: u64, end: u64) -> Got needs { owl.wire.Wire, std.sys.Clock } fails { Failed } {
+    let url = ask.url.clone()
+    let post = ask.post.clone()
+    let near = ask.near
+    let origin = owl.address.origin(ask.from)
+    let policy = ask.policy.clone()
+    let by = ""
+    let plain = url.clone()
+    url = n.safer(url, by, std.sys.Clock.wall().ns / 1_000_000_000)
+    if post is .Some(_) && ask.from.starts_with("https:") && url.starts_with("http:") { fail Failed { text: "this form would go to ${owl.address.host_of(url)} without encryption, from a page that has it. It was not sent" } }
+    loop {
+        let clock = std.sys.Clock.now()
+        if clock >= end { fail Failed { text: "${owl.address.host_of(url)} did not answer within ${TIME / 1000} seconds" } }
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let got = one(n, owl.address.whole(url), post, ask.from, policy, origin, near, (end - clock) / 1_000_000 + 1, now) catch { Failed { text, chrome } => {
+            // Chrome would not know that this computer asked for encryption. Where only a cookie spoke for it, Chrome may find another way.
+            if url == plain { fail Failed { text, chrome } }
+            fail Failed { text: "$text. It was asked with encryption", chrome: if post is .Some(_) || n.is_safe(owl.address.host_of(url), now) { "" } else { "connection" } }
+        } }
+        let status = got.status
+        for line in got.all("set-cookie") { n.keep(url, line, now) }
+        if got.first("strict-transport-security") is .Some(line) { n.secure(url, line, now) }
+        if leads_on(status) && got.first("location") is .Some(to) {
+            hops += 1
+            if hops > HOPS { fail Failed { text: "this address leads on more than $HOPS times" } }
+            let next = owl.address.join(url, to) catch { owl.address.Say { text, .. } => fail Failed { text: "the website leads on to something that is not opened: $text" } }
+            if !next.contains("#") && url.contains("#") { next.push(url[owl.address.whole(url).len()..url.len()]) }
+            if status <= 303 { post = .None }
+            for line in got.all("referrer-policy") { policy = policy_of(line, policy) }
+            plain = next.clone()
+            next = n.safer(next, url, now)
+            if post is .Some(_) {
+                let host = owl.address.host_of(next)
+                if url.starts_with("https:") && next.starts_with("http:") { fail Failed { text: "${owl.address.host_of(url)} got the form and wants it sent on to $host without encryption. That was not done" } }
+                if !owl.address.same_owner(url, next) { fail Failed { text: "${owl.address.host_of(url)} got the form and wants it sent on to another website, $host. That was not done" } }
+            }
+            // As in browsers: once another site had a say in where a form goes, it no longer counts as sent from here.
+            if origin != owl.address.origin(url) && owl.address.origin(url) != owl.address.origin(next) { origin = "null" }
+            // Only what is near itself may lead to something near.
+            near = got.local
+            url = next
+            continue
+        }
+        let said = ""
+        for line in got.all("referrer-policy") { said = policy_of(line, said) }
+        let body = got.body.clone()
+        let how = (got.first("content-encoding") ?? "").split(",")
+        if how.len() > 2 { fail Failed { text: "the answer is packed too many times" } }
+        while how.len() > 0 {
+            let h = std.text.ascii_lower_str((how.pop() ?? "").trim())
+            if h.len() > 0 && h != "identity" && body.len() > 0 { body = unpack(body, h)? }
+        }
+        return Got { url, status, kind: std.text.ascii_lower_str(got.first("content-type") ?? ""), body, checking: got.first("cf-mitigated") is .Some(_), refresh: got.first("refresh") ?? "", sent: post is .Some(_), local: got.local, policy: said }
+    }
+}

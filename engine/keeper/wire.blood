@@ -1,0 +1,41 @@
+/// The functions of `wire/src/lib.rs` for a caller with a single thread: answers and WebSockets are taken piece by piece when a bell rings.
+/// `side`: 0 it may lead anywhere, 1 only to the internet, 2 only to this computer and the local network.
+/// A slice goes over as its address and its length. Rust copies what it gets, and never gives out an address: everything has a number.
+namespace owl.keeper.wire
+
+pub extern service Flow {
+    fn bell() -> i32 = "owl_wire_bell"
+    fn heard() = "owl_wire_heard"
+    /// Whose requests begin from now on: two users share no connection.
+    fn user(number: u32) = "owl_wire_user"
+    fn start(method: [u8], url: [u8], head: [u8], body: [u8], with_body: bool, side: u32, max_body: u64, max_plain: u64, keep: u64, first: u64, total: u64) -> u64 = "owl_wire_flow"
+    fn unpack(how: [u8], packed: [u8], max_plain: u64) -> u64 = "owl_wire_unpack"
+    fn state(job: u64) -> i32 = "owl_wire_state"
+    fn read(job: u64, mut to: [u8]) -> i64 = "owl_wire_read"
+    fn size(job: u64, part: u32) -> u64 = "owl_wire_size"
+    fn take(job: u64, part: u32, mut to: [u8]) -> u64 = "owl_wire_take"
+    fn end(job: u64) = "owl_wire_end"
+    fn twice(job: u64, after_ms: u64) = "owl_wire_twice"
+    fn ahead(url: [u8], side: u32) = "owl_wire_ahead"
+    fn socket(url: [u8], head: [u8], protocols: [u8], side: u32) -> u64 = "owl_wire_socket"
+    fn next(socket: u64) -> i32 = "owl_wire_next"
+    fn say(socket: u64, text: bool, body: [u8]) -> bool = "owl_wire_say"
+    fn hang_up(socket: u64, code: u32, reason: [u8]) = "owl_wire_hang_up"
+    fn slow(ms: u64, mut to: [u8]) -> u64 = "owl_wire_slow"
+    /// For the timeline of a page. Does something only in builds for tests.
+    fn note(what: [u8], more: [u8]) = "owl_wire_note"
+}
+
+/// What is known of requests that took more than 5 s, if they ended in the last `ms` or still run.
+pub fn slow(ms: u64) -> str needs { Flow } {
+    let out: Vec<u8> = Vec.zeroed_u8(8192)
+    out.truncate(std.num.min(Flow.slow(ms, mut out), 8192))
+    std.text.from_utf8_lossy(out)
+}
+
+/// A part of an answer, moved over from Rust: 0 the headers, 1 what is kept, 2 a failure in words, 4 the words beside the status (HTTP/2 has none).
+pub fn part(job: u64, which: u32) -> Vec<u8> needs { Flow } {
+    let out: Vec<u8> = Vec.zeroed_u8(Flow.size(job, which))
+    if out.len() > 0 && Flow.take(job, which, mut out) != out.len() { return [] }
+    out
+}

@@ -1,0 +1,409 @@
+/// The functions of the document: they work on `nodes.Desk`, which Blood owns.
+///
+/// Blood has no variables outside of functions, and JavaScriptCore calls plain C functions. So the desk is a local of `hold`, and all of the
+/// page runs inside of a call that `hold` makes with a closure over it. The two numbers of the closure, its code and what it has caught,
+/// lie in the state; `call` calls it with them. How a closure is called is not promised by Blood: `tests.blood` looks that it still is so.
+///
+/// No function here may run a script: it would come back while the desk is in use. They take texts and numbers only.
+namespace owl.world.far
+
+pub extern service Inside {
+    fn run(at: u64, f: (u64, u64, u64, u64, u64) -> u64) = "owl_world_live"
+    @c_symbol("owl_world_live") fn code() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    fn at(@ptr v: [u32], n: u64) -> u64 = "owl_world_same"
+    @c_symbol("owl_world_same") fn same_code() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("owl_world_stays") fn stays() -> std.ffi.CFn<fn(u64, u64) -> ()>
+}
+pub extern service Far { @indirect fn call(fp: u64, op: u64, c: u64, n: u64, a: u64, e: u64, own: u64) -> u64 }
+@c_fn("owl_world_same") pub fn same(p: u64, n: u64) -> u64 { p }
+@c_fn("owl_world_stays") pub fn stays(p: u64, n: u64) {}
+
+/// After those of `natives.NAMES`, in the order of `handle`.
+pub const NAMES: [str; 67] = [
+    "tView", "tCount", "tAtom", "tName", "tLoud", "tNode", "tPut", "tOut", "tFree", "tMove", "tCopy", "tTake", "tText", "tId", "tSetId", "tParse", "tRun", "tRare", "tNewIds", "tRoots", "tIdOf", "tSay", "tFind", "tAhead", "tSilent", "tSize",
+    "kBegin", "kLend", "kJoin", "kType", "kShot", "kFile", "kPack", "kFrame", "kScroll", "kEnd",
+    "pOpen", "pImports", "pSheet", "pSheets", "pDraw", "pFile", "pPaint", "pDoc", "pSize", "pWhere", "pWindow",
+    "gBegin", "gLend", "gKeep", "gJoin", "gImports", "gSheet", "gSheets", "gDrop", "gFollow", "gAsk", "gStyle", "gScroll", "gMissing", "gKnow", "gFrame", "gUnframe", "gFit", "gFace", "gWindow", "gEnd",
+]
+
+pub fn hold(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.world.jsc.Js, std.Unsafe } {
+    let d = owl.world.nodes.desk()
+    let v: Vec<owl.world.picture.View> = []
+    let k: Vec<owl.world.still.Still> = []
+    let g: Vec<owl.world.gauge.Gauge> = []
+    let _ = Inside.code()
+    let _ = Inside.same_code()
+    Inside.run(h.at) { op, c, n, a, e =>
+        let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
+        (try { if op < 26 { handle(mut d, h, op, q)? } else if op < 36 { still(mut d, mut k, op - 26, q)? } else if op < 47 { draw(mut d, mut v, h, op - 36, q)? } else { gauge(mut d, mut g, h, op - 47, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+    }
+}
+/// `which`: the number in `NAMES`.
+pub fn call(h: owl.world.state.Home, which: u64, c: owl.world.jsc.Ctx, n: u64, a: u64, e: u64) -> owl.world.jsc.Val needs { Far, std.Unsafe } {
+    let s = h.get()
+    assert s.far != 0
+    owl.world.jsc.val_of(Far.call(s.far, which, c.raw_of(), n, a, e, s.far_own))
+}
+
+/// A number of a node or atom. What is none becomes one that no list has.
+fn num(q: owl.world.jsc.Asked, i: u64) -> u32 needs { owl.world.jsc.Js, std.Unsafe } {
+    let x = q.number(i)
+    if x >= 0.0 && x < 4294967295.0 { x.to_u32() } else { 4294967295 }
+}
+fn full() -> owl.world.jsc.Refused { owl.world.jsc.Refused { why: "there are too many nodes" } }
+
+fn handle(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val
+    needs { Inside, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    let r: u32 = match op {
+        // The links and `what` as an Int32Array. It inherits nothing, so no getter that a page puts on a prototype gets it as `this`.
+        0 => {
+            let len = std.num.min(num(q, 1).to_u64(), looks.tree.ROOM)
+            let p = match num(q, 0) { 0 => Inside.at(d.t.parent, 0), 1 => Inside.at(d.t.first, 0), 2 => Inside.at(d.t.last, 0), 3 => Inside.at(d.t.prev, 0), 4 => Inside.at(d.t.next, 0), _ => Inside.at(d.what, 0) }
+            let .Some(v) = owl.world.jsc.Js.typed(c, 2, p, len * 4, Inside.stays(), 0, 0) else { fail full() }
+            owl.world.jsc.Js.no_parent(c, v, owl.world.jsc.Js.null(c))
+            return v
+        }
+        1 => d.t.nodes.len().to_u32()
+        2 => { let s = q.text(0); d.t.atoms.add(s) }
+        3 => return owl.world.jsc.make_text(c, d.t.atoms.text(num(q, 0)))
+        4 => { let s = q.text(0); d.make_loud(s); 0 }
+        // tNode(kind, atom, namespace)
+        5 => { let n = d.of_script(num(q, 0), num(q, 1), num(q, 2)); if n == 0 { fail full() }; n }
+        // tPut(parent, node, before or 0)
+        6 => { if !d.t.put(num(q, 0), num(q, 1), num(q, 2)) { fail owl.world.jsc.Refused { why: "this node cannot be here" } }; 0 }
+        7 => { d.t.take_out(num(q, 0)); 0 }
+        // tFree(node, also when scripts have some of them)
+        8 => if d.free(num(q, 0), q.flag(1)) { 1 } else { 0 }
+        9 => { d.move_all(num(q, 0), num(q, 1), num(q, 2)); 0 }
+        10 => d.twin(num(q, 0), q.flag(1))
+        // tTake(node, only look)
+        11 => return take(mut d, c, num(q, 0), q.flag(1))
+        12 => return owl.world.jsc.make_text(c, d.t.letters(num(q, 0)))
+        // tId(root, id): a number, or with a third argument all of them.
+        13 => {
+            let l = d.with_id(num(q, 0), q.text(1))
+            if q.flag(2) { return list(c, l) }
+            if l.is_empty() { 0 } else { l[0] }
+        }
+        14 => { let s = q.text(1); d.set_id(num(q, 0), s); 0 }
+        15 => parse(mut d, h, q)?
+        16 => return go_on(mut d, q)?
+        17 => {
+            let .Some(g) = d.growers[num(q, 0).to_u64()] else { fail owl.world.jsc.Refused { why: "this parser is done" } }
+            let (kind, x, y, z) = g.rare()
+            let all = [owl.world.jsc.Js.number(c, kind.to_f64()), owl.world.jsc.make_text(c, x), owl.world.jsc.make_text(c, y), owl.world.jsc.make_text(c, z)]
+            return owl.world.jsc.make_array(c, all)
+        }
+        // The ids of nodes that were made without JavaScript, since the last time.
+        18 => {
+            let l: Vec<u32> = []
+            let i = num(q, 0).to_u64()
+            if std.mem.replace(mut d.growers[i], .None) is .Some(g) {
+                let g = g
+                l = std.mem.replace(mut g.ids, [])
+                if !g.is_over() { d.growers[i] = .Some(g) }
+            }
+            let v = owl.world.jsc.make_array(c, [])
+            for i in 0u64..l.len() { owl.world.jsc.Js.set_at(c, v, i.to_u32(), owl.world.jsc.make_text(c, d.t.atoms.text(l[i])), 0) }
+            return v
+        }
+        19 => return list(c, d.roots())
+        20 => return owl.world.jsc.make_text(c, d.id_of(num(q, 0)))
+        // tSay(element, text): 1 when that is done.
+        21 => { let s = q.text(1); if d.say(num(q, 0), s) { 1 } else { 0 } }
+        // tFind(root, what they need, most, behind this one or 0)
+        22 => {
+            let root = num(q, 0)
+            let from = num(q, 3)
+            return list(c, d.search(root, if from == 0 { root } else { from }, d.needs_of(q.text(1)), num(q, 2).to_u64()))
+        }
+        // The attributes of all scripts that a parser has still to come to: for each their count, then name and value.
+        23 => {
+            let v = owl.world.jsc.make_array(c, [])
+            if num(q, 0).to_u64() >= d.growers.len() { return v }
+            let .Some(g) = d.growers[num(q, 0).to_u64()] else { return v }
+            let k = 0u32
+            for s in g.ahead() { owl.world.jsc.Js.set_at(c, v, k, owl.world.jsc.make_text(c, s), 0); k += 1 }
+            return v
+        }
+        24 => { let s = q.text(0); d.make_silent(s); 0 }
+        _ => return list(c, d.size(num(q, 0), q.flag(1)))
+    }
+    owl.world.jsc.Js.number(c, r.to_f64())
+}
+fn list(c: owl.world.jsc.Ctx, l: [u32]) -> owl.world.jsc.Val needs { owl.world.jsc.Js } {
+    let v = owl.world.jsc.make_array(c, [])
+    for i in 0u64..l.len { owl.world.jsc.Js.set_at(c, v, i.to_u32(), owl.world.jsc.Js.number(c, l[i].to_f64()), 0) }
+    v
+}
+
+/// Gives what a node has to its script object, which is made now: a text, or name, value, name, value; `undefined` for none.
+fn take(mut d: owl.world.nodes.Desk, c: owl.world.jsc.Ctx, n: u32, look: bool) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    if d.is_held(n) { return owl.world.jsc.Js.undefined(c) }
+    if !d.t.is_element(n) {
+        let v = owl.world.jsc.make_text(c, d.t.letters(n))
+        if !look { d.hold(n) }
+        return v
+    }
+    let count = d.t.attr_count(n)
+    let v = owl.world.jsc.Js.undefined(c)
+    if count > 0 && count <= 16 {
+        // On the stack, where the garbage collector sees them.
+        let all: [owl.world.jsc.Val; 32] = [v; 32]
+        for i in 0u64..count {
+            let (a, s) = d.t.attr_at(n, i)
+            all[i * 2] = owl.world.jsc.Js.number(c, a.to_f64())
+            all[i * 2 + 1] = owl.world.jsc.make_text(c, s)
+        }
+        v = owl.world.jsc.make_array(c, all[0..count * 2])
+    } else if count > 0 {
+        v = owl.world.jsc.make_array(c, [])
+        for i in 0u64..count {
+            let (a, s) = d.t.attr_at(n, i)
+            owl.world.jsc.Js.set_at(c, v, (i * 2).to_u32(), owl.world.jsc.Js.number(c, a.to_f64()), 0)
+            owl.world.jsc.Js.set_at(c, v, (i * 2 + 1).to_u32(), owl.world.jsc.make_text(c, s), 0)
+        }
+    }
+    if !look { d.hold(n) }
+    v
+}
+
+/// tParse(text or null for the page itself, inside of what, quirks, with scripts, the node that it goes into): a number for `tRun`, twice that and
+/// one more when the page wants the old rules.
+fn parse(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, q: owl.world.jsc.Asked) -> u32 needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let html = if q.has(0) { q.text(0) } else { owl.world.natives.take_page(h) }
+    let scripts = q.flag(3)
+    let (doc, top) = if q.has(1) { marrow.inside_of(html, q.str(1), scripts, q.flag(2)) } else { marrow.whole(move html, scripts) }
+    if doc.node_count() > marrow.MOST_NODES { fail owl.world.jsc.Refused { why: "more than ${marrow.MOST_NODES} nodes" } }
+    let g = owl.world.grow.begin(move doc, top, num(q, 4))
+    let old = if g.quirks { 1u32 } else { 0u32 }
+    for i in 0u64..d.growers.len() { if d.growers[i].is_none() { d.growers[i] = .Some(g); return i.to_u32() * 2 + old } }
+    d.growers.push(.Some(g))
+    (d.growers.len() - 1).to_u32() * 2 + old
+}
+/// tRun(number, answer to the last stop, what to hear of): 8 x node + what it stops for + 4 when there are new ids. What new nodes go into is in `what[0]`.
+fn go_on(mut d: owl.world.nodes.Desk, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let i = num(q, 0).to_u64()
+    let .Some(g) = std.mem.replace(mut d.growers[i], .None) else { fail owl.world.jsc.Refused { why: "this parser is done" } }
+    let (why, n) = owl.world.grow.run(mut g, mut d, num(q, 1), num(q, 2))
+    d.what[0] = g.top()
+    let ids = if g.ids.is_empty() { 0u32 } else { 4u32 }
+    // Also at the end it stays until its ids are fetched.
+    if why != owl.world.grow.OVER || ids != 0 { d.growers[i] = .Some(g) }
+    owl.world.jsc.Js.number(q.c, n.to_f64() * 8.0 + (why + ids).to_f64())
+}
+
+fn numbers(q: owl.world.jsc.Asked, i: u64) -> Vec<u32> needs { owl.world.jsc.Js, std.Unsafe } {
+    let out: Vec<u32> = []
+    for x in q.str(i).split(" ") { let n = std.num.parse_f64(x) catch { _ => -1.0 }; if n >= 0.0 && n < 4294967295.0 { out.push(n.to_u32()) } }
+    out
+}
+/// Bytes or a text.
+fn data(q: owl.world.jsc.Asked, i: u64) -> Vec<u8> needs { owl.world.jsc.Js, std.Unsafe } {
+    if q.at(i) is .Some(v) && owl.world.jsc.room(q.c, v) is .Some(r) { r.part(0, r.len) } else if q.has(i) { q.text(i) } else { [] }
+}
+
+/// The functions that make one piece of a page, see `still.blood`. Their order is that in `NAMES`.
+fn still(mut d: owl.world.nodes.Desk, mut k: Vec<owl.world.still.Still>, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    // kBegin(old rules, low lines)
+    if op == 0 {
+        if k.len() > 0 { owl.world.still.end(mut d, mut k[0]); k.clear() }
+        d.t.set_quirks(looks.tree.PAGE, q.flag(0))
+        d.t.set_low_lines(looks.tree.PAGE, q.flag(1))
+        k.push(owl.world.still.Still {})
+        return owl.world.jsc.Js.undefined(c)
+    }
+    if k.len() == 0 { fail owl.world.jsc.Refused { why: "no picture is made now" } }
+    let good = true
+    match op {
+        // kLend(node, name of an attribute or '', value)
+        1 => { let name = q.text(1); let value = q.text(2); owl.world.still.lend(mut d, mut k[0], num(q, 0), name, value) }
+        // kJoin(host, shadow root, filled by hand)
+        2 => owl.world.still.join(mut d, mut k[0], num(q, 0), num(q, 1), q.flag(2))
+        // kType(field, what was typed)
+        3 => { let t = q.text(1); k[0].type_in(num(q, 0), t) }
+        // kShot(element, width, height, points)
+        4 => { let b = data(q, 3); good = k[0].shot(num(q, 0), num(q, 1), num(q, 2), b) }
+        // kFile(address, kind, bytes)
+        5 => { let url = q.text(0); let kind = q.text(1); let b = data(q, 2); good = k[0].file(url, kind, b) }
+        // kPack(roots, element or 0, focus or 0, whether that is shown, JSON, element, number, element, ...)
+        6 => {
+            let roots = numbers(q, 0)
+            for i in 0..roots.len() { if roots[i].to_u64() >= d.t.nodes.len() || (d.t.nodes[roots[i].to_u64()].kind != .Page && d.t.nodes[roots[i].to_u64()].kind != .Shadow) { fail owl.world.jsc.Refused { why: "this is no root" } } }
+            let more = q.text(4)
+            return owl.world.jsc.make_buffer(c, owl.world.still.pack(d, k[0], roots, num(q, 1), num(q, 2), q.flag(3), more, numbers(q, 5))?)
+        }
+        // kFrame(frame, its document, old rules, low lines)
+        7 => {
+            let root = num(q, 1)
+            if root.to_u64() >= d.t.nodes.len() || root == looks.tree.PAGE || d.t.nodes[root.to_u64()].kind != .Page { fail owl.world.jsc.Refused { why: "this is no document of a frame" } }
+            d.t.set_quirks(root, q.flag(2))
+            d.t.set_low_lines(root, q.flag(3))
+            k[0].frame(num(q, 0), root)
+        }
+        // kScroll(element, how far its content was moved to the left and up)
+        8 => k[0].scroll(num(q, 0), q.number(1), q.number(2))
+        _ => { owl.world.still.end(mut d, mut k[0]); k.clear() }
+    }
+    owl.world.jsc.Js.flag(c, good)
+}
+
+/// What `imports` of a page found, for scripts: address, what it counts from, layer, address, ...
+fn wanted(c: owl.world.jsc.Ctx, l: Vec<(Vec<u8>, Vec<u8>, u32)>) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    let out = owl.world.jsc.make_array(c, [])
+    let k = 0u32
+    for (address, base, layer) in l {
+        owl.world.jsc.Js.set_at(c, out, k, owl.world.jsc.make_text(c, address), 0)
+        owl.world.jsc.Js.set_at(c, out, k + 1, owl.world.jsc.make_text(c, base), 0)
+        owl.world.jsc.Js.set_at(c, out, k + 2, owl.world.jsc.Js.number(c, layer.to_f64()), 0)
+        k += 3
+    }
+    out
+}
+
+/// The functions for true sizes, see `gauge.blood`. Their order is that in `NAMES`.
+fn gauge(mut d: owl.world.nodes.Desk, mut g: Vec<owl.world.gauge.Gauge>, h: owl.world.state.Home, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val
+    needs { looks.letters.Letters, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    // gBegin(old rules, low lines, width, height)
+    if op == 0 {
+        if h.get().draws != 0 || g.len() > 0 { fail owl.world.jsc.Refused { why: "it has begun already" } }
+        d.t.set_quirks(looks.tree.PAGE, q.flag(0))
+        d.t.set_low_lines(looks.tree.PAGE, q.flag(1))
+        g.push(owl.world.gauge.begin(mut d, q.number(2).to_f32(), q.number(3).to_f32()))
+        return owl.world.jsc.Js.undefined(c)
+    }
+    if g.len() == 0 { fail owl.world.jsc.Refused { why: "nothing is measured now" } }
+    match op {
+        // gLend(node, name of an attribute or '', value); gKeep(node, names of its attributes); gJoin(host, shadow root, filled by hand)
+        1 => { let name = q.text(1); let value = q.text(2); g[0].lend(mut d, num(q, 0), name, value) }
+        2 => g[0].keep(mut d, num(q, 0), q.str(1))
+        3 => {
+            let (host, root) = (num(q, 0), num(q, 1))
+            if host.to_u64() >= d.t.nodes.len() || root.to_u64() >= d.t.nodes.len() { fail owl.world.jsc.Refused { why: "this is no node" } }
+            g[0].join(mut d, host, root, q.flag(2))
+        }
+        // gImports(text, its address), gSheet(number, text, its address, layer), gSheets(root, numbers), gDrop(number)
+        4 => { g[0].face_again(mut d); let text = data(q, 0); return wanted(c, g[0].v.imports(mut d, text, q.text(1))) }
+        5 => { g[0].face_again(mut d); let text = data(q, 1); g[0].v.sheet(mut d, num(q, 0), text, q.text(2), num(q, 3)) }
+        6 => { g[0].face_again(mut d); g[0].v.sheets(num(q, 0), numbers(q, 1)) }
+        7 => { g[0].face_again(mut d); g[0].drop(num(q, 0)) }
+        8 => g[0].follow(mut d)
+        // gAsk(what, element, x, y): numbers. gStyle(element, part, property): a text or nothing.
+        9 => {
+            let out = owl.world.jsc.make_array(c, [])
+            let l = g[0].ask(mut d, num(q, 0), num(q, 1), q.number(2), q.number(3))
+            for i in 0..l.len() { owl.world.jsc.Js.set_at(c, out, i.to_u32(), owl.world.jsc.Js.number(c, l[i]), 0) }
+            return out
+        }
+        10 => if g[0].style(mut d, num(q, 0), num(q, 1), q.str(2)) is .Some(s) { return owl.world.jsc.make_text(c, s) }
+        // gScroll(element, left, top): where it is then
+        11 => {
+            let at = g[0].scroll(mut d, num(q, 0), q.number(1), q.number(2))
+            let out = owl.world.jsc.make_array(c, [])
+            owl.world.jsc.Js.set_at(c, out, 0, owl.world.jsc.Js.number(c, at.0), 0)
+            owl.world.jsc.Js.set_at(c, out, 1, owl.world.jsc.Js.number(c, at.1), 0)
+            return out
+        }
+        // gMissing(how far down, look again): pictures that would be as large as their file says: address, what it counts from, atom, ... gKnow(atom, width, height)
+        12 => { g[0].face_again(mut d); return wanted(c, g[0].missing(mut d, q.number(0), q.flag(1))) }
+        13 => { g[0].face_again(mut d); g[0].know(d, num(q, 0), num(q, 1), num(q, 2)) }
+        // gFrame(frame, its document, old rules, low lines), gUnframe(document), gFit(document): width, height, whether that is new. gFace(document): sheets are about this one now
+        14 => {
+            let root = num(q, 1)
+            if root.to_u64() >= d.t.nodes.len() || root == looks.tree.PAGE || d.t.nodes[root.to_u64()].kind != .Page { fail owl.world.jsc.Refused { why: "this is no document of a frame" } }
+            d.t.set_quirks(root, q.flag(2))
+            d.t.set_low_lines(root, q.flag(3))
+            return owl.world.jsc.Js.flag(c, g[0].frame(mut d, num(q, 0), root))
+        }
+        15 => g[0].unframe(mut d, num(q, 0))
+        16 => { let l = g[0].fit(mut d, num(q, 0)); let out = owl.world.jsc.make_array(c, []); for i in 0..l.len() { owl.world.jsc.Js.set_at(c, out, i.to_u32(), owl.world.jsc.Js.number(c, l[i]), 0) }; return out }
+        17 => return owl.world.jsc.Js.flag(c, g[0].face(mut d, num(q, 0)))
+        // gWindow(width, height, scale, dark, touch, still): whether that is new
+        18 => return owl.world.jsc.Js.flag(c, g[0].window(mut d, q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32(), q.flag(3), q.flag(4), q.flag(5)))
+        _ => { owl.world.gauge.end(mut d, mut g[0]); g.clear() }
+    }
+    owl.world.jsc.Js.undefined(c)
+}
+
+/// The functions for a picture, see `picture.blood`. Their order is that in `NAMES`.
+fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.world.state.Home, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val
+    needs { looks.letters.Letters, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    // pOpen(piece, width, height): JSON, element, address, kind, bytes, address, ..., after those the roots as one text
+    if op == 0 {
+        if v.len() > 0 { fail owl.world.jsc.Refused { why: "there is a picture already" } }
+        let b = data(q, 0)
+        let r = owl.world.still.unpack(mut d, b)?
+        v.push(owl.world.picture.begin(mut d, q.number(1).to_f32(), q.number(2).to_f32()))
+        v[0].show_as(q.number(3).to_f32(), q.flag(4), q.flag(5), q.flag(6))
+        for (n, root) in r.frames { v[0].frame(mut d, n, root) }
+        v[0].scrolls = r.scrolls.clone()
+        for (n, w, high, from, to) in r.shots { v[0].shot(mut d, n, w.to_u64(), high.to_u64(), b.view_of()[from..to]) }
+        for (n, x) in r.items { if x >= owl.world.picture.SPOT && x != owl.world.picture.STANDS_IN { v[0].spots.push((n, x - owl.world.picture.SPOT)) } else { v[0].items.push((n, x)) } }
+        if r.focus != 0 { v[0].focus(mut d, r.focus, r.seen) }
+        let out = owl.world.jsc.make_array(c, [])
+        owl.world.jsc.Js.set_at(c, out, 0, owl.world.jsc.make_text(c, b.view_of()[r.more.0..r.more.1]), 0)
+        owl.world.jsc.Js.set_at(c, out, 1, owl.world.jsc.Js.number(c, r.mark.to_f64()), 0)
+        let roots = ""
+        for n in r.roots { roots.push("$n ") }
+        owl.world.jsc.Js.set_at(c, out, 2, owl.world.jsc.make_text(c, roots), 0)
+        for i in 0..r.files.len() {
+            let (from, to) = r.files[i]
+            let x = if i % 3 == 2 { owl.world.jsc.make_buffer(c, b.view_of()[from..to]) } else { owl.world.jsc.make_text(c, b.view_of()[from..to]) }
+            owl.world.jsc.Js.set_at(c, out, i.to_u32() + 3, x, 0)
+        }
+        rest(h)
+        return out
+    }
+    if v.len() == 0 { fail owl.world.jsc.Refused { why: "no picture is made now" } }
+    let r: u64 = match op {
+        // pImports(text, its address)
+        1 => {
+            let text = data(q, 0)
+            return wanted(c, v[0].imports(mut d, text, q.text(1)))
+        }
+        // pSheet(number, text, its address, layer)
+        2 => { let text = data(q, 1); v[0].sheet(mut d, num(q, 0), text, q.text(2), num(q, 3)); 0 }
+        // pSheets(root, numbers)
+        3 => { v[0].sheets(num(q, 0), numbers(q, 1)); 0 }
+        // pDraw(the whole page, which part or 0, element or 0, x, y, width and height of an area of the window or nothing); pSize(1) before it: as sharp as can be
+        4 => {
+            let out = owl.world.jsc.make_array(c, [])
+            let k = 0u32
+            for (kind, a, address, base, root) in v[0].draw(mut d, q.flag(0), std.num.min(num(q, 1).to_u64(), 100_000), if q.has(2) { num(q, 2) } else { 0 }, if q.has(3) { [q.number(3), q.number(4), q.number(5), q.number(6)] } else { [0.0; 4] })? {
+                owl.world.jsc.Js.set_at(c, out, k, owl.world.jsc.Js.number(c, kind.to_f64()), 0)
+                owl.world.jsc.Js.set_at(c, out, k + 1, owl.world.jsc.Js.number(c, a.to_f64()), 0)
+                owl.world.jsc.Js.set_at(c, out, k + 2, owl.world.jsc.make_text(c, address), 0)
+                owl.world.jsc.Js.set_at(c, out, k + 3, owl.world.jsc.make_text(c, base), 0)
+                owl.world.jsc.Js.set_at(c, out, k + 4, owl.world.jsc.Js.number(c, root.to_f64()), 0)
+                k += 5
+            }
+            rest(h)
+            return out
+        }
+        // pFile(kind, atom, bytes, whether it is a drawing, document)
+        5 => { let b = data(q, 2); if v[0].file(mut d, num(q, 0) == 1, num(q, 1), num(q, 4), move b, q.flag(3)) { 1 } else { 0 } }
+        // pPaint(rows): how many are left, or the file
+        6 => {
+            let left = v[0].paint(num(q, 0).to_u64())?
+            rest(h)
+            if left == 0 { return owl.world.jsc.make_buffer(c, v[0].take()) }
+            left
+        }
+        // pDoc(node): sheets are of its document from now on
+        7 => { v[0].turn(mut d, num(q, 0)); 0 }
+        // pSize(): width, height, where it begins, how long all is, in how many parts, whether something was left out, how many numbers found no room, the scale in thousandths, how many numbers are on it and how
+        // many of these lie on another item, and where it begins: in the window, or in the page when it shows more than that
+        8 => { if q.flag(0) { v[0].large = true }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32()]) }
+        // pWindow(width, height, points for one of the page)
+        10 => { v[0].show_in(q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32()); 0 }
+        // pWhere(): for each element that the mouse may be sent to and that is seen in the picture its number, left, top, width, height
+        _ => return list(c, v[0].where(mut d))
+    }
+    owl.world.jsc.Js.number(c, r.to_f64())
+}
+/// That was our own work, so the time of the script begins again.
+fn rest(h: owl.world.state.Home) needs { std.Unsafe } { let s = h.get(); if s.running != 0 { s.running = owl.world.state.ms(); h.put(s) } }

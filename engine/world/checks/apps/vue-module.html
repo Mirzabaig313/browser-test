@@ -1,0 +1,11 @@
+<!doctype html><title>Vue as a module</title><script type="importmap">{"imports": {"vue": "/fw/vue.esm.js"}}</script><main id="app"><h1>Shopping</h1><p v-if="!items">Loading</p><template v-else><ul><li v-for="x in items" :key="x.id">{{ big ? x.name.toUpperCase() : x.name }}</li></ul><p>{{ items.length }} things</p>
+<form @submit.prevent="add"><label>New thing <input v-model="text"></label><button :disabled="!text">Add</button></form><label><input type="checkbox" v-model="big">Large letters</label></template></main>
+<script type="module">
+import { createApp, ref, onMounted } from 'vue';
+createApp({ setup() {
+    const items = ref(null), text = ref(''), big = ref(false);
+    onMounted(async () => { items.value = await (await fetch('/api/items')).json(); });
+    const add = async () => { items.value.push(await (await fetch('/api/add', { method: 'POST', body: JSON.stringify({ name: text.value }) })).json()); text.value = ''; };
+    return { items, text, big, add };
+  } }).mount('#app');
+</script>

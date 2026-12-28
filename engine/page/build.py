@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""./build.py [-t] FILE   builds the page process. -t: for tests, which can take the JavaScript from a folder (OWL_WORLD_JS) and see where time goes.
+
+Blood cannot take a file into a program, so the JavaScript of ../world/js is written into code.blood first.
+"""
+import os, re, subprocess, sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+tests = "-t" in sys.argv
+out = os.path.abspath([a for a in sys.argv[1:] if a != "-t"][0])
+parts = "base events nodes select ranges build style html pack data net policy loop time window kin frame draw sound sheet still gauge scroll scripts hand agent crew worker".split()
+drawer = "base events ghost pack data net loop sheet view".split()
+worker = "mail base events ghost pack data net policy loop time worker image scope".split()
+marks = "#" * 4
+
+
+def short(text):
+    """Without comments that have lines of their own, and without the space before a line: a tenth of the memory that our code takes in each page.
+    The lines stay, so that errors name the right one. No text in world/js may go over several lines."""
+    out, inside = [], False
+    for line in text.split("\n"):
+        s = line.strip()
+        if inside or s.startswith("/*"):
+            inside = "*/" not in s
+            assert inside or s.endswith("*/"), s
+            out.append("")
+        else:
+            out.append("" if s.startswith("//") else s)
+    return "\n".join(out)
+
+
+def joined(parts):
+    code = "(function(native,owl,host,kin){'use strict';" + "".join(short(open(f"{here}/../world/js/{p}.js", encoding="ascii").read()) + "\n" for p in parts) + "\n})"
+    assert '"' + marks not in code
+    return code
+
+
+with open(here + "/code.blood", "w") as f:
+    f.write("/// Written by build.py. Do not change it here.\nnamespace owl.world.code\n\n")
+    f.write(f"pub const FOR_TESTS: bool = {str(tests).lower()}\npub const PARTS: [str; {len(parts)}] = [{', '.join(chr(34) + p + chr(34) for p in parts)}]\n")
+    f.write(f"pub fn world() -> str {{ r{marks}\"{joined(parts)}\"{marks} }}\n")
+    f.write(f"/// What the process has that draws pictures.\npub fn drawer() -> str {{ r{marks}\"{joined(drawer)}\"{marks} }}\n")
+    f.write(f"/// The world of a worker.\npub fn worker() -> str {{ r{marks}\"{joined(worker)}\"{marks} }}\n")
+blood = os.environ.get("BLOOD", "blood")
+subprocess.run([blood, "build", "owl.world.main", "-o", out], cwd=here, check=True)
+# Notes for debuggers have paths of this computer. A Mac runs no changed program without a new signature; this one names nobody.
+subprocess.run(["strip", "-S", "-x", out], check=True, stderr=subprocess.DEVNULL)
+# Hardened runtime: macOS ends a process that runs memory which it wrote itself. `page.plist` has the one exception.
+subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", "--entitlements", here + "/page.plist", out], check=True, stderr=subprocess.DEVNULL)

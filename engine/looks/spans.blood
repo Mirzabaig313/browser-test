@@ -1,0 +1,100 @@
+/// Where single letters of a text stand, as a `Range` asks for it.
+namespace looks.lay
+
+/// Where a text begins in the lines that hold it: the box of these lines, the byte, and whether a space before it swallows the next one.
+@derive(Copy)
+priv struct TextAt { box: u32, from: u32, space: bool }
+
+/// The frames of the bytes `from..to` of a text, one for each line, in the same place as `rect` says for elements.
+/// Is `from` the same as `to`, it is the place between two letters, without any width. Numbers that do not fit give nothing.
+pub fn Page.text_rects(mut p: Page, n: u32, from: u64, to: u64, mut out: Vec<looks.geom.Rect>) needs { looks.letters.Letters } {
+    if from > to || n.to_u64() >= p.box_of.len() && p.box_of.len() > 0 || p.t.node(n).kind != .Text || to > p.t.letters(n).len { return }
+    // Only pages that ask keep where their texts begin.
+    if !p.keeps_text { p.keeps_text = true; p.unmade = true }
+    p.refresh()
+    let .Some(s) = p.text_at.lookup(n) else { return }
+    if s.box.to_u64() >= p.boxes.len() || p.boxes[s.box.to_u64()].kind != .Lines { return }
+    let up = p.t.shown_up(n)
+    if up == 0 || p.s.look_of(up) == 0 || !p.stands_in(s.box, up) { return }
+    let t = p.text_of(p.s.look_of(up))
+    let all = p.t.letters(n).to_vec()
+    let (a, b) = (s.from + put_len(all[0..from], s.space, t), s.from + put_len(all[0..to], s.space, t))
+    // Spaces that fall into one with others are nowhere.
+    if a == b && (from < to || put_len(all.view_of(), s.space, t) == 0) { return }
+    let m = p.way_to(s.box)
+    let l = p.boxes[s.box.to_u64()].data.to_u64()
+    let (at, end) = (p.lines[l].at.to_u64(), (p.lines[l].at + p.lines[l].len).to_u64())
+    let (pos, row, level) = (0u32, 0u64, 0u8)
+    let now: Option<looks.geom.Rect> = .None
+    let line: Vec<looks.geom.Rect> = []
+    for i in at..end {
+        let c = p.toks[i]
+        while row < p.lines[l].rows.len() && i.to_u32() >= p.lines[l].rows[row].to {
+            row += 1
+            if now is .Some(r) { line.push(r); now = .None }
+            put_line(mut line, m, mut out)
+        }
+        if c.soft || c.idle { continue }
+        let len: u32 = match c.kind { WORD => p.f.all[c.a.to_u64()].bytes, SPACE | BLANK | LINE_END => 1, ATOM => 3, _ => 0 }
+        let first = pos
+        pos += len
+        // A place between two letters belongs to the letter behind it, at the end of a text to the one before.
+        let is_in = if a == b { a >= first && (a < pos || a == pos && is_end_of(from, all.len(), b, pos)) } else { a < pos && b > first }
+        if len == 0 || !is_in || c.gone || c.kind == ATOM || c.kind == LINE_END { if first > b { break }; continue }
+        let (x0, x1) = (p.reach_at(c, if a > first { a - first } else { 0 }), p.reach_at(c, std.num.min(b, pos) - first))
+        // Spaces at the end of a line take no room.
+        if c.kind == BLANK && row < p.lines[l].rows.len() && p.ends_line(i + 1, p.lines[l].rows[row].to.to_u64()) { x0 = c.x; x1 = x0 }
+        // Text that runs the other way is a frame of its own.
+        if c.level != level { if now is .Some(z) { line.push(z); now = .None }; level = c.level }
+        let q = p.pen_of(c.look).m
+        let r = looks.geom.Rect { x0: std.f32.min(x0, x1), y0: c.y - q.up, x1: std.f32.max(x0, x1), y1: c.y + q.down }
+        if a == b { out.push(m.around(r)); return }
+        now = if now is .Some(z) { .Some(looks.geom.Rect { x0: std.f32.min(z.x0, r.x0), y0: std.f32.min(z.y0, r.y0), x1: std.f32.max(z.x1, r.x1), y1: std.f32.max(z.y1, r.y1) }) } else { .Some(r) }
+    }
+    if now is .Some(r) { line.push(r) }
+    put_line(mut line, m, mut out)
+}
+
+/// The frames of one line, from left to right.
+fn put_line(mut line: Vec<looks.geom.Rect>, m: looks.geom.Affine, mut out: Vec<looks.geom.Rect>) {
+    for i in 0u64..line.len() {
+        let k = i
+        while k > 0 && line[k].x0 < line[k - 1].x0 { let r = line[k]; line[k] = line[k - 1]; line[k - 1] = r; k -= 1 }
+    }
+    for r in line { if r.x1 > r.x0 { out.push(m.around(r)) } }
+    line.clear()
+}
+
+fn is_end_of(from: u64, len: u64, b: u32, pos: u32) -> bool { from == len && b == pos }
+
+fn Page.ends_line(p: Page, from: u64, to: u64) -> bool {
+    for i in from..std.num.min(to, p.toks.len()) { let k = p.toks[i]; if !k.gone && k.kind != BLANK && k.kind != OPENS && k.kind != CLOSES && k.kind != LINE_END { return false } }
+    true
+}
+
+/// Is `n` the element whose lines these are, or does it stand in them?
+fn Page.stands_in(p: Page, b: u32, n: u32) -> bool {
+    let b = b
+    while b != 0 && p.boxes[b.to_u64()].node == 0 { b = p.boxes[b.to_u64()].up }
+    let (n, left) = (n, p.t.steps())
+    let owner = p.boxes[b.to_u64()].node
+    while n != 0 && left > 0 { if n == owner { return true }; left -= 1; n = p.t.shown_up(n) }
+    owner == 0
+}
+
+/// How many bytes the beginning of a text takes in its lines.
+fn put_len(text: [u8], space: bool, t: looks.css.Text) -> u32 {
+    let r = Run { space }
+    r.put(text, 0, t)
+    r.text.len().to_u32()
+}
+
+/// Where the byte `k` of a piece stands.
+fn Page.reach_at(p: Page, c: Tok, k: u32) -> f32 {
+    let back = c.level % 2 == 1
+    if k == 0 { return if back { c.x + c.w } else { c.x } }
+    if c.kind != WORD || k >= p.f.all[c.a.to_u64()].bytes { return if back { c.x } else { c.x + c.w } }
+    let t = p.text_of(c.look)
+    let far = p.f.reach(c.a, k) * t.size + t.letter * p.f.before(c.a, k)
+    if back { c.x + c.w - far } else { c.x + far }
+}

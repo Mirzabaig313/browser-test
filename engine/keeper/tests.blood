@@ -1,0 +1,415 @@
+/// Tests of what decides and reads, without a network.
+namespace owl.keeper.tests
+
+priv fn h(all: Vec<(str, str)>) -> Vec<owl.keeper.rules.Line> { let out: Vec<owl.keeper.rules.Line> = []; for a in all { out.push(owl.keeper.rules.Line { name: a.0.clone(), value: a.1.clone() }) }; out }
+priv fn at(s: str) -> owl.keeper.place.Place fails { owl.keeper.place.NoAddress } { owl.keeper.place.read(s)? }
+
+test "simple headers" {
+    for p in [("Accept", "text/html"), ("content-type", "Text/Plain;charset=x"), ("range", "bytes=0-"), ("range", "bytes=1-2"), ("Accept-Language", "de, en;q=0.5")] { assert owl.keeper.rules.is_simple(p.0, p.1) }
+    for p in [("accept", "a(b"), ("content-type", "application/json"), ("content-type", "text/plain; (x"), ("range", "bytes=-5"), ("range", "bytes=2-1"), ("range", "bytes=0-1,2-3"), ("x-a", "1")] { assert !owl.keeper.rules.is_simple(p.0, p.1) }
+    assert !owl.keeper.rules.is_simple("accept", "x".repeat(129))
+    assert std.text.join(owl.keeper.rules.unusual(h([("X-B", "1"), ("Accept", "a"), ("x-a", "1"), ("x-b", "2")])), ",") == "x-a,x-b"
+    assert owl.keeper.rules.is_special("PUT", []) && owl.keeper.rules.is_special("get", []) && !owl.keeper.rules.is_special("POST", h([("Content-Type", "text/plain")]))
+}
+
+priv fn allow(o: str, c: str) -> Vec<owl.keeper.rules.Line> { h([("access-control-allow-origin", o.clone()), ("access-control-allow-credentials", c.clone())]) }
+
+test "who agrees" {
+    assert owl.keeper.rules.agrees(allow("*", ""), "https://a", false) && !owl.keeper.rules.agrees(allow("*", "true"), "https://a", true)
+    assert owl.keeper.rules.agrees(allow("https://a", "true"), "https://a", true) && !owl.keeper.rules.agrees(allow("https://a", "TRUE"), "https://a", true) && !owl.keeper.rules.agrees(allow("https://a/", ""), "https://a", false)
+    assert !owl.keeper.rules.agrees([], "https://a", false) && !owl.keeper.rules.agrees(h([("access-control-allow-origin", "*"), ("access-control-allow-origin", "*")]), "https://a", false)
+}
+
+test "what another website allows" {
+    let a = owl.keeper.rules.Allowed { methods: "PUT, delete", headers: "X-A,*", until: 0 }
+    assert owl.keeper.rules.missing(a, "PUT", ["x-a", "x-z"], false) is .None
+    assert owl.keeper.rules.missing(a, "DELETE", [], false) is .Some(_)
+    assert owl.keeper.rules.missing(a, "GET", ["x-z"], true) is .Some(_)
+    assert owl.keeper.rules.missing(a, "GET", ["authorization"], false) is .Some(_)
+}
+
+priv fn runs(kind: str, body: str, sure: bool) -> bool {
+    let l = h([("content-type", kind.clone())])
+    if sure { l.push(owl.keeper.rules.Line { name: "x-content-type-options", value: "nosniff" }) }
+    owl.keeper.rules.is_no_script(l, body, false) is .None
+}
+
+test "what is no script" {
+    assert runs("text/javascript; charset=x", "{\"a\":1}", true) && runs("", "a()", false) && runs("text/plain", "a()", false) && runs("application/octet-stream", "{a: 1}", false) && runs("", " [1].map(f)", false)
+    assert !runs("application/json", "a()", false) && !runs("text/plain", " {\"secret\": 1}", false) && !runs("", "<!doctype html>", false) && !runs("text/plain", "a()", true) && !runs("", ")]}'\n[1]", false)
+}
+
+test "referrers" {
+    let a = at("https://me:pw@a.example/p?q#f")?
+    let b = at("https://b.example/")?
+    assert owl.keeper.rules.refer(a, a, "") == "https://a.example/p?q"
+    assert owl.keeper.rules.refer(a, b, "unsafe-url") == "https://a.example/" && owl.keeper.rules.refer(a, b, "same-origin") == "" && owl.keeper.rules.refer(a, a, "nonsense, origin") == "https://a.example/"
+    assert owl.keeper.rules.refer(a, at("http://a.example/")?, "") == ""
+}
+
+test "headers there and back" {
+    let l = owl.keeper.rules.read_head(b"X-A:  b\xE9 \nLocation: /\xC3\xA9\nbroken\nEmpty:\n")
+    assert l.len() == 3 && l[0].name == "x-a" && l[0].value == "bé" && l[1].value == "/é" && l[2].value == ""
+    let out = owl.keeper.rules.head_bytes(h([("X-A", "bé"), ("Cookie", "é")]))
+    let want: Vec<u8> = b"X-A: b\xE9\nCookie: \xC3\xA9\n"
+    assert out == want
+    assert owl.keeper.rules.looked_through("x-a", "é") catch { _ => false }
+    assert !(owl.keeper.rules.looked_through("Sec-Fetch-Site", "x") catch { _ => true })
+    assert owl.keeper.rules.looked_through("x-a", "1\r\nb: c") catch { _ => true }
+    assert !(owl.keeper.rules.looked_through("x-a", "Ā") catch { _ => false })
+}
+
+test "places" {
+    assert at("https://b.example/x")?.marked_as(at("https://a.example/#top")?).href() == "https://b.example/x#top" && at("https://b.example/x#y")?.marked_as(at("https://a.example/#top")?).href() == "https://b.example/x#y"
+    let p = at("https://me:p%41@A.example:443/b?c#d")?
+    assert p.whole() == "https://a.example/b?c" && p.origin == "https://a.example" && p.has_name() && p.is_web() && !p.is_foreign_port()
+    assert std.text.from_utf8_lossy(owl.keeper.rules.plain("p%41%zz%4")) == "pA%zz%4"
+    assert at("ws://b.example:80/x")?.as_scheme("http")?.whole() == "http://b.example/x" && at("http://b.example:22/")?.is_foreign_port() && !at("data:,x")?.is_web()
+    assert at("https://a.b.example.co.uk/")?.is_near(at("https://example.co.uk/")?) && !at("http://example.co.uk/")?.is_near(at("https://example.co.uk/")?) && !at("https://a.co.uk/")?.is_near(at("https://b.co.uk/")?)
+}
+
+priv fn key(from: str, url: str) -> owl.keeper.cache.Key { owl.keeper.cache.Key { from: from.clone(), url: url.clone(), kind: "s", cookies: true } }
+const S: u64 = 1_000_000_000
+
+priv fn wants(all: Vec<(str, str)>) -> bool { owl.keeper.cache.wants(h(all), .Default) }
+/// Seconds, and 1000 more when it asks first.
+priv fn good(all: Vec<(str, str)>) -> u64 { if owl.keeper.cache.life(h(all)) is .Some(l) { l.fresh / S + if l.ask_first { 1000 } else { 0 } } else { 9999 } }
+
+test "what is kept and for whom" {
+    let c = owl.keeper.cache.Cache {}
+    let u = "https://a.example/x.js"
+    c.keep(key("a", u), [], h([("cache-control", "max-age=60"), ("set-cookie", "a=1")]), [1], false, 0)
+    assert c.find(key("a", u), [], .Default, S) is .Good(_)
+    assert c.at(0) is .Some(k) && k.head.len() == 1 && k.body.len() == 1
+    assert c.find(key("a", u), [], .Default, 61 * S) is .Nothing
+    assert c.find(key("b", u), [], .Default, S) is .Nothing
+    assert c.find(key("a", u), [], .Reload, S) is .Nothing
+    c.changed(u)
+    assert c.find(key("a", u), [], .Force, S) is .Nothing
+    assert c.bytes == 0
+    assert !wants([("cache-control", "no-store, max-age=60")]) && !wants([("cache-control", "max-age=0")]) && wants([("cache-control", "max-age=0"), ("etag", "\"1\"")]) && !wants([])
+    assert !wants([("cache-control", "max-age=60"), ("vary", "*")]) && !wants([("cache-control", "max-age=60"), ("content-length", "99999999")])
+}
+
+test "how long it is good" {
+    let date = ("date", "Sun, 06 Nov 1994 08:49:37 GMT")
+    assert good([("cache-control", "public, max-age=100"), ("age", "40")]) == 60 && good([("cache-control", "max-age=99999999999999999999")]) == 0 && good([("cache-control", "no-cache, max-age=9")]) == 1009
+    assert good([date.clone(), ("expires", "Sun, 06 Nov 1994 08:50:37 GMT")]) == 60 && good([date.clone(), ("expires", "0")]) == 0 && good([date.clone(), ("last-modified", "Sun, 06 Nov 1994 08:32:57 GMT")]) == 100 && good([("cache-control", "no-store")]) == 9999
+}
+
+test "asks again and varies" {
+    let c = owl.keeper.cache.Cache {}
+    c.keep(key("a", "u"), h([("Origin", "https://a")]), h([("cache-control", "no-cache"), ("etag", "\"1\""), ("vary", "Origin")]), [7], false, 0)
+    assert c.find(key("a", "u"), h([("Origin", "https://b")]), .Default, S) is .Nothing
+    assert c.find(key("a", "u"), h([("origin", "https://a")]), .Default, S) is .Old(ask) && ask.len() == 1 && ask[0].name == "If-None-Match"
+    assert c.again(key("a", "u"), h([("cache-control", "max-age=60"), ("content-length", "0")]), S) is .Some(k) && k.body.len() == 1 && owl.keeper.rules.first(k.head, "content-length") is .None
+    assert c.find(key("a", "u"), h([("origin", "https://a")]), .Default, S) is .Good(_)
+}
+
+test "the cache has an end" {
+    let c = owl.keeper.cache.Cache {}
+    for i in 0u64..40 { c.keep(key("a", "$i"), [], h([("cache-control", "max-age=60")]), Vec.filled(900_000, 0), false, 0) }
+    assert c.all.len() == 9 && c.bytes == 8_100_000
+    assert c.find(key("a", "39"), [], .Default, 1) is .Good(_)
+}
+
+const PAGE: str = r#"<!doctype html><!-- <script src=no1.js></script> --><html><head><title><script src=no2.js></script></title>
+    <meta name=Referrer content=Origin><link rel="preconnect" href='//cdn.example'><link rel=stylesheet href=no.css>
+    <script>document.write('<script src=no3.js><\/script>'); if (a < b) c()</script>
+    <script src="/one.js?a=1&amp;b=2" defer></SCRIPT ><script type=module src=two.js></script><script nomodule src=no4.js></script>
+    <script type="application/json" src=no5.js></script><noscript><script src=no6.js></script></noscript><template><script src=no7.js></script></template>
+    <link rel=modulepreload href=three.js><link href=four.js as=script rel=preload crossorigin><link rel=preload as=fetch href=/d.json crossorigin=use-credentials><base href=/other/><script async src=five.js crossorigin=anonymous
+    ></script><p a=">" <b><script src="data:text/javascript,1"></script><script src = 'six.js'/></script>"#
+const WANT: str = "policy origin|connect https://cdn.example/|script https://a.example/one.js?a=1&b=2 false true|script https://a.example/dir/two.js true false|script https://a.example/dir/three.js true false|script https://a.example/dir/four.js true false|data https://a.example/d.json true|script https://a.example/other/five.js true false|script https://a.example/other/six.js false true"
+
+test "3D is seen in the scripts of a page and nowhere else" {
+    let p = at("https://a.example/")?
+    let yes = ["<script src=/js/three.min.js?r=1></script>", "<script type=module src='https://cdn.example/build/three.module.js'></script>", "<script type=importmap>{\"imports\": {\"three\" : \"./x.js\"}}</script>",
+        "<script>const g = c.getContext( 'webgl2')</script>", "<script>x.getContext(\"experimental-webgl\")</script>", "<script>if (navigator.gpu) {}</script>"]
+    let no = ["<pre>const g = c.getContext('webgl2'); navigator.gpu</pre>", "<script src=/js/three-column.js></script>", "<script src=/three/menu.js></script>", "<script>x = ['one', \"three\", 'four']</script>",
+        "<script>c.getContext('2d')</script>", "<p>\"three\": 3</p>", "<!-- <script src=three.js></script> -->", "<script>getContext(", "<script>\"three\""]
+    for t in yes { let h = owl.keeper.hints.start(p, []); let _ = h.feed(std.bytes.of_str(t)); assert h.draws }
+    for t in no { let h = owl.keeper.hints.start(p, []); let _ = h.feed(std.bytes.of_str(t)); assert !h.draws }
+    for t in ["https://a.example/x/three.module-f6sjagar.js", "https://a.example/three.module.min-LbNae3G5.js?a=/b", "https://a.example/three.core.8f2ab1c9.js", "https://a.example/three.js"] { assert owl.keeper.hints.is_three(t) }
+    for t in ["https://a.example/three-f6sjagar.js", "https://a.example/three.module.css", "https://a.example/three.module-a.js", "https://a.example/three.modules-of-tea.js", "https://a.example/three.js/menu.js", "https://a.example/x.js?three.js"] { assert !owl.keeper.hints.is_three(t) }
+    for t in ["https://a.example/babylon.js", "https://a.example/babylon.max.js", "https://a.example/playcanvas-stable.min.js", "https://a.example/playcanvas.mjs", "https://a.example/deck.gl@9.1.0/dist.min.js", "https://a.example/npm/maplibre-gl@5/dist/maplibre-gl.js?a", "https://a.example/mapbox-gl-csp.js", "https://a.example/a/mapbox-gl-B4x9Kq2z.js", "https://a.example/pixi.min.js", "https://a.example/three.core.min.js"] { assert owl.keeper.hints.is_3d(t) }
+    for t in ["https://a.example/babylon-berlin.js", "https://a.example/pixie.js", "https://a.example/pixi-dust-button.js", "https://a.example/mapbox-gl.css", "https://a.example/babylon/menu.js", "https://a.example/deck.js", "https://a.example/x.js?/deck.gl/", "https://a.example/mapbox-gl-geocoder.min.js"] { assert !owl.keeper.hints.is_3d(t) }
+}
+
+priv fn found(csp: Vec<str>, t: [u8], size: u64) -> Vec<str> fails { owl.keeper.place.NoAddress } {
+    let x = owl.keeper.hints.start(at("https://a.example/dir/page")?, csp)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let end = std.num.min(i + size, t.len())
+        for f in x.feed(t[i..end]) {
+            out.push(match f { .Script { at, cors, include, gate } => "script ${at.href()} $cors $include", .Data { at, include, gate } => "data ${at.href()} $include", .Connect(at) => "connect ${at.href()}", .Policy(p) => "policy $p" })
+        }
+        i = end
+    }
+    out
+}
+
+test "finds what a page asks for, however the network cuts it" {
+    for size in [1u64, 2, 3, 7, 50, 10_000] { assert std.text.join(found([], PAGE, size)?, "|") == WANT }
+}
+
+test "keeps to the policy" {
+    let own = "<script src=/js/x.js></script>"
+    let cdn = "<script src=https://cdn.example/lib/x.js></script>"
+    let rows: Vec<(str, bool, bool)> = [
+        ("script-src 'self'", true, false), ("default-src 'none'", false, false), ("default-src 'none'; script-src https:", true, true), ("img-src 'none'", true, true), ("script-src *", true, true)
+        ("script-src cdn.example", false, true), ("script-src https://*.example", true, true), ("script-src *.cdn.example", false, false), ("script-src http://cdn.example", false, true)
+        ("script-src cdn.example/lib/", false, true), ("script-src cdn.example/li", false, false), ("script-src cdn.example:8443", false, false), ("script-src cdn.example:443", false, true)
+        ("script-src 'self' cdn.example 'strict-dynamic'", false, false), ("script-src *; script-src-elem 'self'", true, false), ("script-src *, script-src 'self'", true, false), ("script-src", false, false)
+    ]
+    for r in rows {
+        for p in [(own.clone(), r.1), (cdn.clone(), r.2)] {
+            assert (found([r.0.clone()], p.0, 100)?.len() == 1) == p.1
+            // In the page it holds for what comes after it.
+            let meta = "<meta http-equiv=Content-Security-Policy content=\"${r.0.replace("'", "&#39;")}\">${p.0}"
+            assert (found([], meta, 100)?.len() == 1) == p.1
+            assert found([], "${p.0}$meta", 100)?.len() == (if p.1 { 2u64 } else { 1u64 })
+        }
+    }
+    assert found(["script-src 'nonce-abc' 'strict-dynamic'"], "<script nonce=abc src=x.js></script>", 9)?.len() == 1 && found(["script-src 'nonce-abc'"], "<script nonce=ABC src=x.js></script>", 9)?.len() == 0
+    assert found(["connect-src 'none'"], "<link rel=preload as=fetch crossorigin href=/x>", 9)?.len() == 0
+}
+
+test "what is too much of a policy to read allows nothing" {
+    let s = "<script src=/x.js></script>"
+    let rule = "img-src 'none';"
+    let few: Vec<str> = []
+    for i in 0u64..70 { few.push("a$i 'self'") }
+    assert found([std.text.join(few[0..59].to_vec(), ";")], s, 99)?.len() == 1
+    assert found(["${std.text.join(few, ";")};script-src 'none'"], s, 99)?.len() == 0
+    assert found([rule.repeat(50)], s, 99)?.len() == 1 && found(["script-src *,".repeat(49)], s, 99)?.len() == 1 && found(["script-src *,".repeat(60)], s, 99)?.len() == 0
+    assert found(["script-src * ${"b.example ".repeat(900)}"], s, 99)?.len() == 1 && found(["script-src * ${"b.example ".repeat(1100)}"], s, 99)?.len() == 0
+}
+
+test "the search for scripts has an end" {
+    assert found([], "<script src=x.js></script>".repeat(1000), 100)?.len() == owl.keeper.hints.MOST
+    let x = owl.keeper.hints.start(at("https://a.example/")?, [])
+    for _ in 0u64..30 { let _ = x.feed("<a x=\"${"y".repeat(1000)}") }
+    assert x.off && x.left.len() == 0
+}
+
+test "noise in pages" {
+    let parts: Vec<str> = ["<", ">", "</", "script", " src=", "\"", "'", "<!--", "-->", "link rel=preload as=script href=x", "/", "=", " ", "template", "ü", "\0", "&amp;", "base href=//b"]
+    let x: u64 = 88_172_645_463_325_252
+    for _ in 0u64..3000 {
+        let t = ""
+        for _ in 0u64..12 {
+            x = x ^ (x << 13)
+            x = x ^ (x >> 7)
+            x = x ^ (x << 17)
+            t.push(parts[x % parts.len()])
+        }
+        // Whole or in pieces: the same.
+        assert std.text.join(found([], t, 1)?, "|") == std.text.join(found([], t, 1000)?, "|")
+    }
+}
+
+priv fn wrong(list: str, free: Vec<str>) -> str needs { std.sys.Random } { let _ = owl.keeper.blocker.read(list, free) catch { owl.keeper.blocker.Wrong { text } => return text }; "" }
+
+test "what is refused" {
+    provide { std.sys.Host } {
+        let b = owl.keeper.blocker.read("# mine\nads.example\n\n  Track.CDN.example.  # counts\nmüll.example\n192.0.2.7\r\nads.example\n", ["Free.example"])?
+        assert b.len() == 4
+        for h in ["ads.example", "x.ads.example", "a.b.ADS.example", "ads.example.", "x.ads.example..", "track.cdn.example", "xn--mll-hoa.example", "192.0.2.7"] { assert b.refuses("page.test", h) }
+        for h in ["example", "badads.example", "ads.example.test", "cdn.example", "2.7", "1.192.0.2.7", "", ".", "[::1]", "0.2.7"] { assert !b.refuses("page.test", h) }
+        // Its own website, also under another of its names, and one that the agent allows.
+        assert !b.refuses("www.ads.example.", "x.ads.example") && !b.refuses("ads.example", "ads.example") && b.refuses("a.example", "ads.example")
+        assert !b.refuses("www.free.example", "ads.example") && b.refuses("notfree.example", "ads.example")
+    }
+}
+
+test "wrong lists" {
+    provide { std.sys.Host } {
+    for l in ["com", "co.uk", "ok.example\ngithub.io", "a b.example", "https://a.example/", "*.a.example", "||a.example^", "0.0.0.0 a.example", "a.example:80", "localhost", ".a.example", "a..example", "a.example/x", "user@a.example", "x.${"y".repeat(300)}"] { assert wrong(l, []).len() > 0 }
+    assert wrong("ok.example\nb*d.example", []).starts_with("line 2 ")
+    assert wrong("", ["not a name"]).len() > 0 && wrong("", []) == ""
+    }
+}
+
+/// Many people keep other things there, so only names below them can be in the list.
+const WIDE: [str; 38] = ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "apple.com", "microsoft.com", "live.com", "msn.com", "bing.com", "yahoo.com", "facebook.com", "facebook.net", "fbcdn.net"
+    "amazon.com", "amazonaws.com", "cloudfront.net", "akamaihd.net", "akamaized.net", "akamai.net", "edgekey.net", "fastly.net", "fastlylb.net", "cloudflare.com", "jsdelivr.net", "unpkg.com", "cdnjs.com", "jquery.com", "azureedge.net", "windows.net"
+    "adobe.com", "typekit.net", "stripe.com", "paypal.com", "spotify.com", "twitter.com", "x.com", "linkedin.com"]
+
+test "the list of our own" {
+    let seen: Vec<str> = []
+    for line in owl.keeper.blocked.LIST.split("\n") {
+        let at = line.find("#") ?? 0
+        let name = line[0..at].trim()
+        if name.len() == 0 { continue }
+        assert line[at + 1..line.len()].trim().len() > 3
+        for w in WIDE { assert name != w }
+        // Neither twice nor below another one.
+        for s in seen { assert name != s && !name.ends_with(".$s") && !s.ends_with(".$name") }
+        seen.push(name.clone())
+    }
+    provide { std.sys.Host } { assert wrong(owl.keeper.blocked.LIST, []) == "" }
+    assert seen.len() > 0
+}
+
+test "what is no script although it says nothing" {
+    assert !runs("text/plain", "{\"a\":1}\n{\"a\":2}\n", false) && !runs("", "[1] [2]\n[3]", false) && !runs("", "for (;;);{\"a\":1}", false) && !runs("", "while(1);[1]", false) && !runs("", " {} && {\"a\":1}", false)
+    assert runs("", "for (;;) { a() }", false) && runs("", "[1,2].map(f)\n[3]", false) && runs("", "{\"a\"}\nb()", false) && runs("", "while(1){b()}", false)
+}
+
+test "cookies stay on their side" {
+    let j = owl.keeper.cookie.Jar {}
+    let a = at("http://a.example.com/")?
+    owl.keeper.load.keep_cookie(mut j, a, false, "one=far", 10)
+    owl.keeper.load.keep_cookie(mut j, a, true, "one=near", 10)
+    owl.keeper.load.keep_cookie(mut j, a, true, "all=1; Domain=example.com", 10)
+    assert owl.keeper.load.cookies(j, a, true, false, false, false, 11) == "one=far; all=1"
+    assert owl.keeper.load.cookies(j, a, true, true, false, false, 11) == "one=near; all=1"
+    // One for the whole website is the same on both sides.
+    owl.keeper.load.keep_cookie(mut j, a, false, "all=2; Domain=example.com", 10)
+    assert owl.keeper.load.cookies(j, a, true, true, false, false, 11) == "one=near; all=2" && j.kept.len() == 3
+    owl.keeper.load.keep_cookie(mut j, a, false, "one=; Max-Age=0", 10)
+    assert owl.keeper.load.cookies(j, a, true, false, false, false, 11) == "all=2" && owl.keeper.load.cookies(j, a, true, true, false, false, 11) == "one=near; all=2"
+}
+
+test "too many cookies, and too long ones" {
+    let j = owl.keeper.cookie.Jar {}
+    let a = at("https://a.example.com/")?
+    for i in 0u64..400 { owl.keeper.load.keep_cookie(mut j, a, false, "c$i=1", 10) }
+    assert j.kept.len() == 180 && j.dropped.len() == 0
+    owl.keeper.load.keep_cookie(mut j, a, false, "long=1${";".repeat(17_000)}", 10)
+    assert !j.kept.any({ k => k.name == "long" })
+}
+
+test "names that are too long" {
+    let ok = "${"a.".repeat(120)}example.com"
+    assert at("http://$ok/")?.is_web()
+    assert (try at("http://${"a.".repeat(130)}example.com/")).ok() is .None && (try at("http://b.example/")?.join("//${"a.".repeat(130)}example.com/")).ok() is .None
+}
+
+test "a title is one line" {
+    assert owl.keeper.program.one_line("a\nb\r\tc\u{2028}d\u{85}e ü\u{2030} €") == "a b  c d e ü\u{2030} €"
+}
+
+priv fn lets(policy: str, what: owl.keeper.policy.What, url: str, again: bool) -> bool fails { owl.keeper.place.NoAddress } {
+    let all: Vec<owl.keeper.policy.Csp> = []
+    owl.keeper.policy.read(policy, false, mut all)
+    !owl.keeper.policy.gate(all, what, at("https://a.example/dir/page")?).refuses(at(url)?, again)
+}
+
+test "what a policy lets a page ask for" {
+    let rows: Vec<(str, owl.keeper.policy.What, str, bool)> = [
+        ("connect-src 'self'", .Ask, "https://a.example/x", true), ("connect-src 'self'", .Ask, "https://b.example/x", false), ("connect-src 'self'", .Ask, "wss://a.example/x", true), ("connect-src 'self'", .Ask, "https://a.example:444/x", false)
+        ("connect-src 'none'", .Ask, "https://a.example/x", false), ("connect-src 'none'", .Script, "https://a.example/x", true), ("default-src 'none'; connect-src *", .Ask, "https://b.example/x", true)
+        ("connect-src wss:", .Ask, "wss://b.example/x", true), ("connect-src https:", .Ask, "wss://b.example/x", false), ("connect-src ws://b.example", .Ask, "wss://b.example/x", true), ("connect-src b.example", .Ask, "wss://b.example/x", true)
+        ("connect-src http://b.example", .Ask, "https://b.example/x", true), ("connect-src https://b.example", .Ask, "http://b.example/x", false), ("connect-src http://b.example:80", .Ask, "https://b.example/x", true)
+        ("connect-src https://*", .Ask, "https://b.example/x", true), ("connect-src *.b.example", .Ask, "https://b.example/x", false), ("connect-src *.b.example", .Ask, "https://x.y.b.example/x", true), ("connect-src *.b.example", .Ask, "https://xb.example/", false)
+        ("connect-src b.example/A%20b", .Ask, "https://b.example/A%20b", true), ("connect-src b.example/a/", .Ask, "https://b.example/a", false)
+        ("worker-src 'none'", .Worker, "https://a.example/w", false), ("child-src 'none'", .Worker, "https://a.example/w", false), ("script-src 'none'", .Worker, "https://a.example/w", false), ("worker-src *; script-src 'none'", .Worker, "https://a.example/w", true)
+        ("child-src 'none'", .Frame, "https://a.example/f", false), ("frame-src 'self'; child-src 'none'", .Frame, "https://a.example/f", true), ("script-src 'none'", .Frame, "https://a.example/f", true), ("default-src 'none'", .Frame, "https://a.example/f", false)
+        ("frame-src *, frame-src 'none'", .Frame, "https://a.example/f", false), ("img-src 'none'", .Frame, "https://a.example/f", true)
+        ("img-src 'self'", .Image, "https://b.example/a.png", false), ("img-src *", .Image, "https://b.example/a.png", true), ("default-src 'none'", .Image, "https://a.example/a.png", false), ("img-src 'none'", .Style, "https://a.example/a.css", true)
+        ("style-src 'none'; style-src-elem b.example", .Style, "https://b.example/a.css", true), ("style-src 'self'", .Style, "https://b.example/a.css", false), ("font-src b.example", .Font, "https://a.example/a.woff2", false), ("default-src 'self'", .Font, "https://a.example/a.woff2", true)
+    ]
+    for r in rows { assert lets(r.0, r.1, r.2, false)? == r.3 }
+    // Where a request is led to, the path says nothing, but the name does.
+    assert lets("connect-src b.example/a", .Ask, "https://b.example/b", true)? && !lets("connect-src b.example/a", .Ask, "https://b.example/b", false)? && !lets("connect-src b.example/a", .Ask, "https://c.example/a", true)?
+}
+
+test "what may go to the process that draws" {
+    let png: [u8] = b"\x89PNG\r\n\x1a\nrest"
+    let none = h([])
+    assert owl.keeper.rules.is_image(none, png) && owl.keeper.rules.is_image(none, b"GIF89a") && owl.keeper.rules.is_image(none, b"\xff\xd8\xff\xe0") && owl.keeper.rules.is_image(none, b"RIFF\0\0\0\0WEBPVP8 ")
+    // Its name alone is not enough, and a page is none, whatever is in it.
+    assert !owl.keeper.rules.is_image(h([("content-type", "image/png")]), b"{\"secret\":1}") && !owl.keeper.rules.is_image(h([("content-type", "text/html")]), b"<p><svg></svg>")
+    assert owl.keeper.rules.is_image(h([("content-type", "Image/SVG+xml; charset=utf-8")]), b"  <svg xmlns='x'/>") && !owl.keeper.rules.is_image(h([("content-type", "image/svg+xml")]), b"{}") && !owl.keeper.rules.is_image(none, b"")
+    assert owl.keeper.rules.is_style(h([("content-type", "text/css; charset=x")]), false) && !owl.keeper.rules.is_style(none, false) && owl.keeper.rules.is_style(none, true) && !owl.keeper.rules.is_style(h([("content-type", "application/json")]), true)
+}
+
+test "marks of scripts" {
+    let all: Vec<owl.keeper.policy.Csp> = []
+    owl.keeper.policy.read("script-src 'nonce-Ab1' 'sha256-xyz=' 'strict-dynamic' https:", false, mut all)
+    let u = at("https://b.example/x.js")?
+    let g = owl.keeper.policy.gate(all, .Script, at("https://a.example/")?)
+    assert g.refuses(u, false)
+    g.nonce = "ab1"; assert g.refuses(u, false)
+    g.nonce = "Ab1"; assert !g.refuses(u, false)
+    g.nonce = "none"; g.free = true; assert !g.refuses(u, false)
+    // An early answer is only for a request that may do as much.
+    let early = owl.keeper.policy.gate(all, .Script, at("https://a.example/")?)
+    let later = early.clone(); later.sums = ["sha256-xyz="]; later.nonce = "Ab1"
+    assert early.serves(later) && !later.serves(early)
+    early.nonce = "Ab1"; assert early.serves(later)
+    early.nonce = "x"; assert !early.serves(later)
+    assert !owl.keeper.policy.gate([], .Script, at("https://a.example/")?).serves(later)
+    g.free = false; g.sums = ["sha256-xyz="]; assert !g.refuses(u, false)
+    g.sums = ["sha256-xyz=", "sha384-other"]; assert g.refuses(u, false)
+}
+
+test "who may have a document in a frame" {
+    let rows: Vec<(str, str, bool)> = [
+        ("", "", true), ("DENY", "", false), ("sameorigin", "", true), ("SAMEORIGIN, deny", "", false), ("sameorigin, other", "", false), ("nonsense", "", true), ("deny", "frame-ancestors 'self'", true), ("", "frame-ancestors 'none'", false)
+        ("", "frame-ancestors https://b.example", false), ("", "frame-ancestors b.example, frame-ancestors a.example", false), ("", "frame-ancestors a.example/path", true), ("", "sandbox", false), ("", "sandbox allow-scripts", false), ("", "sandbox allow-same-origin", true), ("", "default-src 'none'", true)
+    ]
+    for r in rows {
+        let head = if r.0.len() > 0 { h([("x-frame-options", r.0.clone())]) } else { [] }
+        let all = owl.keeper.hints.policies(at("https://a.example/f")?, if r.1.len() > 0 { [r.1.clone()] } else { [] }, "")
+        assert owl.keeper.policy.may_be_framed(head, all, at("https://a.example/f")?, at("https://a.example/")?) == r.2
+    }
+}
+
+test "policies in the page itself" {
+    let p = at("https://a.example/")?
+    let meta = "<META content=\"connect-src 'none'\" http-equiv='Content-Security-POLICY'>"
+    for t in [("<head>$meta", 1u64), ("<link href=\"data:${"x".repeat(40_000)}\">$meta", 1), ("${"<script src=x.js></script>".repeat(1200)}$meta", 1), ("<!-- $meta -->", 0), ("<script>'$meta'</script>", 0), ("<head></head>$meta", 0), ("<body>$meta", 0), ("nothing", 0), ("$meta$meta", 2)] {
+        assert owl.keeper.hints.policies(p, [], t.0).len() == t.1
+    }
+    // What counts only in a header.
+    // It counts from where it stands, and one of the headers counts for all.
+    let some = owl.keeper.hints.policies(p, [], "<base href=/b/><script src=a.js></script><meta http-equiv=content-security-policy content=\"script-src 'none'\"><script src=c.js></script>")
+    let first = p.join("/b/a.js")?
+    let second = p.join("/b/c.js")?
+    assert !owl.keeper.policy.gate_of_script(some, p, first).refuses(first, false) && owl.keeper.policy.gate_of_script(some, p, second).refuses(second, false)
+    let both = owl.keeper.hints.policies(p, ["script-src 'none'"], "<script src=/b/a.js></script><meta http-equiv=content-security-policy content=\"script-src 'none'\">")
+    assert owl.keeper.policy.gate_of_script(both, p, first).refuses(first, false)
+    let all = owl.keeper.hints.policies(p, [], "<meta http-equiv=content-security-policy content=\"frame-ancestors 'none'; sandbox\">")
+    assert owl.keeper.policy.may_be_framed([], all, p, p)
+}
+
+test "what the page has to refuse itself" {
+    let p = at("https://a.example/")?
+    assert std.text.join(owl.keeper.policy.refused_here(owl.keeper.hints.policies(p, ["worker-src 'self'; connect-src * data:"], "")), "|") == "worker blob:|worker data:|connect blob:"
+    assert owl.keeper.policy.refused_here(owl.keeper.hints.policies(p, ["script-src 'nonce-a'"], "")).len() == 0 && owl.keeper.policy.refused_here([]).len() == 0
+}
+
+fn size_of(b: [u8]) -> str { match owl.keeper.size.of(b) { .Size(w, h) => "$w x $h", .More => "more", .Nothing => "nothing" } }
+test "sizes of pictures from their first bytes" {
+    assert size_of(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\x02\0\0\0\x07rest") == "258 x 7"
+    assert size_of(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0") == "more"
+    assert size_of(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xff\xff\xff\0\0\0\x07") == "nothing"
+    assert size_of(b"GIF89a\x03\x01\x02\0........") == "259 x 2"
+    let plain: [u8] = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc2\0\x11\x08\0\x20\x01\0\x03......."
+    assert size_of(plain) == "256 x 32"
+    assert size_of(plain[0..16]) == "more"
+    // On its side: EXIF with orientation 6.
+    assert size_of(b"\xff\xd8\xff\xe1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0\xff\xc0\0\x11\x08\0\x20\x01\0\x03.......") == "32 x 256"
+    assert size_of(b"\xff\xd8\xff\xda\0\x04ab............") == "nothing"
+    assert size_of(b"RIFF....WEBPVP8X\x0a\0\0\0\0\0\0\0\x0f\0\0\x07\0\0..") == "16 x 8"
+    assert size_of(b"RIFF....WEBPVP8 ....\0\0\0\x9d\x01\x2a\x20\0\x10\0...") == "32 x 16"
+    assert size_of(b"<?xml version='1.0'?>\n<!-- <svg width='1'> --><svg xmlns='x' viewBox='0 0 24 12' width=\"48\"><path/>") == "48 x 24"
+    assert size_of(b"<svg viewBox=\"0 0 24 24\"><path/></svg>") == "150 x 150"
+    assert size_of(b"<svg width='100%' height='1e9'></svg>") == "300 x 150"
+    assert size_of(b"<svg width='10' height='20px' viewBox='0") == "more"
+    assert size_of(b"<!doctype html><html><svg width=\"5\">") == "nothing"
+    assert size_of(b"{\"secret\": \"0123456789\"}") == "nothing"
+}
+test "sizes of pictures: anything in, and it ends" {
+    let heads: Vec<Vec<u8>> = [b"\x89PNG\r\n\x1a\n".to_vec(), b"\xff\xd8\xff\xe1\0\x40Exif\0\0MM\0*".to_vec(), b"\xff\xd8\xff\xe1\0\x40Exif\0\0II*\0".to_vec(), b"RIFF....WEBPVP8X".to_vec(), b"BM".to_vec(), b"\0\0\0\x18ftypavif\0\0\0\0mif1avif\0\0\0\x60meta\0\0\0\0".to_vec(), b"<svg ".to_vec(), b"\0\0\x01\0".to_vec()]
+    let x: u64 = 88172645463325252
+    for round in 0u64..4000 {
+        let b = heads[round % heads.len()].clone()
+        for _ in 0u64..(round % 97) { x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17); b.push(if x % 5 == 0 { 0xFF } else if x % 5 == 1 { 0 } else if x % 5 == 2 { b"ispe\"='<> wh-"[(x >> 8) % 13] } else { (x >> 16 & 0xFF).to_u8() }) }
+        let _ = size_of(b)
+    }
+}

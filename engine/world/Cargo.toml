@@ -1,0 +1,27 @@
+[package]
+name = "owl-world"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Runs the scripts of web pages with JavaScriptCore, without a browser"
+publish = false
+
+[features]
+# Only for tests: takes the JavaScript from a folder and samples where time goes. The released program is built without it.
+for-tests = []
+
+# Exact versions for what reads the data of strangers: a new one is a decision, not an accident.
+[dependencies]
+html5ever = "=0.40.1"
+url = "=2.5.9"
+encoding_rs = "=0.8.44"
+serde_json = "1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSArray"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+panic = "unwind"

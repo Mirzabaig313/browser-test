@@ -1,0 +1,148 @@
+/// Interned element and attribute names. Known names have fixed ids (`names.blood`);
+/// anything else gets a per-document id above `KNOWN_COUNT`.
+namespace marrow
+
+/// Names the standard knows go through a fixed perfect hash, which nothing can collide with.
+/// The rest come from the document's author, so they go in a SipHash table with a key the
+/// author cannot know.
+priv const MOST_NAMES: u64 = 200_000
+
+pub struct Names {
+    priv dynamic: std.SecureMap<Vec<u8>, bool> = std.SecureMap.with_key(fresh_key(0))
+    /// The last atom seen in each bucket of the scan hash, so a repeated `data-` name skips
+    /// SipHash. Crafting collisions only empties it: a miss falls through to the keyed table.
+    priv recent: [u32; 64] = [0; 64]
+}
+
+/// A table key from `seed`, or from the nanosecond clock when `seed` is 0.
+priv fn fresh_key(seed: u64) -> std.crypto.SipKey {
+    let rng = std.rand.seeded(if seed != 0 { seed } else { std.perf.now_ns() })
+    let bytes: [u8; 16] = [0; 16]
+    for half in 0..2 {
+        let v = rng.next()
+        for i in 0..8 {
+            bytes[half * 8 + i] = ((v >> (i * 8)) & 0xFF).to_u8()
+        }
+    }
+    std.crypto.SipKey.from_bytes(bytes)
+}
+
+priv const HASH_SEED: u64 = 0xcbf29ce484222325
+
+/// One byte of FNV-1a, so names can be hashed while they are being scanned.
+@inline(always)
+@overflow(wrap)
+priv fn hash_step(h: u64, c: u8) -> u64 {
+    (h ^ c.to_u64()) * 0x100000001b3
+}
+
+priv fn name_hash(s: [u8]) -> u64 {
+    let h = HASH_SEED
+    for c in s {
+        h = hash_step(h, c)
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn known_slot(h: u64) -> u64 {
+    (h * HASH_MUL) >> HASH_SHIFT
+}
+
+@inline
+priv fn bytes_eq_str(a: [u8], b: str) -> bool {
+    if a.len != b.len() { return false }
+    let bb: [u8] = b
+    for i in 0..a.len {
+        if a[i] != bb[i] { return false }
+    }
+    true
+}
+
+@inline
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// The id of a known name, or 0.
+priv fn known_atom(s: [u8], h: u64) -> u32 {
+    let id = KNOWN_SLOTS[known_slot(h)].to_u32()
+    if id != 0 && bytes_eq_str(s, KNOWN_NAMES[id.to_u64()]) { id } else { 0 }
+}
+
+/// Only for a table that holds nothing yet.
+priv fn nm_reseed(mut n: Names, seed: u64) {
+    n.dynamic = std.SecureMap.with_key(fresh_key(seed))
+}
+
+priv fn nm_find(n: Names, s: [u8]) -> u32 {
+    nm_find_hashed(n, s, name_hash(s))
+}
+
+/// `h` is `name_hash(s)`, which the tokenizer works out while scanning.
+@inline(always)
+priv fn nm_find_hashed(n: Names, s: [u8], h: u64) -> u32 {
+    let k = known_atom(s, h)
+    if k != 0 { return k }
+    let seen = n.recent[h & 63]
+    if seen != 0 && same_bytes(n.dynamic.keys_view()[(seen - KNOWN_COUNT - 1).to_u64()], s) { return seen }
+    if n.dynamic.index_of_slice_opt(s) is .Some(i) { return i.to_u32() + 1 + KNOWN_COUNT }
+    0
+}
+
+priv fn nm_intern(mut n: Names, s: [u8]) -> u32 {
+    nm_intern_hashed(mut n, s, name_hash(s))
+}
+
+@inline(always)
+priv fn nm_intern_hashed(mut n: Names, s: [u8], h: u64) -> u32 {
+    let found = nm_find_hashed(n, s, h)
+    let id = if found != 0 { found } else { nm_add(mut n, s) }
+    if id > KNOWN_COUNT { n.recent[h & 63] = id }
+    id
+}
+
+priv fn nm_add(mut n: Names, s: [u8]) -> u32 {
+    // owl: each takes far more memory than its letters. More than any real page has are all taken for the same one.
+    if n.dynamic.len() >= MOST_NAMES {
+        let same = nm_find(n, b"-")
+        if same != 0 { return same }
+        return n.dynamic.put([45u8], true).to_u32() + 1 + KNOWN_COUNT
+    }
+    let key: Vec<u8> = []
+    key.push_bytes(s)
+    n.dynamic.put(key, true).to_u32() + 1 + KNOWN_COUNT
+}
+
+/// Append the spelling of atom `id` to `out`.
+priv fn nm_push_to(n: Names, id: u32, mut out: Vec<u8>) {
+    if id <= KNOWN_COUNT {
+        out.push_str(KNOWN_NAMES[id.to_u64()])
+    } else {
+        out.push_bytes(n.dynamic.keys_view()[(id - KNOWN_COUNT - 1).to_u64()])
+    }
+}
+
+priv fn nm_eq_str(n: Names, id: u32, s: str) -> bool {
+    if id <= KNOWN_COUNT { return KNOWN_NAMES[id.to_u64()] == s }
+    bytes_eq_str(n.dynamic.keys_view()[(id - KNOWN_COUNT - 1).to_u64()], s)
+}
+
+@inline
+priv fn atom_flags(id: u32) -> u16 {
+    if id <= KNOWN_COUNT { KNOWN_FLAGS[id.to_u64()] } else { 0 }
+}
+
+priv const F_SPECIAL: u16 = 1
+priv const F_FORMATTING: u16 = 2
+priv const F_SCOPE: u16 = 4
+priv const F_IMPLIED: u16 = 8
+priv const F_THOROUGH: u16 = 16
+priv const F_VOID: u16 = 32
+priv const F_RAW: u16 = 64
+priv const F_HEADING: u16 = 128
+priv const F_BREAKOUT: u16 = 256

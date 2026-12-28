@@ -1,0 +1,18 @@
+# Public 3D pages, ours beside Chrome
+
+`pages.json` holds 60 pages: 0 to 39 of the first look, 40 to 59 for a second look: do not open them with the engine while it is still being repaired for the first.
+
+**The rule**, written down before any page was opened. The lists are those of the websites, in their order: the examples of three.js (WebGL and WebGPU apart), the demos named on the page of Babylon.js 9, the examples of
+PlayCanvas. What needs a camera, a microphone or a headset is left out by its name. Of a list with n pages and k wanted, number `floor((i + 0.5) * n / k)` is taken. First 12, 12, 6, 4 and six other websites; then, without those,
+6, 6, 3, 2 and three other websites. The other websites were named by hand.
+
+    run.py KEEPER OUT 0-39 --chrome CHROME        opens each once, one after the other
+    look.mjs OUT                                  how far the pictures differ, and sheets with ours on the left
+
+* Both get a window of 1280 x 800, light colours, the same clock (100 ms for each picture, up to 5 s) and the same chance numbers (`first.js`).
+* **Passed**: it opens, the scene is there, no limit of the engine stopped it, and at most 3 % of the points differ by more than 16 of 255, or the rest is proven to be movement. The 3 % were set after the first look.
+  Whether the scene is there is judged by eye on the sheets.
+* Chrome needs a graphics card too: look at `card` in its results. Without one the comparison says little.
+* Numbers of different machines do not belong beside each other.
+* `--pictures 90` stops both after the same number of pictures: what then still differs is not movement. It counts from the first picture that draws.
+* Pages change. A result is only good for its day.

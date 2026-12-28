@@ -1,0 +1,42 @@
+[package]
+name = "owl-stage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Canvas for web pages without a browser: WebGL, WebGPU and 2D for a JavaScriptCore context"
+publish = false
+
+[lib]
+name = "owl_stage"
+# rlib: for the test program. cdylib and staticlib: for the page process in Blood, see src/border.rs.
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+# The small program around it, for tests and measuring.
+[[bin]]
+name = "owl-stage"
+path = "program/main.rs"
+
+[features]
+# One more word at the border: a fault on purpose.
+for-tests = []
+
+[dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "metal", "noop", "wgsl", "serde", "naga-ir"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+serde = "1"
+serde_json = "1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSArray"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
+# For work on it: much faster to build, almost as fast to run.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

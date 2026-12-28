@@ -1,0 +1,76 @@
+<canvas id="a" width="64" height="48"></canvas><canvas id="b" width="33" height="17"></canvas>
+<script src="common.js"></script>
+<script type="module">
+// Command lists for WebGL as a stranger would write them. Two kinds of pages, by the seed:
+// even: no program is ever made. So every draw is refused, and any number may stand anywhere, also in changed and cut lists.
+// odd: with a program that runs. Then the number of points is small: 2^32 of them would keep the graphics card busy for seconds.
+const wild = START % 2 === 0, GL = WebGL2RenderingContext, enums = Object.values(GL).filter((x) => typeof x === 'number' && x > 255);
+const spec = native.glSpec().split(';').filter(Boolean).map((x) => x.split(':'));
+const LISTS = ['1f', '2f', '3f', '4f', '1i', '2i', '3i', '4i', '1u', '2u', '3u', '4u'], EACH = [4, 9, 16, 6, 8, 6, 12, 8, 12], base = spec.length;
+const ONE = [document.querySelector('#a').getContext('webgl2', { stencil: true }), document.querySelector('#b').getContext('webgl', { antialias: false, preserveDrawingBuffer: true })];
+const extensions = ['WEBGL_multi_draw', 'OES_vertex_array_object', 'ANGLE_instanced_arrays', 'WEBGL_draw_buffers', 'EXT_color_buffer_float', 'OES_draw_buffers_indexed', 'EXT_disjoint_timer_query_webgl2', 'EXT_clip_control', 'WEBGL_provoking_vertex', 'EXT_polygon_offset_clamp', 'WEBGL_compressed_texture_astc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_s3tc'];
+for (const g of ONE) {
+  extensions.forEach((e) => g.getExtension(e));
+  for (let i = 0; i < 4; i++) {
+    const b = g.createBuffer(), t = g.createTexture(), f = g.createFramebuffer(), r = g.createRenderbuffer(); g.bindBuffer(i % 2 ? GL.ELEMENT_ARRAY_BUFFER : GL.ARRAY_BUFFER, b); g.bufferData(i % 2 ? GL.ELEMENT_ARRAY_BUFFER : GL.ARRAY_BUFFER, new Uint8Array(1 << 2 * i + 2), GL.DYNAMIC_DRAW);
+    g.bindTexture(i === 3 ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D, t); if (i < 3) g.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 16 << i, 16, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+    g.bindFramebuffer(GL.FRAMEBUFFER, f); if (i < 2) g.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, t, 0); g.bindRenderbuffer(GL.RENDERBUFFER, r); if (i % 2) g.bindFramebuffer(GL.FRAMEBUFFER, null);
+    if (g === ONE[0]) { g.bindVertexArray(i ? g.createVertexArray() : null); g.bindSampler(i, g.createSampler()); g.createQuery(); g.bindTransformFeedback(GL.TRANSFORM_FEEDBACK, i ? g.createTransformFeedback() : null); g.fenceSync(GL.SYNC_GPU_COMMANDS_COMPLETE, 0); }
+  }
+  if (!wild) {
+    const p = g.createProgram(), second = g === ONE[0], sh = (k, s) => { const x = g.createShader(k); g.shaderSource(x, s); g.compileShader(x); g.attachShader(p, x); };
+    if (second) {
+      sh(GL.VERTEX_SHADER, `#version 300 es\nuniform mat4 m; uniform B { vec4 b[4]; }; in vec4 a; in ivec4 c; out vec4 v; void main() { v = b[c.x & 3] + a; gl_Position = m * a + v * .01; gl_PointSize = 3.; }`);
+      sh(GL.FRAGMENT_SHADER, `#version 300 es\nprecision highp float; uniform sampler2D t; uniform vec4 u[8]; uniform int i; uniform uvec3 w; in vec4 v; layout(location = 0) out vec4 o; layout(location = 1) out vec4 q; void main() { o = texture(t, v.xy) + u[i & 7] + float(w.x); q = v; }`); g.transformFeedbackVaryings(p, ['v'], GL.INTERLEAVED_ATTRIBS);
+    } else { sh(GL.VERTEX_SHADER, 'uniform mat4 m; attribute vec4 a; varying vec4 v; void main() { v = a; gl_Position = m * a; gl_PointSize = 3.; }'); sh(GL.FRAGMENT_SHADER, 'precision highp float; uniform sampler2D t; uniform vec4 u[8]; varying vec4 v; void main() { gl_FragColor = texture2D(t, v.xy) + u[3]; }'); }
+    g.linkProgram(p); if (!g.getProgramParameter(p, GL.LINK_STATUS)) throw new Error(g.getProgramInfoLog(p)); g.useProgram(p); g.getUniformLocation(p, 'm');
+  }
+  g._send();
+}
+const number = () => { const k = rnd(10); return k < 5 ? one(enums) : k < 8 ? small() : odd(); }, few = () => one([0, 1, 3, 4, 6, 30, 0xffffffff, 0x80000000]);
+const float = new Float32Array(1), bits = new Uint32Array(float.buffer), real = () => { float[0] = one([0, 1, -1, .5, 1e-40, 3e38, NaN, Infinity, -Infinity]); return bits[0]; };
+const offset = () => rnd(4) ? [4 * small(), 0] : [odd(), one([0, 0, 1, 0x7fffffff, 0x80000000, 0xffffffff])];
+/** What says how many points there will be, by the name of the command and the place of the number. */
+const drawn = { drawArrays: [2], drawElements: [1], drawArraysInstanced: [2, 3], drawElementsInstanced: [1, 4], drawRangeElements: [3] };
+const command = () => {
+  if (rnd(5) === 0) {
+    const i = rnd(31), l = [base + i], many = rnd(8) ? rnd(5) : odd(), fill = (n, f = odd) => { for (let k = Math.min(n, 64); k-- > 0;) l.push(f()); };
+    if (i < 12) { l.push(small() - 1 >>> 0, many); fill(many * (i % 4 + 1), real); } else if (i < 21) { l.push(small() - 1 >>> 0, many, rnd(2)); fill(many * EACH[i - 12], real); }
+    else if (i < 24) { l.push(one([GL.COLOR, GL.DEPTH, GL.STENCIL, GL.DEPTH_STENCIL, odd()]), small()); fill(4, real); } else if (i === 24) { l.push(many); fill(many, number); }
+    else if (i < 27) { l.push(one([GL.FRAMEBUFFER, GL.READ_FRAMEBUFFER, GL.DRAW_FRAMEBUFFER]), many); fill(many, number); if (i === 26) fill(4); }
+    else { const n = rnd(20) ? many : one([-1 >>> 0, 0x7fffffff]); l.push(rnd(7)); if (i > 28) l.push(one([GL.UNSIGNED_SHORT, GL.UNSIGNED_BYTE, GL.UNSIGNED_INT])); l.push(n); fill(n, i > 28 ? few : number); fill(n, i > 28 ? () => offset()[0] : few); if (i === 28 || i === 30) fill(n, few); }
+    return l;
+  }
+  const i = rnd(spec.length), [name, letters] = spec[i], l = [i], care = !wild && drawn[name];
+  [...letters].forEach((c, k) => l.push(...care && c === 'i' && care.includes(k) ? [few()] : care && k === 0 ? [rnd(7)] : c === 'i' ? [number()] : c === 'f' ? [real()] : c === 'p' ? offset() : c === 'l' ? [small() - 1 >>> 0] : [rnd(9) ? small() : odd()]));
+  return l;
+};
+const list = () => { let l = []; for (let n = 1 + rnd(30); n--;) l.push(...command()); return wild && rnd(2) ? mutate(l) : l; };
+const long = () => { let l = []; const some = Array.from({ length: 8 }, command).flat(); while (l.length < 9000) l.push(...some); return wild ? mutate(l) : l; };
+const uploads = ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexImage3D', 'compressedTexSubImage3D', 'bufferThing', ''];
+const asks = ['error', 'fault', 'int', 'flag', 'reset', 'status', 'make', 'delete', 'is', 'shaderLog', 'programLog', 'translated', 'shaderValue', 'programValue', 'ints', 'longs', 'floats', 'flags', 'indexed', 'indexedLong', 'buffer', 'texture', 'textureFloat', 'sampler', 'samplerFloat', 'renderbuffer', 'attachment', 'attribute', 'attributeFloat', 'attributeInt', 'attributeUint', 'attributeOffset', 'uniformFloat', 'uniformInt', 'uniformUint', 'query', 'queryResult', 'queryTime', 'block', 'samples', 'precision', 'string', 'request', 'active', 'blockName', 'place', 'attributePlace', 'outputPlace', 'blockIndex', 'bindAttribute', 'uniformIndices', 'varyings', 'uniforms', 'fence', 'fenceWait', 'fenceDelete', 'fenceValue', 'nothing'];
+const texts = ['', 'a', 'm', 'u[0]', 'u[99999999999]', '\0', 'é'.repeat(50), '[]', '["v"]', '["v","v","gl_Position"]', '[0,1,4294967295]', '[1e99]', '{', 'x'.repeat(70000), ...extensions.slice(0, 3)];
+const picture = native.pictureOf(new Uint8Array(20 * 10 * 4).fill(99), 0, 800, 20, 10, 0), size = () => rnd(3) ? 1 + rnd(20) : one(HUGE), where = () => rnd(4) ? one(ONE)._c : one([0, 1, 2, 3, 99, -1, 1e10]);
+const methods = Object.getOwnPropertyNames(WebGL2RenderingContext.prototype).filter((k) => { try { return typeof ONE[0][k] === 'function' && k !== 'constructor'; } catch { return false; } }), things = [null];
+const moves = {
+  glRun() { const l = rnd(40) ? list() : long(), w = words(l); last = l.slice(0, 200).join(); native.glRun(where(), w, rnd(9) ? l.length : one(HUGE)); },
+  glUpload() { const b = new Uint8Array(rnd(3) ? 1024 : rnd(70)), n = one(uploads), a = Array.from({ length: 11 }, (_, i) => i === 0 || i > 4 ? number() : n.startsWith('buffer') ? number() : i === 2 ? one([GL.RGBA, GL.RGBA8, GL.R8, GL.RGB, 36196, 37808, 33776, small()]) : size()); native.glUpload(where(), n, rnd(3) ? b : null, rnd(3) ? 0 : one(HUGE), one([0, -1, b.length, 64, one(HUGE)]), ...a); },
+  glAsk() { native[rnd(4) ? 'glAsk' : 'glNumber'](where(), one(asks), rnd(2) ? small() : number(), rnd(2) ? small() : number(), number(), number(), number(), one(texts)); },
+  glPicture() { native.glPicture(where(), one(uploads), rnd(9) ? picture : odd(), one([GL.RGBA, GL.RGB, GL.RED, number()]), one([GL.UNSIGNED_BYTE, GL.FLOAT, GL.HALF_FLOAT, number()]), rnd(2), rnd(2), number(), 0, number(), ...Array.from({ length: 8 }, size)); },
+  glRead() { const b = new Uint8Array(rnd(5000)); native.glRead(where(), rnd(3) ? b : null, rnd(2) ? 0 : one(HUGE), rnd(2) ? b.length : one(HUGE), size(), size(), size(), size(), one([GL.RGBA, number()]), one([GL.UNSIGNED_BYTE, number()])); },
+  glReadBuffer() { const b = new Uint8Array(rnd(300)); native.glReadBuffer(where(), number(), rnd(2) ? 4 * small() : one(HUGE), b, 0, rnd(2) ? b.length : one(HUGE)); },
+  glSize() { if (rnd(6) === 0) native.glSize(where(), rnd(5) ? 1 + rnd(200) : one([0, 16384, 4e9]), 1 + rnd(200)); },
+  glShown() { native[one(['glShown', 'glWipe', 'glRealSize'])](where()); },
+  glSnap() { native.pictureFree(native.glSnap(where())); },
+  glClose() { if (rnd(60) === 0) { const c = native.glOpen(JSON.stringify({ version: 1 + rnd(2), depth: rnd(2) > 0, stencil: rnd(2) > 0, antialias: rnd(2) > 0 }), size(), size()); if (rnd(2)) native.glRun(c, words(list()), 1e6); native.glClose(c); if (rnd(3) === 0) native.glRun(c, words([1, 2]), 2); } if (performance.now() > until - 200 && rnd(200) === 0) native.glClose(where()); },
+  /** Any method that pages have, with anything. */
+  method() {
+    const g = one(ONE), m = one(methods), v = () => { const k = rnd(12); return k < 5 ? number() : k < 7 ? one(things) : k === 7 ? new (one([Uint8Array, Uint16Array, Float32Array, Int32Array]))(rnd(300)) : k === 8 ? one(HUGE) : k === 9 ? one([null, undefined, '', 'm', 'u[0]', {}, true]) : k === 10 ? Array.from({ length: rnd(20) }, () => rnd(9)) : size(); };
+    if (!wild && /^(multiD|d)raw/.test(m) || /^_|getContextAttributes/.test(m)) return;
+    last = m; const r = g[m](...Array.from({ length: rnd(3) ? g[m].length || rnd(9) : rnd(11) }, v)); if (r && typeof r === 'object' && things.length < 200) things.push(r);
+  },
+};
+const names = Object.keys(moves), heavy = ['method', 'method', 'glRun', 'glRun', 'glRun', 'glUpload', 'glAsk'];
+while (performance.now() < until && !globalThis.done) { for (let i = 0; i < 40; i++) { const m = rnd(2) ? one(names) : one(heavy); go(m, moves[m]); } await rest(); }
+finish();
+</script>

@@ -1,0 +1,533 @@
+/// The list of what is drawn, in order. Nothing is drawn here: another painter, such as one for the
+/// graphics card, can take the same list.
+namespace looks.list
+
+/// Longer lists end here; `is_cut` tells so.
+pub const MOST_MARKS: u64 = 4194304
+/// All their outlines together have no more places.
+pub const MOST_PLACES: u64 = 8388608
+/// Bytes of all shadows together; further ones are left out.
+pub const MOST_SOFT: u64 = 67108864
+/// Groups inside groups; deeper ones are drawn without their effect.
+pub const MOST_GROUPS: u64 = 40
+/// Round cuts inside each other; deeper ones cut only their box.
+pub const MOST_CUTS: u64 = 64
+
+/// A box of whole points, or an outline: its place in `flats`.
+@derive(Copy)
+pub enum Shape { Box(looks.geom.IRect), Path(u32) }
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Blur(f32)
+    /// Four rows for red, green, blue and cover: factors for the four, and what is added, from 0 to 1.
+    Colors([f32; 20])
+    /// A shadow in the shape of all that the group holds.
+    Drop { x: f32, y: f32, sigma: f32, color: looks.pixels.Color }
+}
+
+pub struct Group { pub alpha: f32 = 1.0, pub blend: looks.blend.Blend = .Normal, pub effects: Vec<Effect> = [] }
+
+pub struct Layer {
+    /// The place in the list of its end.
+    pub end: u64
+    pub alpha: u32
+    pub blend: looks.blend.Blend
+    pub effects: Vec<Effect>
+    /// Where its content lies.
+    pub area: looks.geom.IRect
+}
+
+/// A soft shape: a small mask whose middle row and column are repeated.
+pub struct Soft {
+    /// Where the whole soft shape lies.
+    pub outer: looks.geom.IRect
+    pub mask: Vec<u8>
+    pub w: u64
+    pub h: u64
+    pub color: u32
+    /// The light part is soft, and the shadow lies inside `limit`; otherwise it lies outside of it.
+    pub is_inside: bool
+    pub limit: Option<Shape>
+}
+
+/// A letter as cover, one byte for each point; `x` and `y` lead from its origin to its first point.
+@derive(Copy)
+pub struct Mask { pub x: i32, pub y: i32, pub w: u32, pub h: u32, pub at: u64 }
+
+/// Letters stay here when the list is emptied, to be used again.
+pub struct Masks { pub all: Vec<Mask> = [], pub data: Vec<u8> = [] }
+
+@derive(Copy)
+pub enum Kind {
+    Fill { shape: Shape, fill: looks.ink.Fill }
+    /// A letter; its first point lies at `x`, `y`.
+    Mask { mask: u32, x: i32, y: i32, fill: looks.ink.Fill }
+    Soft(u32)
+    /// `end` is the place in the list of its `Uncut`.
+    Cut { shape: Shape, end: u64 }
+    Uncut
+    Group(u32)
+    End
+}
+
+/// A mark, and the points it can change.
+@derive(Copy)
+pub struct Op { pub bounds: looks.geom.IRect, pub kind: Kind }
+
+@derive(Copy)
+priv enum Open {
+    Cut { at: u64, before: looks.geom.IRect, is_round: bool }
+    Group { at: Option<u64>, before: looks.geom.IRect, content: looks.geom.IRect }
+}
+
+pub struct List {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub ops: Vec<Op> = []
+    pub pieces: looks.path.Pieces = looks.path.Pieces {}
+    pub flats: Vec<looks.path.Flat> = []
+    pub softs: Vec<Soft> = []
+    pub layers: Vec<Layer> = []
+    pub inks: looks.ink.Inks = looks.ink.Inks {}
+    pub masks: Masks = Masks {}
+    /// For every `STEP` marks the rows they touch, if none of them begins or ends anything; else all rows.
+    pub steps: Vec<(i32, i32)> = []
+    /// Applied to all that is added.
+    pub place: looks.geom.Affine = looks.geom.Affine {}
+    /// Something was left out because a limit was reached.
+    pub is_cut: bool = false
+    clip: looks.geom.IRect = looks.geom.IRect {}
+    content: looks.geom.IRect = looks.geom.IRect {}
+    open: Vec<Open> = []
+    groups: u64 = 0
+    soft_bytes: u64 = 0
+    cuts: u64 = 0
+}
+
+pub fn List.sized(w: u64, h: u64) -> List { let l = List {}; l.clear(w, h); l }
+
+/// Empties the list for a picture of this size. Letters and pictures stay.
+pub fn List.clear(mut l: List, w: u64, h: u64) {
+    l.w = std.num.min(w, 1048576)
+    l.h = std.num.min(h, 1048576)
+    l.ops.clear()
+    l.pieces.points.clear()
+    l.pieces.loops.clear()
+    l.flats.clear()
+    l.softs.clear()
+    l.layers.clear()
+    l.steps.clear()
+    l.inks.clear()
+    l.open.clear()
+    l.place = looks.geom.Affine {}
+    l.clip = looks.geom.IRect { x0: 0, y0: 0, x1: l.w.to_i32(), y1: l.h.to_i32() }
+    l.content = looks.geom.IRect {}
+    l.groups = 0
+    l.soft_bytes = 0
+    l.cuts = 0
+    l.is_cut = false
+}
+
+/// Takes a picture that stays when the list is emptied; its number is for `picture`.
+pub fn List.keep_picture(mut l: List, move p: looks.pixels.Pixels) -> Option<u32> { if p.w == 0 || p.h == 0 { .None } else { .Some(l.inks.put(move p, true)) } }
+
+/// Gives such a picture back. Only between `clear` and the first mark.
+pub fn List.drop_picture(mut l: List, number: u32) { l.inks.drop(number) }
+
+/// Fills all that the cuts leave.
+pub fn List.fill_all(mut l: List, fill: looks.ink.Fill) {
+    let c = l.clip
+    let place = l.place
+    l.place = looks.geom.Affine {}
+    if c.x1 > c.x0 && c.y1 > c.y0 { l.fill_box(looks.geom.Rect { x0: c.x0.to_f32(), y0: c.y0.to_f32(), x1: c.x1.to_f32(), y1: c.y1.to_f32() }, looks.path.Radii {}, fill) }
+    l.place = place
+}
+
+/// Can something that is drawn in `r` be seen?
+pub fn List.sees(l: List, r: looks.geom.Rect) -> bool {
+    let a = l.place.around(r)
+    let c = l.clip
+    a.x1 > c.x0.to_f32() && a.y1 > c.y0.to_f32() && a.x0 < c.x1.to_f32() && a.y0 < c.y1.to_f32()
+}
+
+/// Takes a picture that stays only until the list is emptied.
+pub fn List.add_picture(mut l: List, move p: looks.pixels.Pixels) -> u32 { l.inks.put(move p, false) }
+
+/// Takes a letter; its number is for `mask`. None if the cover does not fit the size.
+pub fn List.keep_mask(mut l: List, x: i32, y: i32, w: u32, h: u32, cover: [u8]) -> Option<u32> {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || cover.len() != w.to_u64() * h.to_u64() || !is_near(x) || !is_near(y) { return .None }
+    l.masks.all.push(Mask { x, y, w, h, at: l.masks.data.len() })
+    l.masks.data.push_bytes(cover)
+    .Some((l.masks.all.len() - 1).to_u32())
+}
+
+priv fn is_near(v: i32) -> bool { v >= -100000000 && v <= 100000000 }
+
+/// Marks that the painter can pass over together.
+pub const STEP: u64 = 128
+
+/// Closes all that is still open. The painter asks for it.
+pub fn List.finish(mut l: List) {
+    while l.open.len() > 0 {
+        match l.open[l.open.len() - 1] {
+            .Cut { .. } => l.uncut()
+            .Group { .. } => l.end_group()
+        }
+    }
+    l.steps.clear()
+    for k in 0..l.ops.len() / STEP {
+        let (top, bottom) = (2147483647i32, -2147483647i32)
+        for i in k * STEP..(k + 1) * STEP {
+            let op = l.ops[i]
+            let is_plain = match op.kind { .Fill { .. } | .Mask { .. } | .Soft(_) => true, _ => false }
+            top = if is_plain { std.num.min(top, op.bounds.y0) } else { -2147483647 }
+            bottom = if is_plain { std.num.max(bottom, op.bounds.y1) } else { 2147483647 }
+            if !is_plain { break }
+        }
+        l.steps.push((top, bottom))
+    }
+}
+
+/// From the mark `i` on, the first one that may lie in the rows of `area` or begins or ends something.
+pub fn List.next(l: List, i: u64, area: looks.geom.IRect) -> u64 {
+    let at = i
+    while at % STEP == 0 && at / STEP < l.steps.len() {
+        let s = l.steps[at / STEP]
+        if s.0 < area.y1 && s.1 > area.y0 { break }
+        at += STEP
+    }
+    at
+}
+
+pub fn List.bounds(l: List, s: Shape) -> looks.geom.IRect {
+    match s { .Box(b) => b, .Path(i) => l.flats[i.to_u64()].bounds }
+}
+
+priv fn add(mut l: List, bounds: looks.geom.IRect, kind: Kind) {
+    let b = bounds.meet(l.clip)
+    if b.is_empty() { return }
+    if l.ops.len() >= MOST_MARKS { l.is_cut = true; return }
+    l.content = l.content.join(b)
+    l.ops.push(Op { bounds: b, kind })
+}
+
+pub fn List.color(l: List, c: looks.pixels.Color) -> looks.ink.Fill { .Color(c.point()) }
+
+/// The gradient lies where `place` puts it now.
+pub fn List.gradient(mut l: List, g: looks.ink.Gradient, alpha: f32) -> looks.ink.Fill { l.inks.gradient(g, l.place, alpha) ?? .Color(0) }
+
+/// A picture taken before; `lie.place` comes before `place`.
+pub fn List.picture(mut l: List, number: u32, lie: looks.ink.Lie) -> looks.ink.Fill {
+    let to = lie
+    to.place = l.place.after(lie.place)
+    l.inks.picture(number, to) ?? .Color(0)
+}
+
+/// Fills a shape of this list.
+pub fn List.fill(mut l: List, shape: Shape, fill: looks.ink.Fill) {
+    if fill is .Color(c) { if c == 0 { return } }
+    add(mut l, l.bounds(shape), .Fill { shape, fill })
+}
+
+/// Keeps the straight pieces of an outline.
+pub fn List.shape(mut l: List, p: looks.path.Path) -> Option<Shape> { keep_flat(mut l, p, looks.path.Middle {}) }
+
+priv fn keep_flat(mut l: List, p: looks.path.Path, middle: looks.path.Middle) -> Option<Shape> {
+    if l.pieces.points.len() >= MOST_PLACES { l.is_cut = true; return .None }
+    if !l.place.is_sound() { return .None }
+    let at = l.place
+    let .Some(f) = l.pieces.add(p, at) else { return .None }
+    let flat = f
+    flat.middle = middle
+    l.flats.push(flat)
+    .Some(.Path((l.flats.len() - 1).to_u32()))
+}
+
+priv fn up(v: f32) -> i32 { std.f32.ceil(std.f32.clamp(v, 0.0, looks.geom.FAR)).to_i32() }
+
+/// How many rows the upper and the lower round corners take.
+priv fn corner_rows(m: looks.geom.Affine, r: looks.path.Radii) -> (i32, i32) {
+    (up(std.f32.max(r.c[0].y, r.c[1].y) * m.d), up(std.f32.max(r.c[2].y, r.c[3].y) * m.d))
+}
+
+/// A box, perhaps with round corners. None for what cannot be drawn.
+pub fn List.box(mut l: List, r: looks.geom.Rect, wanted: looks.path.Radii) -> Option<Shape> {
+    if !r.is_near() || !l.place.is_sound() { return .None }
+    let radii = wanted.fitted(r.w(), r.h())
+    let middle = looks.path.Middle {}
+    if l.place.is_upright() {
+        if l.place.around(r).exact() is .Some(b) {
+            if radii.is_none() { return .Some(.Box(b)) }
+            // Between the round corners all rows are full.
+            let (top, bottom) = corner_rows(l.place, radii)
+            if b.y1 - b.y0 > top + bottom { middle = looks.path.Middle { top: b.y0 + top, bottom: b.y1 - bottom } }
+        }
+    }
+    keep_flat(mut l, looks.path.Path.from_box(r, radii), middle)
+}
+
+pub fn List.fill_box(mut l: List, r: looks.geom.Rect, radii: looks.path.Radii, fill: looks.ink.Fill) {
+    if l.box(r, radii) is .Some(s) { l.fill(s, fill) }
+}
+
+pub fn List.fill_path(mut l: List, p: looks.path.Path, fill: looks.ink.Fill) {
+    if l.shape(p) is .Some(s) { l.fill(s, fill) }
+}
+
+/// The part of a box that lies outside another inside it: a frame.
+pub fn List.fill_ring(mut l: List, r: looks.geom.Rect, wanted: looks.path.Radii, hole: looks.geom.Rect, hole_radii: looks.path.Radii, fill: looks.ink.Fill) {
+    if !r.is_near() { return }
+    if !hole.is_near() { l.fill_box(r, wanted, fill); return }
+    let radii = wanted.fitted(r.w(), r.h())
+    let path = looks.path.Path.from_box(r, radii)
+    path.round_box(hole, hole_radii, true)
+    let middle = looks.path.Middle {}
+    // Between the corners a frame is two upright bars.
+    if l.place.is_upright() {
+        if l.place.around(r).exact() is .Some(a) {
+            if l.place.around(hole).exact() is .Some(b) {
+                let (t, u) = corner_rows(l.place, radii)
+                let (v, w) = corner_rows(l.place, hole_radii.fitted(hole.w(), hole.h()))
+                let top = a.y0 + std.num.max(t, b.y0 - a.y0 + v)
+                let bottom = a.y1 - std.num.max(u, a.y1 - b.y1 + w)
+                if bottom > top && a.holds(b) {
+                    middle = looks.path.Middle { top, bottom, none: true }
+                    l.fill(.Box(looks.geom.IRect { x0: a.x0, y0: top, x1: b.x0, y1: bottom }), fill)
+                    l.fill(.Box(looks.geom.IRect { x0: b.x1, y0: top, x1: a.x1, y1: bottom }), fill)
+                }
+            }
+        }
+    }
+    if keep_flat(mut l, path, middle) is .Some(s) { l.fill(s, fill) }
+}
+
+/// A letter taken before, with its origin at these whole points; `place` does not move it.
+pub fn List.mask(mut l: List, number: u32, x: i32, y: i32, fill: looks.ink.Fill) {
+    if number.to_u64() >= l.masks.all.len() || !is_near(x) || !is_near(y) { return }
+    let m = l.masks.all[number.to_u64()]
+    let (x0, y0) = (m.x + x, m.y + y)
+    add(mut l, looks.geom.IRect { x0, y0, x1: x0 + m.w.to_i32(), y1: y0 + m.h.to_i32() }, .Mask { mask: number, x: x0, y: y0, fill })
+}
+
+/// The shadow of the box `r`, softened by `sigma`. Nothing of it is drawn inside `under`.
+pub fn List.shadow(mut l: List, r: looks.geom.Rect, radii: looks.path.Radii, sigma: f32, color: looks.pixels.Color, under: Option<(looks.geom.Rect, looks.path.Radii)>) {
+    let limit: Option<Shape> = .None
+    if under is .Some(u) { limit = l.box(u.0, u.1) }
+    soft(mut l, r, radii, sigma, color, false, limit)
+}
+
+/// The shadow that the frame of the box `inside` throws into it; `light` is the part it leaves free.
+pub fn List.inner_shadow(mut l: List, inside: looks.geom.Rect, radii: looks.path.Radii, light: looks.geom.Rect, light_radii: looks.path.Radii, sigma: f32, color: looks.pixels.Color) {
+    let .Some(limit) = l.box(inside, radii) else { return }
+    if light.is_empty() { l.fill(limit, .Color(color.point())); return }
+    soft(mut l, light, light_radii, sigma, color, true, .Some(limit))
+}
+
+priv fn soft(mut l: List, r: looks.geom.Rect, wanted: looks.path.Radii, by: f32, color: looks.pixels.Color, is_inside: bool, limit: Option<Shape>) {
+    if !r.is_near() || color.a == 0 || !(by >= 0.0) || !l.place.is_sound() { return }
+    if l.ops.len() >= MOST_MARKS { l.is_cut = true; return }
+    let sigma = std.f32.min(by * l.place.stretch(), looks.blur.MOST_SIGMA)
+    if !(sigma >= 0.0) { return }
+    let far = looks.blur.reach(sigma)
+    if !l.place.is_upright() { turned(mut l, r, wanted, sigma, color, is_inside, limit); return }
+    let to_box = l.place.around(r)
+    if !to_box.is_near() { return }
+    let radii = wanted.fitted(r.w(), r.h()).scaled(l.place.a, l.place.d)
+    // On whole points, so that the middle can be repeated.
+    let to = to_box.rounded()
+    to.x1 = std.num.max(to.x1, to.x0 + 1)
+    to.y1 = std.num.max(to.y1, to.y0 + 1)
+    let outer = to.grown(far)
+    let bounds = if is_inside { if limit is .Some(s) { l.bounds(s) } else { outer } } else { outer }
+    if bounds.meet(l.clip).is_empty() { return }
+    let corner = up(radii.most()).to_u64() + far.to_u64() + 1
+    let (w, h) = (std.num.min(to.w(), 2 * corner + 1), std.num.min(to.h(), 2 * corner + 1))
+    let (all_w, all_h) = (w + 2 * far.to_u64(), h + 2 * far.to_u64())
+    if !has_room(mut l, all_w * all_h) { return }
+    let small = looks.path.Path.from_box(looks.geom.Rect { x0: 0.0, y0: 0.0, x1: w.to_f32(), y1: h.to_f32() }, radii)
+    let pieces = looks.path.Pieces {}
+    let .Some(flat) = pieces.add(small, looks.geom.Affine.moved(far.to_f32(), far.to_f32())) else { return }
+    let mask = grey(pieces, flat, looks.geom.IRect { x0: 0, y0: 0, x1: all_w.to_i32(), y1: all_h.to_i32() })
+    looks.blur.grey(mut mask.view_of_mut(), all_w, all_h, sigma)
+    l.softs.push(Soft { outer, mask, w: all_w, h: all_h, color: color.point(), is_inside, limit })
+    add(mut l, bounds, .Soft((l.softs.len() - 1).to_u32()))
+}
+
+/// Whether another shadow of so many bytes may be made.
+priv fn has_room(mut l: List, n: u64) -> bool {
+    if n > MOST_SOFT - l.soft_bytes { l.is_cut = true; return false }
+    l.soft_bytes += n
+    true
+}
+
+/// The same for a box that stands turned: its mask has every point.
+priv fn turned(mut l: List, r: looks.geom.Rect, radii: looks.path.Radii, sigma: f32, color: looks.pixels.Color, is_inside: bool, limit: Option<Shape>) {
+    let .Some(.Path(i)) = l.box(r, radii) else { return }
+    let flat = l.flats[i.to_u64()]
+    let far = looks.blur.reach(sigma)
+    let outer = flat.bounds.grown(far).meet(l.clip.grown(far))
+    let points = outer.w() * outer.h()
+    if points == 0 { return }
+    if !has_room(mut l, points) { return }
+    let mask = grey(l.pieces, flat, outer)
+    looks.blur.grey(mut mask.view_of_mut(), outer.w(), outer.h(), sigma)
+    let to = if is_inside { if limit is .Some(s) { l.bounds(s) } else { outer } } else { outer }
+    l.softs.push(Soft { outer, mask, w: outer.w(), h: outer.h(), color: color.point(), is_inside, limit })
+    add(mut l, to, .Soft((l.softs.len() - 1).to_u32()))
+}
+
+/// The cover of a shape in an area, point by point.
+priv fn grey(from: looks.path.Pieces, flat: looks.path.Flat, area: looks.geom.IRect) -> Vec<u8> {
+    let cover = looks.cover.Cover {}
+    let out: Vec<u8> = Vec.with_capacity(area.w() * area.h())
+    let row: Vec<u8> = []
+    let y = area.y0
+    while y < area.y1 {
+        let end = std.num.min(y + 64, area.y1)
+        cover.fill(from, flat, looks.geom.IRect { x0: area.x0, y0: y, x1: area.x1, y1: end })
+        cover.all(mut row, mut out)
+        y = end
+    }
+    out
+}
+
+/// How light a letter is, in four steps: nearly white letters are drawn fuller than others, see `curve`.
+pub fn lightness(c: looks.pixels.Color) -> u64 { (c.r.to_u64() * 54 + c.g.to_u64() * 183 + c.b.to_u64() * 19) * 3 / 65280 }
+
+/// New values for the 256 of a cover, for `letter`. The browsers on this system draw letters fuller than
+/// their outlines, nearly white ones more so; the powers were measured on pictures of Chrome.
+pub fn curve(light: u64) -> Vec<u8> {
+    let powers: [f32; 4] = [1.35, 1.35, 1.35, 2.0]
+    let power = powers[std.num.min(light, 3)]
+    let out: Vec<u8> = []
+    for v in 0u64..256 { out.push(((1.0 - std.f32.pow(1.0 - v.to_f32() / 255.0, power)) * 255.0 + 0.5).to_u8()) }
+    out
+}
+
+/// A letter drawn from its outline, for `keep_mask`.
+pub struct Letter { pub x: i32, pub y: i32, pub w: u32, pub h: u32, pub cover: Vec<u8> }
+
+/// The cover of an outline after `m`; `curve` has a new value for each of the 256, or is empty.
+pub fn letter(p: looks.path.Path, m: looks.geom.Affine, curve: [u8]) -> Option<Letter> {
+    let pieces = looks.path.Pieces {}
+    let .Some(f) = pieces.add(p, m) else { return .None }
+    let r = f.bounds
+    if r.is_empty() || r.w() > 4096 || r.h() > 4096 { return .None }
+    let cover = grey(pieces, f, r)
+    if curve.len() == 256 { for i in 0..cover.len() { cover[i] = curve[cover[i].to_u64()] } }
+    .Some(Letter { x: r.x0, y: r.y0, w: r.w().to_u32(), h: r.h().to_u32(), cover })
+}
+
+/// Only what lies inside the shape is seen of all that follows, until `uncut`. None hides all.
+pub fn List.cut(mut l: List, shape: Option<Shape>) {
+    let before = l.clip
+    let bounds = looks.geom.IRect {}
+    let to: Shape = .Box(bounds)
+    let is_round = false
+    if shape is .Some(s) {
+        bounds = l.bounds(s)
+        to = s
+        is_round = s is .Path(_)
+    }
+    l.clip = l.clip.meet(bounds)
+    if is_round {
+        l.cuts += 1
+        if l.cuts > MOST_CUTS { l.is_cut = true; to = .Box(bounds) }
+    }
+    l.open.push(.Cut { at: l.ops.len(), before, is_round })
+    l.ops.push(Op { bounds: l.clip, kind: .Cut { shape: to, end: 0 } })
+}
+
+pub fn List.cut_box(mut l: List, r: looks.geom.Rect, radii: looks.path.Radii) { let s = l.box(r, radii); l.cut(s) }
+
+pub fn List.cut_path(mut l: List, p: looks.path.Path) { let s = l.shape(p); l.cut(s) }
+
+pub fn List.uncut(mut l: List) {
+    if l.open.len() == 0 { return }
+    let .Cut { at, before, is_round } = l.open[l.open.len() - 1] else { return }
+    l.clip = before
+    if is_round { l.cuts -= 1 }
+    l.open.truncate(l.open.len() - 1)
+    let n = l.ops.len()
+    // Nothing was drawn in it.
+    if at + 1 == n { l.ops.truncate(at); return }
+    if l.ops[at].kind is .Cut { shape, .. } {
+        l.ops[at].kind = .Cut { shape, end: n }
+        l.ops.push(Op { bounds: l.clip, kind: .Uncut })
+    }
+}
+
+/// All that follows until `end_group` is drawn apart and put down as one.
+pub fn List.group(mut l: List, g: Group) {
+    let content = l.content
+    l.content = looks.geom.IRect {}
+    let before = l.clip
+    if l.groups >= MOST_GROUPS || l.ops.len() >= MOST_MARKS {
+        l.is_cut = true
+        l.open.push(.Group { at: .None, before, content })
+        return
+    }
+    l.groups += 1
+    let effects: Vec<Effect> = []
+    for e in g.effects { if effects.len() < 16 { if sound(e) is .Some(s) { effects.push(s) } } }
+    // What lies outside the picture can reach into it.
+    if !l.clip.is_empty() {
+        // Blurs inside of blurs reach further each time; what is farther away than one of the widest adds nothing that can be seen.
+        let all = looks.geom.IRect { x0: 0, y0: 0, x1: l.w.to_i32(), y1: l.h.to_i32() }
+        l.clip = l.clip.grown(far_all(effects)).meet(all.grown(looks.blur.reach(looks.blur.MOST_SIGMA)))
+    }
+    let alpha = if g.alpha > 0.0 { (std.f32.min(g.alpha, 1.0) * 255.0 + 0.5).to_u32() } else { 0 }
+    l.open.push(.Group { at: .Some(l.ops.len()), before, content })
+    l.ops.push(Op { bounds: before, kind: .Group(l.layers.len().to_u32()) })
+    l.layers.push(Layer { end: 0, alpha, blend: g.blend, effects, area: looks.geom.IRect {} })
+}
+
+pub fn List.end_group(mut l: List) {
+    if l.open.len() == 0 { return }
+    let .Group { at, before, content } = l.open[l.open.len() - 1] else { return }
+    l.open.truncate(l.open.len() - 1)
+    let (own, inside) = (l.content, l.clip)
+    l.content = content
+    l.clip = before
+    let .Some(first) = at else { l.content = l.content.join(own); return }
+    l.groups -= 1
+    let .Group(number) = l.ops[first].kind else { return }
+    let n = number.to_u64()
+    l.layers[n].end = l.ops.len()
+    l.layers[n].area = own.meet(inside)
+    // What is kept is chosen from what the outer group has so far: nothing else needs a look.
+    let keeps = l.layers[n].blend == .Keep
+    let bounds = if keeps { if content.is_empty() { content } else { before.meet(content) } } else if own.is_empty() { own } else { own.grown(far_all(l.layers[n].effects)).meet(before) }
+    if bounds.is_empty() || (l.layers[n].alpha == 0 && !keeps) { l.ops.truncate(first); return }
+    l.ops[first].bounds = bounds
+    l.content = l.content.join(bounds)
+    l.ops.push(Op { bounds, kind: .End })
+}
+
+/// How far effects reach beyond what they are made from.
+pub fn far_all(effects: [Effect]) -> i32 {
+    let n: i32 = 0
+    for e in effects {
+        n += match e {
+            .Blur(s) => looks.blur.reach(s)
+            .Drop { x, y, sigma, .. } => looks.blur.reach(sigma) + up(std.f32.max(std.f32.abs(x), std.f32.abs(y)))
+            .Colors(_) => 0
+        }
+    }
+    n
+}
+
+priv fn sound(e: Effect) -> Option<Effect> {
+    match e {
+        .Blur(s) => if s > 0.05 { .Some(Effect.Blur(std.f32.min(s, looks.blur.MOST_SIGMA))) } else { .None }
+        .Drop { x, y, sigma, color } => {
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(sigma) { return .None }
+            .Some(Effect.Drop { x: std.f32.clamp(x, -2000.0, 2000.0), y: std.f32.clamp(y, -2000.0, 2000.0), sigma: std.f32.clamp(sigma, 0.0, looks.blur.MOST_SIGMA), color })
+        }
+        .Colors(m) => {
+            for v in m { if !std.f32.is_finite(v) { return .None } }
+            .Some(Effect.Colors(m))
+        }
+    }
+}

@@ -1,0 +1,374 @@
+/// Pictures from files: which one an element shows, what is known of them, and their points at the size at which they are drawn.
+namespace looks.lay
+
+/// A file as it came. `root`: it is a drawing, and this is its document.
+struct File { data: Vec<u8> = [], w: u32 = 0, h: u32 = 0, root: u32 = 0, shapes: u64 = 0 }
+
+/// Files of one page together; more are not kept and not shown.
+const MOST_FILES: u64 = 268435456
+/// Points of all pictures that stay for the next drawing.
+const MOST_READY: u64 = 33554432
+/// Elements that all drawings used as pictures may draw together, each time they are shown.
+const MOST_SHAPES: u64 = 100000
+/// Time for reading pictures in one drawing, in nanoseconds; those behind it stay empty.
+const MOST_READING: u64 = 5_000_000_000
+
+/// What `Letters.picture_size` says of pictures that it can measure but not draw (AVIF).
+const SIZE_ONLY: u32 = 5
+
+/// Answers an address of `wanted` with the bytes of its file. Only its head is read now. True: it is a picture. For a drawing (SVG) see `give_drawing`.
+pub fn Page.give_picture(mut p: Page, address: u32, move data: Vec<u8>) -> bool needs { looks.letters.Letters } {
+    let size: [u32; 2] = [0, 0]
+    let kind = if data.len() + p.file_bytes > MOST_FILES { 0 } else { looks.letters.Letters.picture_size(data.view_of(), mut size) }
+    let v = View { address }
+    if kind != 0 {
+        v.w = size[0].to_f32()
+        v.h = size[1].to_f32()
+        // Of some kinds only the size is known: they keep their place and stay empty.
+        if kind != SIZE_ONLY { p.keep_file(address, File { data, w: size[0], h: size[1] }) }
+    }
+    p.known.insert(address, v)
+    p.unmade = true
+    kind != 0
+}
+
+/// Answers an address of `wanted` with the size alone: the picture keeps its place and stays empty. 0: it cannot be had.
+pub fn Page.know_size(mut p: Page, address: u32, w: u32, h: u32) {
+    p.known.insert(address, if w == 0 || h == 0 { View { address } } else { View { address, w: w.to_f32(), h: h.to_f32() } })
+    p.unmade = true
+}
+
+fn Page.keep_file(mut p: Page, address: u32, move f: File) {
+    p.file_bytes += f.data.len()
+    if p.files.lookup(address) is .Some(k) { p.file_bytes -= p.file_list[k.to_u64()].data.len(); p.file_list[k.to_u64()] = f; return }
+    p.files.insert(address, p.file_list.len().to_u32())
+    p.file_list.push(move f)
+}
+
+/// The same for a drawing whose text was read into this tree, below a document of its own.
+pub fn Page.give_drawing(mut p: Page, address: u32, root: u32) -> bool {
+    let v = View { address }
+    let n = p.svg_in(root)
+    if n != 0 {
+        let x = p.drawing_view(n)
+        v = View { address, w: x.w, h: x.h, ratio: x.ratio }
+        // A width alone says the height by the shape.
+        if v.ratio > 0.0 && v.w > 0.0 && v.h == 0.0 { v.h = v.w / v.ratio }
+        if v.ratio > 0.0 && v.h > 0.0 && v.w == 0.0 { v.w = v.h * v.ratio }
+        p.s.drawings.push(root)
+        p.dress(root)
+        let shapes: u64 = 1
+        let c = p.t.after(root, root)
+        let left = p.t.steps()
+        while c != 0 { left -= 1; shapes += 1; c = p.t.after(c, root) }
+        p.keep_file(address, File { root, shapes })
+    }
+    p.known.insert(address, v)
+    p.unmade = true
+    n != 0
+}
+
+fn Page.svg_in(p: Page, root: u32) -> u32 {
+    let c = p.t.node(root).first
+    let left = p.t.steps()
+    while c != 0 { left -= 1; if p.t.svg_tag(c) == looks.word.SVG { return c }; c = p.t.node(c).next }
+    0
+}
+
+/// Reads the sheets inside of a drawing. They count only there, and those of the page do not.
+fn Page.dress(mut p: Page, root: u32) {
+    let numbers: Vec<u32> = []
+    let name = p.t.atoms.add("style")
+    let c = p.t.after(root, root)
+    let left = p.t.steps()
+    while c != 0 {
+        left -= 1
+        if p.t.is_element(c) && p.t.node(c).name == name {
+            // Numbers that no page takes for its own.
+            p.own_sheets += 1
+            let number = 0xF0000000 + p.own_sheets
+            let text = p.t.all_text(c)
+            p.s.sheets.add(text.view_of(), 0, number, 0, mut p.t.atoms)
+            p.s.sheets.set_apart(number)
+            numbers.push(number)
+        }
+        c = p.t.after(c, root)
+    }
+    p.s.sheets.set_order(root, numbers.view_of())
+}
+
+// Which picture.
+
+/// The address that an `<img>` shows, and how many of its points go on one of the page.
+fn Page.pick_address(mut p: Page, n: u32) -> (Vec<u8>, f32) {
+    let screen = p.s.sheets.screen
+    let e = looks.css.source_of(p.t, n, screen)
+    if e != 0 { if p.t.value(e, looks.word.SRCSET) is .Some(set) { return pick_of(set, p.t.value(e, looks.word.SIZES), screen) } }
+    if p.t.value(n, looks.word.SRCSET) is .Some(set) {
+        let x = pick_of(set, p.t.value(n, looks.word.SIZES), screen)
+        if x.0.len() > 0 { return x }
+    }
+    (match p.t.value(n, looks.word.SRC) { .Some(v) => looks.css.trimmed(v).to_vec(), .None => [] }, 1.0)
+}
+
+/// The first of a list that has at least one point for each of the page, or else the one with the most.
+fn pick_of(set: [u8], sizes: Option<[u8]>, screen: looks.css.Screen) -> (Vec<u8>, f32) {
+    let (best, dense): (Vec<u8>, f32) = ([], 0.0)
+    let wide: f32 = -1.0
+    let i: u64 = 0
+    while i < set.len {
+        while i < set.len && (looks.tree.is_space(set[i]) || set[i] == ',') { i += 1 }
+        let a = i
+        while i < set.len && !looks.tree.is_space(set[i]) { i += 1 }
+        let b = i
+        let ends = b > a && set[b - 1] == ','
+        while b > a && set[b - 1] == ',' { b -= 1 }
+        let from = i
+        if !ends { while i < set.len && set[i] != ',' { i += 1 } }
+        if b == a { continue }
+        let how = looks.css.trimmed(set[from..i])
+        let x: f32 = 1.0
+        if how.len > 1 {
+            let at: u64 = 0
+            let v = next_number(how, mut at) ?? 0.0
+            if at < how.len && how[at] == 'w' {
+                if wide < 0.0 { wide = std.f32.max(match sizes { .Some(s) => width_of(s, screen), .None => screen.w }, 1.0) }
+                x = v / wide
+            } else { x = v }
+        }
+        if !(x > 0.0) { continue }
+        let better = if dense >= screen.scale { x >= screen.scale && x < dense } else { x > dense }
+        if better { best = set[a..b].to_vec(); dense = x }
+    }
+    (best, dense)
+}
+
+/// What the attribute `sizes` says for this window.
+fn width_of(text: [u8], screen: looks.css.Screen) -> f32 {
+    let i: u64 = 0
+    while i < text.len {
+        let (from, deep) = (i, 0u32)
+        while i < text.len && (text[i] != ',' || deep > 0) { if text[i] == '(' { deep += 1 } else if text[i] == ')' && deep > 0 { deep -= 1 }; i += 1 }
+        let one = looks.css.trimmed(text[from..i])
+        i += 1
+        // The length is what stands behind the last space outside of brackets.
+        let (k, inside) = (one.len, 0u32)
+        while k > 0 && (inside > 0 || !looks.tree.is_space(one[k - 1])) { k -= 1; if one[k] == ')' { inside += 1 } else if one[k] == '(' && inside > 0 { inside -= 1 } }
+        let rule = looks.css.trimmed(one[0..k])
+        if rule.len > 0 && !looks.css.media_fits(rule, screen) { continue }
+        let at: u64 = k
+        let .Some(v) = next_number(one, mut at) else { return screen.w }
+        let unit = one[at..one.len]
+        return if looks.atoms.alike(unit, "vw") { v * screen.w / 100.0 } else if looks.atoms.alike(unit, "vh") { v * screen.h / 100.0 } else if looks.atoms.alike(unit, "em") || looks.atoms.alike(unit, "rem") { v * 16.0 } else { v }
+    }
+    screen.w
+}
+
+// Points.
+
+/// A picture that was read: its number in the list, its size, and in which drawing it was used last.
+@derive(Copy)
+struct Ready { number: u32, w: u32, h: u32, used: u64 }
+
+/// Before a drawing: pictures that the last one did not need go.
+fn Draw.tidy(mut d: Draw) {
+    let old = d.round
+    d.round += 1
+    d.reading = 0
+    d.shapes = 0
+    let kept: Vec<u64> = []
+    for key in d.ready_keys {
+        let .Some(r) = d.ready.lookup(key) else { continue }
+        if r.used == old { kept.push(key); continue }
+        d.l.drop_picture(r.number)
+        d.ready_points -= r.w.to_u64() * r.h.to_u64()
+        let _ = d.ready.remove(key)
+    }
+    d.ready_keys = kept
+}
+
+/// The number of a picture for a place of `w` times `h` points. It is read now, at that size, if it is not there yet.
+fn Page.points_of(mut p: Page, mut d: Draw, address: u32, w: f32, h: f32) -> Option<u32> needs { looks.letters.Letters } {
+    let k = p.files.lookup(address)?.to_u64()
+    if p.file_list[k].w == 0 || !(w > 0.0) || !(h > 0.0) { return .None }
+    let tw = std.num.clamp(std.f32.min(std.f32.round(w), 40000.0).to_u32(), 1, p.file_list[k].w)
+    let th = std.num.clamp(std.f32.min(std.f32.round(h), 40000.0).to_u32(), 1, p.file_list[k].h)
+    let key = address.to_u64() << 32 | tw.to_u64() << 16 | th.to_u64()
+    if d.ready.lookup(key) is .Some(old) { let r = old; r.used = d.round; d.ready.insert(key, r); return .Some(r.number) }
+    if p.file_list[k].data.len() == 0 {
+        // The file has gone: the picture at another size has to do.
+        for x in d.ready_keys { if x >> 32 == address.to_u64() { if d.ready.lookup(x) is .Some(old) { return .Some(old.number) } } }
+        return .None
+    }
+    let n = tw.to_u64() * th.to_u64()
+    if d.ready_points + n > MOST_READY || d.reading > MOST_READING { return .None }
+    let at = std.perf.now_ns()
+    let points: Vec<u32> = Vec.filled(n, 0)
+    let done = looks.letters.Letters.picture_draw(p.file_list[k].data.view_of(), tw, th, mut points.view_of_mut())
+    d.reading += std.perf.now_ns() - at
+    // What cannot be read is not tried again.
+    if done == 0 { p.file_bytes -= p.file_list[k].data.len(); p.file_list[k] = File {}; return .None }
+    let number = d.l.keep_picture(looks.pixels.Pixels { w: tw.to_u64(), h: th.to_u64(), data: points, is_opaque: done == 2 })?
+    if p.once { p.file_bytes -= p.file_list[k].data.len(); p.file_list[k].data = [] }
+    d.ready.insert(key, Ready { number, w: tw, h: th, used: d.round })
+    d.ready_keys.push(key)
+    d.ready_points += n
+    .Some(number)
+}
+
+/// The drawing behind an address, or 0.
+fn Page.drawing_at(p: Page, address: u32) -> u32 { match p.files.lookup(address) { .Some(k) => { let r = p.file_list[k.to_u64()].root; if r == 0 { 0 } else { p.svg_in(r) } }, .None => 0 } }
+
+/// A picture that has a place on the page: its file or its drawing, over all of `r`. `cut`: only what lies in there.
+fn Page.show_file(mut p: Page, mut d: Draw, address: u32, at: Spot, cut: looks.geom.Rect, radii: looks.path.Radii) needs { looks.letters.Letters } {
+    d.l.place = at.m
+    if !d.l.sees(cut) || at.r.is_empty() || cut.is_empty() { return }
+    let n = p.drawing_at(address)
+    if n != 0 {
+        let shapes = match p.files.lookup(address) { .Some(k) => p.file_list[k.to_u64()].shapes, .None => 0 }
+        if d.uses >= MOST_USES || d.shapes + shapes > MOST_SHAPES { d.l.is_cut = true; return }
+        d.uses += 1
+        d.shapes += shapes
+        d.l.cut_box(cut, radii)
+        let floor = d.floor
+        // Cuts of the drawing stand inside of this one.
+        d.floor = d.on.len()
+        p.drawn(mut d, n, at.r, State { m: at.m }, true)
+        while d.on.len() > d.floor { let _ = d.on.try_pop(); d.l.uncut() }
+        d.floor = floor
+        d.l.uncut()
+        return
+    }
+    let k = at.m.stretch()
+    let .Some(number) = p.points_of(mut d, address, at.r.w() * k, at.r.h() * k) else { return }
+    let (pw, ph) = (d.l.inks.pictures[number.to_u64()].w.to_f32(), d.l.inks.pictures[number.to_u64()].h.to_f32())
+    d.l.place = at.m
+    let fill = d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: at.r.w() / pw, d: at.r.h() / ph, e: at.r.x0, f: at.r.y0 } })
+    let seen = looks.geom.Rect { x0: std.f32.max(at.r.x0, cut.x0), y0: std.f32.max(at.r.y0, cut.y0), x1: std.f32.min(at.r.x1, cut.x1), y1: std.f32.min(at.r.y1, cut.y1) }
+    if seen.is_empty() { return }
+    if radii.is_none() || seen == cut { d.l.fill_box(seen, radii, fill) } else { d.l.cut_box(cut, radii); d.l.fill_box(seen, looks.path.Radii {}, fill); d.l.uncut() }
+}
+
+// Letters in colours.
+
+/// A letter that is a picture. False: it is none.
+fn Page.sign_letter(mut p: Page, mut d: Draw, face: u32, letter: u32, size: f32, m: looks.geom.Affine, x: f32, y: f32, alpha: f32) -> bool needs { looks.letters.Letters } {
+    let id = p.f.faces[face.to_u64()].id
+    let part: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let seen = size * m.stretch()
+    if looks.letters.Letters.sign(id, letter, seen, mut part) == 0 { return false }
+    // The system lets its own hang below the line.
+    let low = if p.f.is_emoji(face) { size * if size < 24.0 { 0.15 } else { 0.122 } } else { 0.0 }
+    let at = spot(m, looks.geom.Rect.sized(x + part[0] * size, y + low - part[1] * size, part[2] * size, part[3] * size))
+    d.l.place = at.m
+    if at.r.is_empty() || !d.l.sees(at.r) { return true }
+    let k = at.m.stretch()
+    let (w, h) = (std.num.clamp(std.f32.round(at.r.w() * k).to_u32(), 1, 1024), std.num.clamp(std.f32.round(at.r.h() * k).to_u32(), 1, 1024))
+    let key = 1u64 << 63 | looks.atoms.join(face.to_u64() << 32 | letter.to_u64(), w.to_u64() << 32 | h.to_u64()) >> 1
+    let number = NOTHING
+    if d.ready.lookup(key) is .Some(old) { let r = old; r.used = d.round; d.ready.insert(key, r); number = r.number } else {
+        let n = w.to_u64() * h.to_u64()
+        if d.ready_points + n > MOST_READY { return true }
+        // The table has a few sizes; a larger one is made smaller, and the largest is made larger by the painter.
+        let points: Vec<u32> = Vec.filled(n, 0)
+        let ask = seen
+        let (tw, th) = (w, h)
+        if looks.letters.Letters.paint(id, letter, ask, tw, th, mut points.view_of_mut()) == 0 {
+            let side = std.num.min(std.num.min(tw, th), 160)
+            tw = side
+            th = side
+            points = Vec.filled(tw.to_u64() * th.to_u64(), 0)
+            if looks.letters.Letters.paint(id, letter, ask, tw, th, mut points.view_of_mut()) == 0 { return true }
+        }
+        let .Some(k) = d.l.keep_picture(looks.pixels.Pixels { w: tw.to_u64(), h: th.to_u64(), data: points, is_opaque: false }) else { return true }
+        number = k
+        d.ready.insert(key, Ready { number, w: tw, h: th, used: d.round })
+        d.ready_keys.push(key)
+        d.ready_points += tw.to_u64() * th.to_u64()
+    }
+    let (pw, ph) = (d.l.inks.pictures[number.to_u64()].w.to_f32(), d.l.inks.pictures[number.to_u64()].h.to_f32())
+    let fill = d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: at.r.w() / pw, d: at.r.h() / ph, e: at.r.x0, f: at.r.y0 }, alpha })
+    d.l.fill_box(at.r, looks.path.Radii {}, fill)
+    true
+}
+
+/// A letter that is painted in steps, see `owl_letters_steps`. `m` leads from its units, y upwards, to the picture. False: it has no colours of its own.
+fn Page.color_letter(mut p: Page, mut d: Draw, w: looks.letters.Word, letter: u32, m: looks.geom.Affine, ink: u32) -> bool needs { looks.letters.Letters } {
+    let id = p.f.faces[w.face.to_u64()].id
+    let v: Vec<f32> = Vec.filled(512, 0.0)
+    let n = looks.letters.Letters.steps(id, letter, mut v.view_of_mut())
+    if n == 0 { return false }
+    if n > v.len() { v = Vec.filled(n, 0.0); if looks.letters.Letters.steps(id, letter, mut v.view_of_mut()) != n { return true } }
+    let places: Vec<looks.geom.Affine> = []
+    let at = m
+    let (cuts, groups) = (0u64, 0u64)
+    let i: u64 = 0
+    while i < n {
+        let what = v[i].to_u32()
+        let size: u64 = match what { 1 => 7, 2 => 1, 3 => 2, 4 => 5, 5 => 1, 6 => 5, 7 => 7, 8 => 9, 9 => 7, 10 => 2, _ => 1 }
+        if i + size > n { break }
+        match what {
+            1 => { places.push(at); at = at.after(looks.geom.Affine { a: v[i + 1], b: v[i + 2], c: v[i + 3], d: v[i + 4], e: v[i + 5], f: v[i + 6] }) }
+            2 => at = places.try_pop() ?? m
+            3 => {
+                d.l.place = at
+                if p.outline(mut d, w, v[i + 1].to_u32(), false) is .Some(path) { d.l.cut_path(path) } else { d.l.cut_box(looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0), looks.path.Radii {}) }
+                cuts += 1
+            }
+            4 => { d.l.place = at; d.l.cut_box(looks.geom.Rect { x0: v[i + 1], y0: v[i + 2], x1: v[i + 3], y1: v[i + 4] }, looks.path.Radii {}); cuts += 1 }
+            5 => { if cuts > 0 { d.l.uncut(); cuts -= 1 } }
+            6 => { d.l.place = at; d.l.fill_all(d.l.color(step_color(v[i + 1], v[i + 2], v[i + 3], v[i + 4], ink))) }
+            7 | 8 | 9 => {
+                let head = i + size - 2
+                let count = v[head + 1].to_u64()
+                size += count * 5
+                if i + size > n { break }
+                // There and back is the same as twice the way, with the colours once more from behind.
+                let back = v[head] == 2.0
+                let far: f32 = if back { 2.0 } else { 1.0 }
+                if back {
+                    match what {
+                        7 => { v[i + 3] = v[i + 1] + 2.0 * (v[i + 3] - v[i + 1]); v[i + 4] = v[i + 2] + 2.0 * (v[i + 4] - v[i + 2]) }
+                        8 => v[i + 6] = v[i + 3] + 2.0 * (v[i + 6] - v[i + 3])
+                        _ => v[i + 4] = v[i + 3] + 2.0 * (v[i + 4] - v[i + 3])
+                    }
+                }
+                let g = looks.ink.Gradient { way: match what {
+                    7 => .Line { x0: v[i + 1], y0: v[i + 2], x1: v[i + 3], y1: v[i + 4] }
+                    // Two circles with one middle; others are drawn as if they had that of the outer one.
+                    8 => .Round { x: v[i + 4], y: v[i + 5], rx: v[i + 6], ry: v[i + 6] }
+                    _ => .Around { x: v[i + 1], y: -v[i + 2], start: 90.0 }
+                }, stops: [], repeats: v[head] != 0.0 }
+                let all = std.num.min(count, 256)
+                for j in 0u64..if back { all * 2 } else { all } {
+                    let q = head + 2 + (if j < all { j } else { all * 2 - 1 - j }) * 5
+                    let place = if j < all { v[q] / far } else { 1.0 - v[q] / far }
+                    if what == 8 && v[i + 6] > 0.0 { place = (v[i + 3] + (v[i + 6] - v[i + 3]) * place) / v[i + 6] }
+                    if what == 9 { place = (v[i + 3] + (v[i + 4] - v[i + 3]) * place) / 360.0 }
+                    g.stops.push(looks.ink.Stop { at: place, color: step_color(v[q + 1], v[q + 2], v[q + 3], v[q + 4], ink) })
+                }
+                // Angles count clockwise here, and the units have y upwards.
+                d.l.place = if what == 9 { at.after(looks.geom.Affine { d: -1.0 }) } else { at }
+                let fill = d.l.gradient(g, 1.0)
+                d.l.fill_all(fill)
+            }
+            10 => { d.l.group(looks.list.Group { blend: step_blend(v[i + 1].to_u32()) }); groups += 1 }
+            _ => { if groups > 0 { d.l.end_group(); groups -= 1 } }
+        }
+        i += size
+    }
+    while cuts > 0 { d.l.uncut(); cuts -= 1 }
+    while groups > 0 { d.l.end_group(); groups -= 1 }
+    true
+}
+
+fn step_color(r: f32, g: f32, b: f32, a: f32, ink: u32) -> looks.pixels.Color {
+    let part = std.f32.clamp(a, 0.0, 1.0)
+    if r < 0.0 { let c = color(ink); return looks.pixels.Color { r: c.r, g: c.g, b: c.b, a: (c.a.to_f32() * part + 0.5).to_u8() } }
+    looks.pixels.Color { r: (r * 255.0 + 0.5).to_u8(), g: (g * 255.0 + 0.5).to_u8(), b: (b * 255.0 + 0.5).to_u8(), a: (part * 255.0 + 0.5).to_u8() }
+}
+
+/// The ways of COLR to put a layer down, as far as the painter knows them.
+fn step_blend(n: u32) -> looks.blend.Blend {
+    match n { 6 => .Keep, 13 => .Screen, 14 => .Overlay, 15 => .Darken, 16 => .Lighten, 17 => .ColorDodge, 18 => .ColorBurn, 19 => .HardLight, 20 => .SoftLight, 21 => .Difference, 22 => .Exclusion, 23 => .Multiply, 24 => .Hue, 25 => .Saturation, 26 => .Color, 27 => .Luminosity, _ => .Normal }
+}

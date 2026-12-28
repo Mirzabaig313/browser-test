@@ -1,0 +1,16 @@
+<!doctype html><title>An animation goes on after its picture was taken</title><canvas width=64 height=64></canvas><script src=check.js></script>
+<script type=module>
+// With `--wait` the picture is what makes the real device: the one before it had work of its own that nobody may wait for then.
+// Not many: a page that only draws gets a picture with each timer while it loads.
+const c = document.querySelector('canvas'), device = await (await navigator.gpu.requestAdapter()).requestDevice(), x = c.getContext('webgpu');
+x.configure({ device, format: 'bgra8unorm' });
+let n = 0; const next = () => {
+  const e = device.createCommandEncoder(); e.beginRenderPass({ colorAttachments: [{ view: x.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, .5, 0, 1] }] }).end(); device.queue.submit([e.finish()]);
+  n++; requestAnimationFrame(next);
+};
+next();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+await wait(200); const before = n; c.toDataURL(); await wait(300);
+check('pictures come before', before > 3); check('and after a script took one', n > before + 1);
+end();
+</script>

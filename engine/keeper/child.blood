@@ -1,0 +1,304 @@
+/// The page process: one for each page, closed into a sandbox. Here is how it starts, and how both sides speak: a JSON text and some bytes,
+/// each with its length before it. Nothing here waits for the page, so one that does not listen or never ends holds up nobody.
+namespace owl.keeper.child
+
+/// The page takes no longer message: 16 MB of a page as text can be three times as long in JSON.
+const MOST: u64 = 100_663_296
+/// What a page may say at once: the 32 MB that it may send, and what stands before them.
+const SAID: u64 = 34_000_000
+/// Bytes that are read at once.
+const CHUNK: u64 = 65_536
+/// Bytes and messages that wait for a page. Its answers alone cannot be more, so it does not listen.
+const FULL: u64 = 200_000_000
+const MANY: u64 = 20_000
+/// What a message without any bytes counts.
+const EACH: u64 = 200
+/// Of macOS: gives on only what is named, and no signal when the other side of a pipe is gone.
+const CLOSE_OTHERS: i16 = 0x4000
+/// A group of its own for each page process. When the keeper is killed, the system ends the stopped ones with that: a group that nobody is left to
+/// look after, with stopped processes in it, gets SIGHUP. The others notice that nobody listens any more.
+const OWN_GROUP: i16 = 2
+const NO_SIGPIPE: i32 = 73
+const KILL: i32 = 9
+const STOP: i32 = 17
+const GO_ON: i32 = 19
+
+/// Of macOS: what a process uses, and where a program lies.
+pub extern service Mac {
+    fn usage(pid: i32, flavor: i32, @ptr mut room: [u64]) -> i32 = "proc_pid_rusage"
+    fn clock(@ptr mut info: [u32]) -> i32 = "mach_timebase_info"
+    fn path(pid: i32, mut room: [u8]) -> i32 = "proc_pidpath"
+    fn info(pid: i32, flavor: i32, at: u64, mut room: [u8]) -> i32 = "proc_pidinfo"
+    fn getpid() -> i32 = "getpid"
+    fn close(fd: i32) -> i32 = "close"
+    fn folder(which: i32, mut room: [u8]) -> u64 = "confstr"
+    fn remove(path: std.ffi.CStr, state: u64, how: u32) -> i32 = "removefile"
+}
+
+/// Something that goes to the page. `piece`: it came piece by piece, and its sender waits when too much of it is here.
+struct Out { bytes: Vec<u8>, piece: u64 }
+
+pub struct Child {
+    pub pid: i32
+    to: i32
+    from: i32
+    came: Vec<u8> = []
+    /// How far `came` was read.
+    at: u64 = 0
+    out: Vec<Out> = []
+    /// The first one that is not sent yet, and how much of it is.
+    next: u64 = 0
+    sent: u64 = 0
+    waiting: u64 = 0
+    /// Bytes of pieces that the page has not taken.
+    pub pieces: u64 = 0
+    /// The page has closed its side.
+    pub gone: bool = false
+    /// It said more at once than it may. That is no fault of the engine.
+    pub refused: bool = false
+}
+
+pub struct Message { pub head: Vec<u8>, pub body: Vec<u8> }
+pub struct NotStarted { pub why: str }
+
+priv fn shut(fd: i32) needs { Mac } { if fd >= 0 { let _ = Mac.close(fd) } }
+
+/// Starts `program --page` with `more`: `--draw` for a picture, or `--with-card NAME`: that one may use the graphics card, and keeps compiled shaders under this name. Nothing of the environment of the agent goes along, but for what the page process is told in it.
+pub fn start(program: str, more: Vec<str>) -> Child needs { Mac, std.sys.ProcSys, std.os.Libc, std.sys.Env } fails { NotStarted } {
+    let env: Vec<str> = ["JSC_usePollingTraps=1", "MallocSpaceEfficient=1"]
+    for e in std.os.environ_bytes() {
+        let t = e.to_str() catch { _ => continue }
+        if t.starts_with("TZ=") || (t.starts_with("JSC_") && !t.starts_with("JSC_usePollingTraps=")) || t.starts_with("OWL_WORLD_") { env.push(t) }
+    }
+    let ours = std.sys.PipePair { read: -1, write: -1 }
+    let theirs = std.sys.PipePair { read: -1, write: -1 }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let acts = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let all: Vec<str> = [program.clone(), "--page"]
+    all.append_cloned(more)
+    let how = try {
+        let _ = std.sys.ProcSys.pipe(mut ours)?
+        let _ = std.sys.ProcSys.pipe(mut theirs)?
+        for fd in [ours.write, theirs.read] { let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.O_NONBLOCK)?; let _ = std.os.Libc.fcntl(fd, 2, 1)? }
+        let _ = std.os.Libc.fcntl(ours.write, NO_SIGPIPE, 1)?
+        let _ = std.sys.ProcSys.actions_init(mut acts)
+        let _ = std.sys.ProcSys.attrs_init(mut attrs)
+        let _ = std.sys.ProcSys.attrs_flags(mut attrs, CLOSE_OTHERS | OWN_GROUP)
+        let _ = std.sys.ProcSys.actions_dup(mut acts, ours.read, 0)
+        let _ = std.sys.ProcSys.actions_dup(mut acts, theirs.write, 1)
+        let _ = std.sys.ProcSys.actions_dup(mut acts, 2, 2)
+        let _ = std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(acts), .Some(attrs), all, env)?
+        let _ = std.sys.ProcSys.actions_destroy(mut acts)
+        let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+        0
+    } catch { std.os.Errno { code } => code }
+    shut(ours.read)
+    shut(theirs.write)
+    if how != 0 { shut(ours.write); shut(theirs.read); fail NotStarted { why: "error $how" } }
+    Child { pid: pid.value, to: ours.write, from: theirs.read }
+}
+
+/// The folder for caches of this person, as the page process asks for it. Nobody else may write there. Empty: not known.
+priv fn caches() -> str needs { Mac } {
+    let room = Vec.zeroed_u8(1024)
+    let n = Mac.folder(65538, mut room)
+    if n < 3 || n > 1024 { return "" }
+    let at = room.view_of()[0..n - 1].to_vec().into_str() catch { _ => return "" }
+    if at.starts_with("/") && at.ends_with("/") { at } else { "" }
+}
+/// The number of the keeper in the name of a folder for shaders: `12345-` and 32 letters. None: it is no such name.
+priv fn maker(name: str) -> Option<i32> {
+    let i = name.find("-") ?? 0
+    if i == 0 || i > 9 || name.len() != i + 33 { return .None }
+    for b in std.bytes.of_str(name[i + 1..name.len()]) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None } }
+    let n: i32 = 0
+    for b in std.bytes.of_str(name[0..i]) { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_i32() }
+    .Some(n)
+}
+/// Removes the folder where a page with the graphics card kept its compiled shaders. The page could write there, so a link in it is removed
+/// and not followed: that is how `removefile` works. The page has to be over.
+pub fn forget(card: str) needs { Mac } {
+    let at = caches()
+    if at.is_empty() || maker(card) is .None { return }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str("${at}owl-page-$card") catch { _ => return }
+        // 1: with all that is in it.
+        let _ = Mac.remove(path, 0, 1)
+    }
+}
+/// The same for keepers that were killed and could not do it. A keeper that runs is one whose memory can be asked for.
+pub fn forget_the_dead() needs { Mac, std.sys.Fs } {
+    let at = caches()
+    if at.is_empty() { return }
+    for e in std.sys.Fs.list(at) catch { _ => return } {
+        if e.kind != .Dir || !e.name.starts_with("owl-page-") { continue }
+        let name = e.name["owl-page-".len()..e.name.len()].clone()
+        if maker(name) is .Some(n) && usage(n).now == 0 { forget(name) }
+    }
+}
+
+/// Stops a page process, or lets it go on: one that nobody uses takes no time of the processor, and macOS packs its memory when it needs room.
+pub fn Child.rest(c: Child, still: bool) needs { std.sys.ProcSys } { if c.pid > 0 { let _ = std.sys.ProcSys.kill(c.pid, if still { STOP } else { GO_ON }) } }
+
+/// Puts a message to the others that go out.
+pub fn Child.say(mut c: Child, head: str, move body: Vec<u8>, piece: bool) {
+    let size = body.len() + EACH
+    let first: Vec<u8> = Vec.with_capacity_u8(head.len() + 8)
+    first.push_u32_le(head.len().to_u32())
+    first.push_u32_le(body.len().to_u32())
+    first.push_str(head)
+    c.waiting += head.len() + size
+    if piece { c.pieces += size }
+    let none = body.len() == 0
+    c.out.push(Out { bytes: first, piece: if piece && none { size } else { 0 } })
+    if !none { c.out.push(Out { bytes: body, piece: if piece { size } else { 0 } }) }
+}
+
+/// Does the page not listen at all?
+pub fn Child.is_deaf(c: Child) -> bool { c.waiting > FULL || c.out.len() - c.next > MANY }
+pub fn Child.has_to_say(c: Child) -> bool { c.next < c.out.len() && !c.gone }
+
+/// Sends as much as the page takes. True when something went out.
+pub fn Child.send(mut c: Child) -> bool needs { std.os.Libc } {
+    let any = false
+    while c.next < c.out.len() {
+        let i = c.next
+        let size = c.out[i].bytes.len()
+        let n = std.os.Libc.write(c.to, c.out[i].bytes.view_of()[c.sent..size]) catch { std.os.Errno { code } => {
+            if code == std.os.EINTR { continue }
+            // When it is gone, reading says so. Then nobody needs the rest.
+            if code != std.os.EAGAIN { c.out.clear(); c.next = 0; c.sent = 0; c.waiting = 0; c.pieces = 0 }
+            return any
+        } }
+        any = true
+        c.sent += std.num.min(n.to_u64(), size - c.sent)
+        if c.sent < size { continue }
+        c.waiting -= std.num.min(c.waiting, size)
+        c.pieces -= std.num.min(c.pieces, c.out[i].piece)
+        c.out[i].bytes = []
+        c.sent = 0
+        c.next += 1
+        if c.next == c.out.len() || c.next > 1000 { c.out.drop_front(c.next); c.next = 0 }
+    }
+    c.waiting = if c.out.len() == 0 { 0 } else { c.waiting }
+    any
+}
+
+/// Reads one chunk. True when something came.
+pub fn Child.hear(mut c: Child) -> bool needs { std.os.Libc } {
+    if c.gone { return false }
+    if c.at > 0 { c.came.drop_front(c.at); c.at = 0 }
+    let had = c.came.len()
+    c.came.resize_u8(had + CHUNK, 0)
+    let n: i64 = std.os.Libc.read(c.from, mut c.came.slice_mut(had, had + CHUNK)) catch { std.os.Errno { code } => if code == std.os.EINTR || code == std.os.EAGAIN { -1 } else { 0 } }
+    c.came.truncate(had + std.num.min(std.num.max(n, 0).to_u64(), CHUNK))
+    if n == 0 { c.gone = true }
+    n > 0
+}
+
+priv fn number(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+/// How large the next message is, if it is there as a whole. Taking it copies that much.
+pub fn Child.next_size(c: Child) -> u64 {
+    let left = c.came.len() - c.at
+    if left < 8 { return 0 }
+    let size = number(c.came, c.at) + number(c.came, c.at + 4)
+    if size + 8 > left { 0 } else { size }
+}
+
+/// The next message that is there as a whole. One that is too long ends the page.
+pub fn Child.message(mut c: Child) -> Option<Message> {
+    let left = c.came.len() - c.at
+    if left < 8 { return .None }
+    let head = number(c.came, c.at)
+    let body = number(c.came, c.at + 4)
+    if head + body > SAID { c.gone = true; c.refused = true; c.came.clear(); c.at = 0; return .None }
+    if left < 8 + head + body { return .None }
+    let from = c.at + 8
+    let m = Message { head: [], body: [] }
+    m.head.push_bytes(c.came.view_of()[from..from + head])
+    m.body.push_bytes(c.came.view_of()[from + head..from + head + body])
+    c.at = from + head + body
+    .Some(m)
+}
+
+/// Waits until the page or the network has something, or can take something. `ms`: no longer than this.
+/// `other`: one more to listen to, or -1.
+pub fn wait(c: Option<(i32, i32, bool)>, bell: i32, other: i32, ms: u64) needs { std.os.Libc } {
+    let p = std.os.PollBatch { items: [std.os.PollFd { fd: -1, events: 0, revents: 0 }; 16] }
+    p.items[0].fd = bell
+    p.items[0].events = std.os.POLLIN
+    if c is .Some(x) {
+        p.items[1].fd = x.0
+        p.items[1].events = std.os.POLLIN
+        if x.2 { p.items[2].fd = x.1; p.items[2].events = 4 }
+    }
+    p.items[3].fd = other
+    p.items[3].events = std.os.POLLIN
+    // A signal that comes between only means to look again.
+    let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(4), std.num.min(ms, 60_000).to_i32()) catch { _ => 0 }
+}
+/// Is there something to read, or the end, within `ms`?
+pub fn is_there(fd: i32, ms: u64) -> bool needs { std.os.Libc } {
+    let p = std.os.PollBatch { items: [std.os.PollFd { fd: -1, events: 0, revents: 0 }; 16] }
+    p.items[0].fd = fd
+    p.items[0].events = std.os.POLLIN
+    let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), std.num.min(ms, 600_000).to_i32()) catch { _ => 0 }
+    n > 0
+}
+/// What to wait for.
+pub fn Child.ears(c: Child) -> Option<(i32, i32, bool)> { if c.gone { .None } else { .Some((c.from, c.to, c.has_to_say())) } }
+
+/// Ends the process and says how it ended. `patient`: it may be about to end by itself.
+pub fn Child.stop(mut c: Child, patient: bool) -> str needs { Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    if c.pid <= 0 { return "" }
+    let s = std.sys.SpawnStatus { value: 0 }
+    let done = false
+    if patient {
+        for _ in 0u64..100 {
+            let r = std.sys.ProcSys.wait(c.pid, mut s, std.sys.WNOHANG) catch { _ => -1 }
+            if r != 0 { done = true; break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    if !done {
+        let _ = std.sys.ProcSys.kill(c.pid, KILL)
+        loop {
+            let r: i32 = std.sys.ProcSys.wait(c.pid, mut s, 0) catch { std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 } }
+            if r != 0 { break }
+        }
+    }
+    c.pid = 0
+    shut(c.to)
+    shut(c.from)
+    if s.value & 127 == 0 { "exit status: ${s.value >> 8 & 255}" } else { "signal: ${s.value & 127}" }
+}
+
+/// Memory of a process as macOS counts it, now and at most, in bytes, and its time of the processor in milliseconds.
+pub struct Usage { pub now: u64, pub most: u64, pub ms: u64 }
+pub fn usage(pid: i32) -> Usage needs { Mac } {
+    let room: [u64; 64] = [0; 64]
+    let base: [u32; 2] = [1, 1]
+    if Mac.usage(pid, 4, mut room) != 0 || Mac.clock(mut base) != 0 || base[1] == 0 { return Usage { now: 0, most: 0, ms: 0 } }
+    Usage { now: room[9], most: room[30], ms: ((room[2] + room[3]).to_f64() * base[0].to_f64() / base[1].to_f64() / 1_000_000.0).to_u64() }
+}
+
+/// The folder that this program is in.
+pub fn home() -> str needs { Mac } { let p = own_path(); if p.len() == 0 { "." } else { p[0..p.rfind("/") ?? 0].clone() } }
+priv fn own_path() -> str needs { Mac } {
+    let room = Vec.zeroed_u8(4096)
+    let n = Mac.path(Mac.getpid(), mut room)
+    if n <= 0 { "" } else { std.text.from_utf8_lossy(room.view_of()[0..std.num.min(n.to_u64(), 4096)]) }
+}
+/// Where the file of the program that runs here lies now. Empty when another file lies there, or it is not known. (To start it by its number,
+/// `/.vol/disk/file`, would be surer, but then Apple's check of certificates does not work.)
+pub fn own_file() -> str needs { Mac, std.sys.Fs } {
+    // `struct proc_regionwithpathinfo`: the first piece of memory is the program itself. The numbers of its disk and its file are in it.
+    let room = Vec.zeroed_u8(1272)
+    if Mac.info(Mac.getpid(), 8, 0, mut room) != 1272 { return "" }
+    let file = number(room, 104) | number(room, 108) << 32
+    let path = own_path()
+    let there = std.sys.Fs.stat(path) catch { _ => return "" }
+    if file != 0 && there.inode == file && there.dev & 0xffff_ffff == number(room, 96) { path } else { "" }
+}

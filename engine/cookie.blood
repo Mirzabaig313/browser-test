@@ -1,0 +1,212 @@
+/// Cookies as in RFC 6265bis: which are kept, and which go with a request.
+namespace owl.cookie
+
+/// Bytes of name and value together, cookies of one website with all names below it, and all. As in Chrome, or cookies that come from there would not fit.
+const BYTES: u64 = 4096
+const EACH: u64 = 180
+const ALL: u64 = 3300
+/// No cookie lasts longer, in seconds: 400 days, as in Chrome.
+const LONGEST: i64 = 34_560_000
+
+@derive(Copy, Eq, Show)
+pub enum Site { Strict, Lax, None }
+
+pub struct Cookie {
+    pub name: str
+    pub value: str
+    pub domain: str
+    pub path: str
+    /// Only for this very name, not for those below it.
+    pub alone: bool
+    pub secure: bool
+    pub site: Option<Site>
+    /// When it ends, in seconds since 1970. Without it, with the program.
+    pub until: Option<i64>
+    /// Hidden from scripts, and kept apart for each site that a page is part of. Both mean nothing here, but Chrome has to know.
+    pub http: bool = false
+    pub apart: bool = false
+    /// The website that `domain` belongs to. Kept here, as finding it takes time.
+    pub owner: str
+}
+
+/// The oldest come first. `dropped` went to make room, not because a website said so.
+pub struct Jar { pub kept: Vec<Cookie> = [], pub dropped: Vec<Cookie> = [] }
+
+priv fn over(c: Cookie, now: i64) -> bool { if c.until is .Some(t) { t <= now } else { false } }
+
+/// Names made of numbers have no names below them.
+priv fn is_number(host: str) -> bool { owl.address.is_ip(host) }
+
+/// Does a cookie for `domain` go to `host`?
+priv fn within(host: str, domain: str) -> bool { host == domain || (!is_number(host) && domain.len() > 0 && host.ends_with(".$domain")) }
+
+priv fn below(path: str, top: str) -> bool { path.starts_with(top) && (path.len() == top.len() || top.ends_with("/") || path.byte(top.len()) == '/') }
+
+/// The folder that a page is in.
+priv fn folder(path: str) -> str {
+    let to = path.find("?") ?? path.len()
+    while to > 1 && path.byte(to - 1) != '/' { to -= 1 }
+    if to <= 1 || !path.starts_with("/") { "/" } else { path[0..to - 1].clone() }
+}
+
+priv fn number(s: str, least: u64, most: u64) -> Option<u64> {
+    let n: u64 = 0
+    while n < s.len() && std.text.is_ascii_digit(s.byte(n)) { n += 1 }
+    if n < least || n > most { return .None }
+    .Some(std.num.parse_u64(s[0..n]) catch { _ => return .None })
+}
+
+/// The time in `Expires`. Websites write it in many ways, so the parts are looked for in any order.
+priv fn date(text: str) -> Option<i64> {
+    let clean = std.bytes.Bytes.new()
+    let bytes: [u8] = text
+    for b in bytes { clean.push_byte(if std.text.is_ascii_alnum(b) || b == ':' || b >= 128 { b } else { ' ' }) }
+    let time: Option<u64> = .None
+    let day: Option<u64> = .None
+    let month: Option<u64> = .None
+    let year: Option<u64> = .None
+    for word in clean.into_str_lossy().split(" ") {
+        if word.len() == 0 { continue }
+        if time is .None && word.contains(":") {
+            let p = word.split(":")
+            if p.len() != 3 { continue }
+            let .Some(h) = number(p[0], 1, 2) else { continue }
+            let .Some(m) = number(p[1], 1, 2) else { continue }
+            let .Some(s) = number(p[2], 1, 2) else { continue }
+            if h > 23 || m > 59 || s > 59 { return .None }
+            time = .Some(h * 3600 + m * 60 + s)
+        }
+        else if day is .None && number(word, 1, 2) is .Some(d) { day = .Some(d) }
+        else if month is .None && word.len() >= 3 && !std.text.is_ascii_digit(word.byte(0)) {
+            let short = std.text.ascii_lower_str(word[0..word.floor_char_boundary(3)].clone())
+            let at = "janfebmaraprmayjunjulaugsepoctnovdec".find(short) catch { _ => continue }
+            if at % 3 == 0 { month = .Some(at / 3 + 1) }
+        }
+        else if year is .None && number(word, 2, 4) is .Some(y) { year = .Some(if y < 70 { y + 2000 } else if y < 100 { y + 1900 } else { y }) }
+    }
+    let .Some(t) = time else { return .None }
+    let .Some(d) = day else { return .None }
+    let .Some(m) = month else { return .None }
+    let .Some(y) = year else { return .None }
+    if y < 1601 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let on = std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8())) catch { _ => return .None }
+    .Some(std.time.days_from_civil(on) * 86_400 + t.to_i64())
+}
+
+/// `Max-Age` as a time. More than fits means for ever.
+priv fn age(text: str, now: i64) -> Option<i64> {
+    let digits = if text.starts_with("-") { text[1..text.len()].clone() } else { text.clone() }
+    if digits.len() == 0 { return .None }
+    let bytes: [u8] = digits
+    for b in bytes { if !std.text.is_ascii_digit(b) { return .None } }
+    if text.starts_with("-") { return .Some(0) }
+    let n = std.num.parse_u64(digits) catch { _ => 100_000_000_000 }
+    if n == 0 { return .Some(0) }
+    .Some(now + std.num.min(n, 100_000_000_000).to_i64())
+}
+
+/// Takes the value of a `Set-Cookie` line. What breaks the rules is left out without a word, as browsers do.
+pub fn Jar.store(mut j: Jar, host: str, path: str, secure_page: bool, line: str, now: i64) {
+    let bytes: [u8] = line
+    for b in bytes { if (b < ' ' && b != '\t') || b == 127 { return } }
+    let parts = line.split(";")
+    // Without `=` it has no name, only a value.
+    let at = parts[0].find("=") ?? parts[0].len()
+    let c = Cookie { name: if at < parts[0].len() { parts[0][0..at].trim().clone() } else { "" }, value: parts[0][if at < parts[0].len() { at + 1 } else { 0 }..parts[0].len()].trim().clone(), domain: host.clone(), path: "", alone: true, secure: false, site: .None, until: .None, owner: owl.address.owner(host) }
+    if host.len() == 0 || c.name.len() + c.value.len() == 0 || c.name.len() + c.value.len() > BYTES { return }
+    let named = false
+    let aged = false
+    for i in 1..parts.len() {
+        let at = parts[i].find("=") ?? parts[i].len()
+        let key = std.text.ascii_lower_str(parts[i][0..at].trim())
+        let value = if at < parts[i].len() { parts[i][at + 1..parts[i].len()].trim().clone() } else { "" }
+        if value.len() > 1024 { continue }
+        match key {
+            "secure" => c.secure = true
+            "httponly" => c.http = true
+            "partitioned" => c.apart = true
+            "path" => c.path = if value.starts_with("/") { value } else { "" }
+            // The last one counts, and an empty one means only this very name.
+            "domain" => if value.len() == 0 { named = false; c.domain = host.clone() } else {
+                named = true
+                c.domain = std.text.ascii_lower_str(if value.starts_with(".") { value[1..value.len()].clone() } else { value.clone() })
+            }
+            "max-age" => if age(value, now) is .Some(t) { c.until = .Some(t); aged = true }
+            // Max-Age counts more.
+            "expires" => if !aged && date(value) is .Some(t) { c.until = .Some(t) }
+            "samesite" => c.site = match std.text.ascii_lower_str(value) { "strict" => .Some(.Strict), "lax" => .Some(.Lax), "none" => .Some(.None), _ => .None }
+            _ => ()
+        }
+    }
+    if c.secure && !secure_page || (c.site is .Some(.None) || c.apart) && !c.secure { return }
+    if c.until is .Some(t) { c.until = .Some(std.num.min(t, now + LONGEST)) }
+    if named {
+        if !within(host, c.domain) || c.domain.contains("..") { return }
+        // `co.uk` belongs to nobody, and what is above a shared ending is not of the same owner. A site that is such an
+        // ending itself, or `localhost`, may name itself, but only for itself.
+        let shared = owl.address.is_shared(c.domain)
+        if host != c.domain && (shared || owl.address.owner(c.domain) != owl.address.owner(host)) { return }
+        c.alone = shared || is_number(host)
+    }
+    let given = c.path.len() > 0
+    if !given { c.path = folder(path) }
+    // These names promise something about how the cookie was set.
+    let low = std.text.ascii_lower_str(c.name)
+    if (low.starts_with("__secure-") || low.starts_with("__http-")) && !c.secure { return }
+    if low.starts_with("__host-") && !(c.secure && !named && given && c.path == "/") { return }
+    if (low.starts_with("__host-http-") || low.starts_with("__http-")) && !c.http { return }
+    // Without a name, the value would look like such a name to the server, or like the name and value of another cookie. As in Chrome.
+    let bare = std.text.ascii_lower_str(c.value)
+    if c.name.len() == 0 && (bare.contains("=") || bare.starts_with("__secure-") || bare.starts_with("__host-") || bare.starts_with("__http-")) { return }
+
+    j.kept.retain({ k => !over(k, now) })
+    if !secure_page {
+        // A page without TLS, which anybody on the way can change, must not cover a secure cookie.
+        for k in j.kept { if k.secure && k.name == c.name && (within(c.domain, k.domain) || within(k.domain, c.domain)) && below(c.path, k.path) { return } }
+    }
+    let old = j.kept.find_index({ k => k.name == c.name && k.domain == c.domain && k.path == c.path && k.alone == c.alone && k.apart == c.apart })
+    if old is .Some(i) {
+        if over(c, now) { let _ = j.kept.try_remove(i) } else { j.kept[i] = c }
+        return
+    }
+    if over(c, now) { return }
+    let same: u64 = 0
+    for k in j.kept { if k.owner == c.owner { same += 1 } }
+    if same >= EACH && !j.drop_one(c.owner, secure_page) { return }
+    if j.kept.len() >= ALL && !j.drop_one("", secure_page) { return }
+    j.kept.push(c)
+}
+
+/// Makes room: the oldest of a website goes, and secure ones last. A page without TLS cannot push those out.
+/// Without `owner` it is the website that has the most, so that one cannot push out the sign-ins of others.
+priv fn Jar.drop_one(mut j: Jar, owner: str, secure_page: bool) -> bool {
+    let from = owner.clone()
+    if from.len() == 0 {
+        let counts: std.Map<str, u64> = std.Map.new()
+        let most: u64 = 0
+        for k in j.kept { if secure_page || !k.secure { counts.insert(k.owner.clone(), (counts.get_cloned_str(k.owner) ?? 0) + 1) } }
+        for k in j.kept { if counts.get_cloned_str(k.owner) is .Some(n) && n > most { most = n; from = k.owner.clone() } }
+    }
+    for secure in [false, true] {
+        if secure && !secure_page { return false }
+        let old = j.kept.find_index({ k => k.secure == secure && k.owner == from })
+        if old is .Some(i) { if j.kept.try_remove(i) is .Some(k) { j.dropped.push(k) }; return true }
+    }
+    false
+}
+
+/// Whether it goes to a computer, for some path.
+pub fn Cookie.goes_to(c: Cookie, host: str, now: i64) -> bool { !over(c, now) && if c.alone { host == c.domain } else { within(host, c.domain) } }
+
+/// The cookies for an address: longer paths first, then older ones.
+pub fn Jar.matching(j: Jar, host: str, path: str, secure_page: bool, now: i64) -> Vec<Cookie> {
+    let out: Vec<Cookie> = []
+    let asked = path[0..path.find("?") ?? path.len()].clone()
+    for k in j.kept {
+        if (k.secure && !secure_page) || !below(asked, k.path) { continue }
+        if !k.goes_to(host, now) { continue }
+        let at = out.find_index({ o => o.path.len() < k.path.len() }) ?? out.len()
+        let _ = try out.insert(at, k.clone())
+    }
+    out
+}

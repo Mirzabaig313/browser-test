@@ -1,0 +1,1049 @@
+/// Style sheets: reads the rules, keeps those that count for this screen, and finds them again by name.
+namespace looks.css
+
+/// The lines of one rule, or of a `style` attribute.
+pub struct Lines {
+    pub plain: Vec<Decl> = []
+    pub strong: Vec<Decl> = []
+    /// Custom properties: name and text, as atoms.
+    pub vars: Vec<(u32, u32)> = []
+    pub strong_vars: Vec<(u32, u32)> = []
+}
+
+/// Where the lines of a rule lie: first the plain ones, then the important ones; the same for custom properties.
+@derive(Copy)
+pub struct Block {
+    pub at: u32 = 0
+    pub var_at: u32 = 0
+    pub base: u32 = 0
+    pub plain: u16 = 0
+    pub strong: u16 = 0
+    pub vars: u16 = 0
+    pub strong_vars: u16 = 0
+    /// It asks for the size of a container: a number in `asks`, plus 1.
+    pub ask: u16 = 0
+    /// Something in it takes a value of the parent that children do not take over by themselves.
+    pub looks_up: bool = false
+}
+
+/// So many lines may stand in one block; more begin another one.
+const MOST_LINES: u64 = 60_000
+
+/// What a rule asks of the container around: the name or 0, the text, and the next ask around it, plus 1.
+@derive(Copy)
+pub struct Ask { pub name: u32, pub text: u32, pub around: u32 }
+
+/// A selector and the rule it belongs to.
+@derive(Copy)
+priv struct Entry { sel: u32, block: u32, next: u32, layer: u16, sheet: u16 }
+
+/// One step of `@keyframes`: `rule` counts these rules, `at` goes from 0 to 1.
+@derive(Copy)
+pub struct Frame { pub name: u32, pub rule: u32, pub sheet: u16, pub block: u32, pub at: f32 }
+
+priv struct Layer { up: u32, name: u32, rank: u32 }
+
+/// A font of the page.
+pub struct Face {
+    pub family: u32, pub sources: Vec<u32>, pub from: f32, pub to: f32, pub italic: bool, pub letters: Vec<(u32, u32)>
+    pub scale: f32 = 1.0
+    /// The page says no weights: those that the font has count.
+    pub open: bool = true
+    /// How far up and down lines reach, and the gap between them, if the page says it: parts of the size, else below 0.
+    pub sides: [f32; 3] = [-1.0, -1.0, -1.0]
+    /// Switches as in `Text.switches`.
+    pub switches: u32 = 0
+}
+
+/// A sheet that another one asks for, to be read before it.
+@derive(Copy)
+pub struct Import { pub address: u32, pub layer: u32 }
+
+@derive(Copy, Eq)
+pub struct Screen {
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub dark: bool = false
+    pub scripts: bool = true
+    /// Pixels for each point.
+    pub scale: f32 = 1.0
+    /// Used with fingers: nothing hovers, and the pointer is coarse.
+    pub touch: bool = false
+    /// The reader wants less that moves.
+    pub still: bool = false
+}
+
+@derive(Copy)
+priv struct File { number: u32 = 0, from: u32 = 0, to: u32 = 0, gone: bool = false, apart: bool = false }
+
+/// The sheets of a document or a shadow root. `order`: for each sheet the number that its first block has among all that count here, or `NOWHERE`.
+priv struct Scope { root: u32 = 0, numbers: Vec<u32> = [], order: Vec<u32> = [], files: Vec<u16> = [] }
+
+const NOWHERE: u32 = 0xFFFFFFFF
+
+pub struct Sheets {
+    pub d: Desk = Desk.new()
+    pub decls: Vec<Decl> = []
+    pub vars: Vec<(u32, u32)> = []
+    pub blocks: Vec<Block> = [Block {}]
+    pub sels: Selectors = Selectors {}
+    pub asks: Vec<Ask> = []
+    pub faces: Vec<Face> = []
+    pub named: Vec<Named> = []
+    pub frames: Vec<Frame> = []
+    frame_rules: u32 = 0
+    /// First values of custom properties.
+    pub first_vars: Vec<(u32, u32)> = []
+    /// Those that are not passed on, with the value they begin with.
+    pub alone_vars: Vec<(u32, u32)> = []
+    /// Properties that `@property` calls lengths: their value is worked out where they are said.
+    pub long_vars: Vec<u32> = []
+    pub screen: Screen = Screen {}
+    entries: Vec<Entry> = [Entry { sel: 0, block: 0, next: 0, layer: 0, sheet: 0 }]
+    /// For each atom the first entry that is looked up under it.
+    heads: Vec<u32> = []
+    /// Entries that every element is asked for.
+    rest: Vec<u32> = []
+    /// For each atom the first entry that counts only below elements with that name.
+    under: Vec<u32> = []
+    layers: Vec<Layer> = [Layer { up: 0, name: 0, rank: 0 }]
+    lines: Lines = Lines {}
+    /// The sheet that is read now: 0 is that of the browser.
+    sheet: u16 = 0
+    /// For each sheet its number as the page gives it, and which blocks are its own.
+    files: Vec<File> = [File {}]
+    has_apart: bool = false
+    /// Which sheets count in which tree. Number 0: all, in the order they were read.
+    scopes: Vec<Scope> = [Scope {}]
+    scope_by: std.Map<u32, u32> = std.Map.new()
+    /// Entries for `:host`, for what stands in slots, and for parts of elements with a shadow root.
+    hosts: Vec<u32> = []
+    slotted: Vec<u32> = []
+    in_parts: Vec<u32> = []
+    lost: u64 = 0
+    /// Some length counts in heights of lines: then these are worked out first.
+    pub counts_lines: bool = false
+    /// Somewhere a length counts in letters: `ch` or `ex`.
+    pub counts_letters: bool = false
+    /// So many lines come from the browser, not from the page.
+    pub own_lines: u64 = 0
+    base: u32 = 0
+    nameless: u32 = 0
+    deep: u32 = 0
+}
+
+/// A block has a number of 20 bits; so many rules are kept.
+const MOST_BLOCKS: u64 = 500_000
+const MOST_DEEP: u32 = 32
+pub const MOST_TEXT: u64 = 1048576
+
+pub fn Sheets.weight(s: Sheets) -> u64 {
+    s.d.k.weight() + s.decls.cap() * std.mem.size_of<Decl>() + s.vars.cap() * 8 + s.blocks.cap() * std.mem.size_of<Block>() + s.sels.weigh() + s.entries.cap() * std.mem.size_of<Entry>() + s.heads.cap() * 4 + s.rest.cap() * 4 + s.under.cap() * 4 + s.d.r.src.cap() + s.d.out.cap() * std.mem.size_of<Decl>()
+}
+
+/// Where the bytes go.
+pub fn Sheets.parts(s: Sheets) -> str { "lists ${s.d.k.weight()}, lines ${s.decls.len()}/${s.decls.cap()} of ${std.mem.size_of<Decl>()}, vars ${s.vars.cap() * 8}, blocks ${s.blocks.len()}/${s.blocks.cap()} of ${std.mem.size_of<Block>()}, selectors ${s.sels.parts()}, entries ${s.entries.len()}/${s.entries.cap()} of ${std.mem.size_of<Entry>()}, heads ${(s.heads.cap() + s.under.cap() + s.rest.cap()) * 4}, text ${s.d.r.src.cap()}" }
+
+// Lines.
+
+/// The text of a value up to its end, with what it holds.
+@derive(Copy)
+priv struct Raw { from: u64, to: u64, has_var: bool }
+
+fn Reader.raw(mut r: Reader) -> Raw {
+    let (from, to, has, deep) = (r.tok.from, r.tok.from, false, 0u32)
+    while r.tok.kind != .End && (deep > 0 || !r.is_done()) {
+        let kind = r.tok.kind
+        // `<!--` is one piece.
+        if r.is_sign('<') && r.at + 3 <= r.src.len() && r.src.view_range(r.at, r.at + 3) == b"!--" { r.at += 3 }
+        if kind == .Func && looks.atoms.pick("var env", r.text()).is_some() { has = true }
+        if kind == .Func && looks.atoms.pick("sibling-index sibling-count", r.text()).is_some() { has = true; r.counts = true }
+        to = r.at
+        r.next()
+        if kind == .Open || kind == .Func { deep += 1 }
+        if kind == .Close { deep -= 1 }
+    }
+    Raw { from, to, has_var: has }
+}
+
+/// Is each `var()` in a text written as it must be: a name, and after a comma anything but a bare `!` or `;`?
+fn vars_fit(text: [u8], deep: u32) -> bool {
+    let (i, quote) = (0u64, 0u8)
+    while i < text.len {
+        let c = text[i]
+        if c == '\\' { i += 2; continue }
+        if quote != 0 { if c == quote { quote = 0 }; i += 1; continue }
+        if c == '"' || c == '\'' { quote = c; i += 1; continue }
+        if c == '/' && i + 1 < text.len && text[i + 1] == '*' { i = after_note(text, i); continue }
+        if c != '(' || i < 3 || !looks.atoms.alike(text[i - 3..i], "var") || i > 3 && is_name(text[i - 4]) { i += 1; continue }
+        let end = closing(text, i + 1)
+        let inside = text[i + 1..end]
+        i = end + 1
+        let comma: u64 = 0
+        while comma < inside.len && inside[comma] != ',' { if inside[comma] == '/' && comma + 1 < inside.len && inside[comma + 1] == '*' { comma = after_note(inside, comma) } else { comma += 1 } }
+        comma = std.num.min(comma, inside.len)
+        let name = uncovered(inside[0..comma])
+        if name.len < 3 || name[0] != '-' || name[1] != '-' { return false }
+        for x in name { if !is_name(x) && x != '\\' { return false } }
+        if comma >= inside.len { continue }
+        // The value for the case that there is none.
+        let rest = inside[comma + 1..inside.len]
+        let (k, open, q) = (0u64, 0u32, 0u8)
+        while k < rest.len {
+            let x = rest[k]
+            if x == '\\' { k += 2; continue }
+            if x == '<' && k + 4 <= rest.len && rest[k..k + 4] == b"<!--" { k += 4; continue }
+            if q != 0 { if x == q { q = 0 } } else if x == '"' || x == '\'' { q = x } else if x == '(' || x == '[' || x == '{' { open += 1 } else if x == ')' || x == ']' || x == '}' { if open == 0 { return false }; open -= 1 } else if (x == '!' || x == ';') && open == 0 { return false }
+            k += 1
+        }
+        if deep > 20 || !vars_fit(rest, deep + 1) { return false }
+    }
+    true
+}
+fn after_note(text: [u8], i: u64) -> u64 {
+    let k = i + 2
+    while k + 1 < text.len { if text[k] == '*' && text[k + 1] == '/' { return k + 2 }; k += 1 }
+    text.len
+}
+/// A text without the notes and spaces around it.
+fn uncovered(v: [u8]) -> [u8] {
+    let v = trimmed(v)
+    while v.len > 3 && v[0] == '/' && v[1] == '*' { v = trimmed(v[after_note(v, 0)..v.len]) }
+    while v.len > 3 && v[v.len - 1] == '/' && v[v.len - 2] == '*' {
+        let k = v.len - 2
+        while k > 1 && !(v[k - 2] == '/' && v[k - 1] == '*') { k -= 1 }
+        if k < 2 { return v }
+        v = trimmed(v[0..k - 2])
+    }
+    v
+}
+
+/// What follows a value: 0 nothing, 1 `!important`, 2 something wrong.
+fn Desk.ending(mut d: Desk) -> u8 {
+    if !d.r.sign('!') { return 0 }
+    if d.r.word("important") && (d.r.tok.kind == .End || d.r.tok.kind == .Close || d.r.is_sign(';')) { 1 } else { 2 }
+}
+
+/// Reads one line at the reader. False: it is none; the reader stands where it was.
+fn Desk.line(mut d: Desk, mut a: looks.atoms.Atoms, mut l: Lines) -> bool {
+    let start = d.r.place()
+    if d.r.tok.kind != .Ident { return false }
+    let is_own = d.r.text().len > 2 && d.r.text()[0] == '-' && d.r.text()[1] == '-'
+    if is_own {
+        let name = a.add(d.r.text())
+        d.r.next()
+        if !d.r.sign(':') { d.r.back(start); return false }
+        let raw = d.r.raw()
+        let v = if raw.to - raw.from > MOST_TEXT { 0u32 } else { a.add(d.r.src.view_range(raw.from, raw.to)) }
+        let end = d.ending()
+        if end == 2 || raw.has_var && !vars_fit(a.text(v), 0) { return true }
+        if end == 1 { l.strong_vars.push((name, v)) } else { l.vars.push((name, v)) }
+        return true
+    }
+    let name = a.find(d.r.text())
+    if looks.atoms.has_capitals(d.r.text()) { name = .Some(a.add_small(d.r.text())) }
+    let p = prop_of(name ?? 0)
+    d.r.next()
+    if !d.r.sign(':') { d.r.back(start); return false }
+    let .Some(p) = p else {
+        // Not known here, but still a line, unless it is a selector such as `a:hover {`.
+        while !d.r.is_done() && !(d.r.tok.kind == .Open && d.r.tok.c == '{') { d.r.skip() }
+        if d.r.tok.kind == .Open { d.r.back(start); return false }
+        if d.r.sign('!') { d.r.next() }
+        return true
+    }
+    let first = d.out.len()
+    if !d.declare(p, mut a) {
+        let raw = d.r.raw()
+        if raw.has_var && p == .Zoom { d.zooms = true }
+        if raw.has_var && raw.to - raw.from < MOST_TEXT && vars_fit(d.r.src.view_range(raw.from, raw.to), 0) { let v = a.add(d.r.src.view_range(raw.from, raw.to)); d.out.push(Decl { prop: p, val: .Later(v) }) }
+    }
+    let end = d.ending()
+    if end == 2 { d.out.truncate(first); return true }
+    let strong = end == 1
+    for i in first..d.out.len() { let x = d.out[i]; if strong { l.strong.push(x) } else { l.plain.push(x) } }
+    d.out.truncate(first)
+    true
+}
+
+/// The lines of a `style` attribute, read with the reader of `d`.
+pub fn Desk.lines(mut d: Desk, text: [u8], mut a: looks.atoms.Atoms, mut l: Lines) {
+    l.plain.clear()
+    l.strong.clear()
+    l.vars.clear()
+    l.strong_vars.clear()
+    d.r.start(text)
+    while !d.r.is_end() {
+        if d.r.sign(';') { continue }
+        if !d.line(mut a, mut l) { while !d.r.is_end() && !d.r.is_sign(';') { d.r.skip() } }
+        while !d.r.is_end() && !d.r.is_sign(';') { d.r.skip() }
+    }
+}
+
+// Rules.
+
+/// Reads a sheet. `base`: the atom of its own address, or 0. `number`: any number by which the page names it, 0 for one of the browser.
+/// `layer`: from `Import`, or 0. A sheet with the number of an old one takes its place.
+pub fn Sheets.add(mut s: Sheets, text: [u8], base: u32, number: u32, layer: u32, mut a: looks.atoms.Atoms) {
+    if number != 0 { s.drop(number) }
+    if s.files.len() > 60_000 { return }
+    s.d.r.start(text)
+    s.note_units(text)
+    s.d.base = base
+    s.base = base
+    let from = s.blocks.len().to_u32()
+    if number != 0 { s.files.push(File { number, from }) }
+    s.sheet = if number == 0 { 0 } else { (s.files.len() - 1).to_u16() }
+    s.deep = 0
+    s.rules(.None, layer, 0, false, mut a)
+    s.files[s.sheet.to_u64()].to = s.blocks.len().to_u32()
+    if number == 0 { s.own_lines = s.decls.len() }
+    s.d.r.start(b"")
+    // Where the number is named already the new text takes the place of the old one.
+    for k in 1u64..s.scopes.len() {
+        if !s.scopes[k].numbers.contains(number) { continue }
+        let (root, numbers) = (s.scopes[k].root, s.scopes[k].numbers.view_of().to_vec())
+        s.set_order(root, numbers.view_of())
+    }
+}
+
+/// This sheet belongs to a picture: it counts only where `set_order` names it.
+pub fn Sheets.set_apart(mut s: Sheets, number: u32) { s.has_apart = true; for i in 1u64..s.files.len() { if s.files[i].number == number { s.files[i].apart = true } } }
+
+/// How many sheets of the page were read.
+pub fn Sheets.count(s: Sheets) -> u32 { (s.files.len() - 1).to_u32() }
+
+/// Forgets a sheet. Its rules stay in memory until `has_waste` says that everything should be read again.
+pub fn Sheets.drop(mut s: Sheets, number: u32) {
+    for i in 1u64..s.files.len() {
+        if s.files[i].number != number || s.files[i].gone { continue }
+        s.files[i].gone = true
+        s.lost += (s.files[i].to - s.files[i].from).to_u64()
+        // It also leaves the list that `block_at` searches, which must stay in order.
+        for k in 1u64..s.scopes.len() { if i < s.scopes[k].order.len() { s.scopes[k].order[i] = NOWHERE; s.scopes[k].files.retain({ f => f.to_u64() != i }) } }
+    }
+}
+
+/// More rules are gone than are left: whoever has the texts should make new `Styles` and add them again.
+pub fn Sheets.has_waste(s: Sheets) -> bool { s.lost > 2000 && s.lost * 2 > s.blocks.len() }
+
+/// Says which sheets count in the tree with this root, and in which order. Sheets that are not named do not count there. A number may be named before its sheet is there.
+pub fn Sheets.set_order(mut s: Sheets, root: u32, numbers: [u32]) {
+    let x = Scope { root, numbers: numbers.to_vec(), order: Vec.filled(s.files.len(), NOWHERE) }
+    let next = s.files[0].to
+    x.order[0] = 0
+    x.files.push(0)
+    for n in numbers {
+        for i in 1u64..s.files.len() {
+            if s.files[i].number != n || s.files[i].gone || x.order[i] != NOWHERE { continue }
+            x.order[i] = next
+            x.files.push(i.to_u16())
+            next += s.files[i].to - s.files[i].from
+        }
+    }
+    if s.scope_by.lookup(root) is .Some(k) { s.scopes[k.to_u64()] = x } else {
+        s.scope_by.insert(root, s.scopes.len().to_u32())
+        s.scopes.push(x)
+    }
+}
+
+/// A document without an order of its own takes all sheets, a shadow root none but that of the browser.
+fn Sheets.scope_of(s: Sheets, root: u32) -> u64 { (s.scope_by.lookup(root) ?? 0).to_u64() }
+
+/// The number of a block among those that count in a tree, or `NOWHERE`.
+@inline
+fn Sheets.place_in(s: Sheets, scope: u64, sheet: u16, block: u32) -> u32 {
+    let i = sheet.to_u64()
+    if scope == 0 { return if (s.lost != 0 && s.files[i].gone) || (s.has_apart && s.files[i].apart) { NOWHERE } else { block } }
+    let from = if i < s.scopes[scope].order.len() { s.scopes[scope].order[i] } else { NOWHERE }
+    if from == NOWHERE { NOWHERE } else if i == 0 { block } else { from + (block - s.files[i].from) }
+}
+
+/// The block behind such a number.
+fn Sheets.block_at(s: Sheets, scope: u64, place: u32) -> u32 {
+    if scope == 0 || place < s.files[0].to { return place }
+    let (a, b) = (0u64, s.scopes[scope].files.len())
+    while b - a > 1 {
+        let m = (a + b) / 2
+        if s.scopes[scope].order[s.scopes[scope].files[m].to_u64()] <= place { a = m } else { b = m }
+    }
+    let i = s.scopes[scope].files[a].to_u64()
+    s.files[i].from + (place - s.scopes[scope].order[i])
+}
+
+/// Notes whether some length counts in lines (`lh`) or in letters (`ch`, `ex`), which costs more later.
+fn Sheets.note_units(mut s: Sheets, text: [u8]) {
+    for i in 2u64..text.len {
+        let c = text[i]
+        if c != 'h' && c != 'x' { continue }
+        let b = text[i - 1]
+        if b != 'l' && b != 'c' && b != 'e' { continue }
+        let k = if b == 'l' && i > 2 && text[i - 2] == 'r' { i - 3 } else { i - 2 }
+        if text[k] < '0' || text[k] > '9' { continue }
+        if b == 'l' { s.counts_lines = true } else { s.counts_letters = true }
+    }
+}
+
+/// The sheets that a sheet asks for at its beginning.
+pub fn Sheets.imports(mut s: Sheets, text: [u8], base: u32, mut a: looks.atoms.Atoms) -> Vec<Import> {
+    let out: Vec<Import> = []
+    s.d.r.start(text)
+    s.d.base = base
+    while s.d.r.tok.kind == .At {
+        let is_import = looks.atoms.alike(s.d.r.text(), "import")
+        if !is_import && looks.atoms.pick("charset layer", s.d.r.text()).is_none() { break }
+        s.d.r.next()
+        if is_import {
+            let kind = s.d.r.tok.kind
+            if s.d.r.is_func("url") { s.d.r.next() }
+            let address = if s.d.r.tok.kind == .Url || s.d.r.tok.kind == .Text { s.d.address(s.d.r.text(), mut a) } else { 0u32 }
+            s.d.r.next()
+            if kind == .Func { let _ = s.d.r.close() }
+            let layer: u32 = 0
+            if s.d.r.word("layer") { layer = s.fresh_layer(0) } else if s.d.r.is_func("layer") { s.d.r.next(); layer = s.layer_name(0, mut a); let _ = s.d.r.close() }
+            let fits = true
+            if s.d.r.is_func("supports") { s.d.r.next(); 
+                // A line may stand here without brackets of its own.
+                if s.d.r.tok.kind == .Ident && !s.d.r.is_word("not") { fits = s.d.is_known(mut a) } else { fits = s.supports(mut a, 0) }
+                s.d.r.leave()
+            }
+            if !s.d.r.is_sign(';') && !s.d.r.is_end() { fits = s.media() && fits }
+            if fits && address != 0 && out.len() < 60 { out.push(Import { address, layer }) }
+        } else {
+            // The order of layers counts from where they are first named.
+            while !s.d.r.is_end() && !s.d.r.is_sign(';') && s.d.r.tok.kind != .Open { if s.d.r.tok.kind == .Ident { let _ = s.layer_name(0, mut a) } else { s.d.r.skip() } }
+            if s.d.r.tok.kind == .Open { break }
+        }
+        while !s.d.r.is_end() && !s.d.r.is_sign(';') { s.d.r.skip() }
+        let _ = s.d.r.sign(';')
+    }
+    s.d.r.start(b"")
+    out
+}
+
+fn Sheets.fresh_layer(mut s: Sheets, up: u32) -> u32 { s.nameless += 1; s.layer(up, 0x80000000 | s.nameless) }
+
+fn Sheets.layer(mut s: Sheets, up: u32, name: u32) -> u32 {
+    for i in 1u64..s.layers.len() { if s.layers[i].up == up && s.layers[i].name == name { return i.to_u32() } }
+    if s.layers.len() > 4000 { return up }
+    s.layers.push(Layer { up, name, rank: 0 })
+    (s.layers.len() - 1).to_u32()
+}
+
+/// A name such as `base.buttons`.
+fn Sheets.layer_name(mut s: Sheets, up: u32, mut a: looks.atoms.Atoms) -> u32 {
+    let at = up
+    while s.d.r.tok.kind == .Ident {
+        at = s.layer(at, a.add(s.d.r.text()))
+        s.d.r.next()
+        if s.d.r.tok.spaced || !s.d.r.sign('.') { break }
+    }
+    at
+}
+
+/// Rules up to the end, or to the bracket that closes this block. `up`: the selectors around, for rules inside of rules.
+fn Sheets.rules(mut s: Sheets, up: Option<(u32, u32)>, layer: u32, ask: u32, inner: bool, mut a: looks.atoms.Atoms) {
+    s.deep += 1
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); if inner { break }; continue }
+        if s.d.r.tok.kind == .At { s.at_rule(up, layer, ask, mut a); continue }
+        if s.d.r.sign(';') { continue }
+        // The signs of a comment in HTML, from the days when browsers did not know style sheets.
+        if s.d.r.is_sign('<') { s.d.r.next(); if s.d.r.sign('!') { s.d.r.next() }; continue }
+        if s.d.r.is_word("--") { s.d.r.next(); let _ = s.d.r.sign('>'); continue }
+        s.rule(up, layer, ask, mut a)
+    }
+    s.deep -= 1
+}
+
+fn Sheets.rule(mut s: Sheets, up: Option<(u32, u32)>, layer: u32, ask: u32, mut a: looks.atoms.Atoms) {
+    let found: Vec<u32> = []
+    let ok = (try s.sels.read(mut s.d.r, mut a, mut found, up, false, false, 0)).ok().is_some()
+    if !ok || s.d.r.tok.kind != .Open || s.deep > MOST_DEEP {
+        while !s.d.r.is_end() && !(s.d.r.tok.kind == .Open && s.d.r.tok.c == '{') { if s.d.r.tok.kind == .Close && s.d.r.tok.c == '}' { return }; if up.is_some() && s.d.r.is_sign(';') { return }; s.d.r.skip() }
+        s.d.r.skip()
+        return
+    }
+    s.d.r.next()
+    s.body(found.view_of(), layer, ask, mut a)
+}
+
+/// The inside of a rule for these selectors.
+fn Sheets.body(mut s: Sheets, sels: [u32], layer: u32, ask: u32, mut a: looks.atoms.Atoms) {
+    let list: Option<(u32, u32)> = .None
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); break }
+        if s.d.r.sign(';') { continue }
+        if s.d.r.tok.kind == .Ident {
+            if s.lines.plain.len() + s.lines.strong.len() + s.lines.vars.len() + s.lines.strong_vars.len() >= MOST_LINES { s.flush(sels, layer, ask) }
+            if s.d.line(mut a, mut s.lines) {
+                while !s.d.r.is_end() && !s.d.r.is_sign(';') && !(s.d.r.tok.kind == .Close && s.d.r.tok.c == '}') { if s.d.r.tok.kind == .Close { s.d.r.next() } else { s.d.r.skip() } }
+                continue
+            }
+        }
+        // A rule inside of this one: what stood before it comes before it.
+        s.flush(sels, layer, ask)
+        if list.is_none() { list = .Some(s.sels.keep(sels)) }
+        s.deep += 1
+        if s.d.r.tok.kind == .At { s.at_rule(list, layer, ask, mut a) } else { s.rule(list, layer, ask, mut a) }
+        s.deep -= 1
+    }
+    s.flush(sels, layer, ask)
+}
+
+/// Ends a block: its lines belong to all of these selectors.
+fn Sheets.flush(mut s: Sheets, sels: [u32], layer: u32, ask: u32) {
+    let empty = s.lines.plain.len() + s.lines.strong.len() + s.lines.vars.len() + s.lines.strong_vars.len() == 0
+    if empty || s.blocks.len() >= MOST_BLOCKS || s.entries.len() > 4_000_000 { s.clear_lines(); return }
+    let b = Block { at: s.decls.len().to_u32(), var_at: s.vars.len().to_u32(), base: s.base, ask: ask.to_u16() }
+    for d in s.lines.plain { s.decls.push(d); if looks_up(d) { b.looks_up = true } }
+    b.plain = s.lines.plain.len().to_u16()
+    for d in s.lines.strong { s.decls.push(d); if looks_up(d) { b.looks_up = true } }
+    b.strong = s.lines.strong.len().to_u16()
+    for v in s.lines.vars { s.vars.push(v) }
+    b.vars = s.lines.vars.len().to_u16()
+    for v in s.lines.strong_vars { s.vars.push(v) }
+    b.strong_vars = s.lines.strong_vars.len().to_u16()
+    s.clear_lines()
+    let block = s.blocks.len().to_u32()
+    s.blocks.push(b)
+    let keys: Vec<u32> = []
+    for sel in sels {
+        if s.sels.all[sel.to_u64()].pseudo == OTHER { continue }
+        let special = s.sels.special(sel)
+        if special != 0 {
+            let e = s.entries.len().to_u32()
+            s.entries.push(Entry { sel, block, layer: layer.to_u16(), sheet: s.sheet, next: 0 })
+            if special == 1 { s.hosts.push(e) } else if special == 2 { s.slotted.push(e) } else { s.in_parts.push(e) }
+            continue
+        }
+        keys.clear()
+        let wait = s.sels.waits(sel)
+        if !s.sels.keys(sel, wait != 0, mut keys) {
+            if wait != 0 {
+                let k = wait.to_u64()
+                while s.under.len() <= k { s.under.push(0) }
+                let next = s.under[k]
+                s.under[k] = s.entries.len().to_u32()
+                s.entries.push(Entry { sel, block, layer: layer.to_u16(), sheet: s.sheet, next })
+                continue
+            }
+            s.rest.push(s.entries.len().to_u32())
+            s.entries.push(Entry { sel, block, layer: layer.to_u16(), sheet: s.sheet, next: 0 })
+            continue
+        }
+        for key in keys {
+            let k = key.to_u64()
+            while s.heads.len() <= k { s.heads.push(0) }
+            let next = s.heads[k]
+            s.heads[k] = s.entries.len().to_u32()
+            s.entries.push(Entry { sel, block, layer: layer.to_u16(), sheet: s.sheet, next })
+        }
+    }
+}
+
+fn looks_up(d: Decl) -> bool { (d.val == Val.Inherit && !is_passed_on(d.prop)) || d.val is .Later(_) }
+
+fn Sheets.clear_lines(mut s: Sheets) { s.lines.plain.clear(); s.lines.strong.clear(); s.lines.vars.clear(); s.lines.strong_vars.clear() }
+
+const AT_RULES: str = "media supports layer container font-face property import charset namespace scope starting-style font-feature-values keyframes -webkit-keyframes"
+/// Kinds of other shapes of letters that have names.
+pub const ALTERNATES: str = "stylistic styleset character-variant swash ornaments annotation"
+
+/// What a name for other shapes means in the fonts of a family; one for each number.
+@derive(Copy)
+pub struct Named { pub family: u32, pub kind: u8, pub name: u32, pub value: u8 }
+
+fn Sheets.at_rule(mut s: Sheets, up: Option<(u32, u32)>, layer: u32, ask: u32, mut a: looks.atoms.Atoms) {
+    let n = looks.atoms.pick(AT_RULES, s.d.r.text()) ?? 255
+    s.d.r.next()
+    let (go, layer, ask) = (false, layer, ask)
+    match n {
+        0 => go = s.media()
+        1 => go = s.supports(mut a, 0)
+        2 => {
+            if s.d.r.tok.kind == .Open { layer = s.fresh_layer(layer) } else {
+                let first = s.layer_name(layer, mut a)
+                while s.d.r.sign(',') { let _ = s.layer_name(layer, mut a) }
+                layer = first
+            }
+            go = true
+        }
+        3 => {
+            let name = if s.d.r.tok.kind == .Ident && !s.d.r.is_word("not") { let x = a.add(s.d.r.text()); s.d.r.next(); x } else { 0u32 }
+            let from = s.d.r.tok.from
+            while !s.d.r.is_end() && s.d.r.tok.c != '{' { s.d.r.skip() }
+            let text = a.add(s.d.r.src.view_range(from, s.d.r.tok.from))
+            if s.asks.len() < 60_000 { s.asks.push(Ask { name, text, around: ask }); ask = s.asks.len().to_u32() }
+            go = true
+        }
+        4 if s.d.r.tok.kind == .Open => { s.d.r.next(); s.font_face(mut a); return }
+        5 => {
+            let name = a.add(s.d.r.text())
+            s.d.r.next()
+            if s.d.r.tok.kind == .Open { s.d.r.next(); s.property(name, mut a); return }
+        }
+        12 | 13 => {
+            let name = a.add(s.d.r.text())
+            let good = s.d.r.tok.kind == .Ident || s.d.r.tok.kind == .Text
+            s.d.r.next()
+            if good && s.d.r.tok.kind == .Open { s.d.r.next(); s.keyframes(name, mut a); return }
+        }
+        9 => {
+            let old = s.sels.within
+            if (try s.sels.enter_scope(mut s.d.r, mut a)).ok().is_some() && s.d.r.tok.kind == .Open && s.deep <= MOST_DEEP {
+                s.d.r.next()
+                s.rules(.None, layer, ask, true, mut a)
+                s.sels.within = old
+                return
+            }
+            s.sels.within = old
+        }
+        11 => if (try s.d.families(mut a)).ok() is .Some(v) { if s.d.r.tok.kind == .Open { s.d.r.next(); s.feature_values(as_text(v), mut a); return } }
+        _ => {}
+    }
+    while !s.d.r.is_end() && !s.d.r.is_sign(';') && !(s.d.r.tok.kind == .Open && s.d.r.tok.c == '{') { if s.d.r.tok.kind == .Close && s.d.r.tok.c == '}' { return }; s.d.r.skip() }
+    if s.d.r.sign(';') || s.d.r.is_end() { return }
+    if !go || s.deep > MOST_DEEP { s.d.r.skip(); return }
+    s.d.r.next()
+    if up is .Some(l) {
+        // Lines stand here directly, for the selectors around.
+        let sels: Vec<u32> = []
+        for i in l.0.to_u64()..(l.0 + l.1).to_u64() { sels.push(s.sels.lists[i]) }
+        s.deep += 1
+        s.body(sels.view_of(), layer, ask, mut a)
+        s.deep -= 1
+    } else { s.rules(up, layer, ask, true, mut a) }
+}
+
+/// Goes to the end of a line such as `src: ..;`.
+/// The inside of `@keyframes`.
+fn Sheets.keyframes(mut s: Sheets, name: u32, mut a: looks.atoms.Atoms) {
+    s.frame_rules += 1
+    let first = s.frames.len()
+    // An empty one still hides an older one with its name.
+    // The block before it says where it stands, if that is one of the same sheet.
+    let block = std.num.max(std.num.min(s.blocks.len() - 1, MOST_BLOCKS).to_u32(), s.files[s.sheet.to_u64()].from)
+    s.frames.push(Frame { name, rule: s.frame_rules, sheet: s.sheet, block, at: -1.0 })
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); break }
+        let at: Vec<f32> = []
+        let good = true
+        while !s.d.r.is_end() && s.d.r.tok.kind != .Open && s.d.r.tok.kind != .Close {
+            if s.d.r.word("from") { at.push(0.0) } else if s.d.r.word("to") { at.push(1.0) } else if s.d.r.tok.kind == .Percent && s.d.r.tok.num >= 0.0 && s.d.r.tok.num <= 100.0 { at.push(s.d.r.tok.num / 100.0); s.d.r.next() } else if !s.d.r.sign(',') { good = false; s.d.r.skip() }
+        }
+        if s.d.r.tok.kind != .Open { continue }
+        s.d.r.next()
+        while !s.d.r.is_end() && s.d.r.tok.kind != .Close {
+            if s.d.r.sign(';') { continue }
+            if !s.d.line(mut a, mut s.lines) { s.d.r.skip() }
+            while !s.d.r.is_end() && !s.d.r.is_sign(';') && s.d.r.tok.kind != .Close { s.d.r.skip() }
+        }
+        s.d.r.next()
+        // What is important does not count here.
+        s.lines.strong.clear()
+        s.lines.strong_vars.clear()
+        let block = s.blocks.len()
+        s.flush([], 0, 0)
+        if !good || s.blocks.len() == block || s.frames.len() - first > 200 { continue }
+        for x in at { s.frames.push(Frame { name, rule: s.frame_rules, sheet: s.sheet, block: block.to_u32(), at: x }) }
+    }
+}
+
+fn Reader.end_line(mut r: Reader) { while !r.is_end() && !r.is_sign(';') && r.tok.kind != .Close { r.skip() }; let _ = r.sign(';') }
+
+fn Sheets.font_face(mut s: Sheets, mut a: looks.atoms.Atoms) {
+    let f = Face { family: 0, sources: [], from: 400.0, to: 400.0, italic: false, letters: [] }
+    let late = false
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); break }
+        let n = if s.d.r.tok.kind == .Ident { looks.atoms.pick("font-family font-style font-weight src unicode-range size-adjust ascent-override descent-override line-gap-override font-feature-settings font-display", s.d.r.text()) ?? 99 } else { 99 }
+        s.d.r.next()
+        if !s.d.r.sign(':') { s.d.r.end_line(); continue }
+        match n {
+            0 => if (try s.d.families(mut a)).ok() is .Some(v) { f.family = as_text(v) }
+            1 => f.italic = !s.d.r.is_word("normal")
+            2 => {
+                f.open = false
+                f.from = s.face_weight(400.0)
+                f.to = s.face_weight(f.from)
+            }
+            3 => while !s.d.r.is_done() {
+                let is_url = s.d.r.is_func("url")
+                if is_url { s.d.r.next() }
+                if s.d.r.tok.kind == .Url || (is_url && s.d.r.tok.kind == .Text) { if f.sources.len() < 20 { let x = s.d.address(s.d.r.text(), mut a); f.sources.push(x) } }
+                if is_url { s.d.r.leave() } else { s.d.r.skip() }
+                while !s.d.r.is_done() && !s.d.r.is_sign(',') { s.d.r.skip() }
+                let _ = s.d.r.sign(',')
+            }
+            4 => {
+                let from = s.d.r.tok.from
+                while !s.d.r.is_done() { s.d.r.skip() }
+                letter_ranges(s.d.r.src.view_range(from, s.d.r.tok.from), mut f.letters)
+            }
+            5 | 6 | 7 | 8 => if s.d.r.tok.kind == .Percent && s.d.r.tok.num >= 0.0 && s.d.r.tok.num < 10000.0 { let v = s.d.r.tok.num / 100.0; if n == 5 { f.scale = v } else { f.sides[n.to_u64() - 6] = v } }
+            // An `optional` font counts only if it is there at once, which it is not on a first visit.
+            10 => late = s.d.r.is_word("optional")
+            9 => if (try s.d.features(mut a)).ok() is .Some(v) { f.switches = as_text(v) }
+            _ => {}
+        }
+        s.d.r.end_line()
+    }
+    // One that lies in the page itself, or is asked for by it, is there at once.
+    if late && f.sources.len() > 0 { late = s.d.base != 0 && !a.text(f.sources[0]).starts_with(b"data:") }
+    if !late && f.family != 0 && f.sources.len() > 0 && s.faces.len() < 5000 { s.faces.push(f) }
+}
+
+/// `@styleset { name: 2 }` and the like, for the families `list`.
+fn Sheets.feature_values(mut s: Sheets, list: u32, mut a: looks.atoms.Atoms) {
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); break }
+        let kind = if s.d.r.tok.kind == .At { looks.atoms.pick(ALTERNATES, s.d.r.text()) } else { Option.None<u8> }
+        s.d.r.next()
+        if s.d.r.tok.kind != .Open { continue }
+        s.d.r.next()
+        while !s.d.r.is_end() && s.d.r.tok.kind != .Close {
+            let name = a.add(s.d.r.text())
+            s.d.r.next()
+            if s.d.r.sign(':') { while s.d.r.tok.kind == .Num { if kind is .Some(k) { if s.named.len() < 5000 { s.named.push(Named { family: list, kind: k, name, value: std.f32.clamp(s.d.r.tok.num, 0.0, 70.0).to_u8() }) } }; s.d.r.next() } }
+            s.d.r.end_line()
+        }
+        if s.d.r.tok.kind == .Close { s.d.r.next() }
+    }
+}
+
+fn Sheets.face_weight(mut s: Sheets, old: f32) -> f32 {
+    if s.d.r.plain_number() is .Some(v) { return std.f32.clamp(v, 1.0, 1000.0) }
+    match s.d.r.pick("normal bold") { .Some(0) => 400.0, .Some(_) => 700.0, .None => old }
+}
+
+/// `U+0-FF, U+4??`: pairs of first and last.
+fn letter_ranges(text: [u8], mut out: Vec<(u32, u32)>) {
+    let i: u64 = 0
+    while i < text.len && out.len() < 1000 {
+        if (text[i] | 32) != 'u' { i += 1; continue }
+        i += 2
+        let (low, high, n) = (0u32, 0u32, 0u32)
+        while i < text.len && n < 6 && (hex(text[i]) < 16 || text[i] == '?') { let h = hex(text[i]); low = low << 4 | (if h == 16 { 0 } else { h }); high = high << 4 | (if h == 16 { 15 } else { h }); i += 1; n += 1 }
+        if i < text.len && text[i] == '-' {
+            i += 1
+            high = 0
+            n = 0
+            while i < text.len && n < 6 && hex(text[i]) < 16 { high = high << 4 | hex(text[i]); i += 1; n += 1 }
+        }
+        out.push((low, high))
+    }
+}
+
+fn Sheets.property(mut s: Sheets, name: u32, mut a: looks.atoms.Atoms) {
+    let (alone, value) = (false, 0xFFFFFFFFu32)
+    while !s.d.r.is_end() {
+        if s.d.r.tok.kind == .Close { s.d.r.next(); break }
+        let is_first = s.d.r.is_word("initial-value")
+        let passes = s.d.r.is_word("inherits")
+        let is_syntax = s.d.r.is_word("syntax")
+        s.d.r.next()
+        if passes && s.d.r.sign(':') { alone = s.d.r.is_word("false") }
+        if is_syntax && s.d.r.sign(':') {
+            let raw = s.d.r.raw()
+            let v = s.d.r.src.view_range(raw.from, raw.to)
+            if v.len > 7 && v.len < 24 && looks.atoms.alike(v[1..8], "<length") && s.long_vars.len() < 5000 { s.long_vars.push(name) }
+        }
+        if is_first && s.d.r.sign(':') {
+            let raw = s.d.r.raw()
+            let v = a.add(s.d.r.src.view_range(raw.from, raw.to))
+            s.first_vars.push((name, v))
+            value = v
+        }
+        s.d.r.end_line()
+    }
+    if alone && s.alone_vars.len() < 5000 { s.alone_vars.push((name, value)) }
+}
+
+// Conditions.
+
+/// `not`, `and` and `or` around single conditions in brackets. `kind`: 0 for the screen, 1 for what is known here, 2 for a container.
+fn Desk.condition(mut d: Desk, kind: u8, size: Screen, em: f32, mut a: looks.atoms.Atoms, mut sels: Selectors, deep: u32) -> bool {
+    if d.r.word("not") { return !d.condition_part(kind, size, em, mut a, mut sels, deep) }
+    let all = d.condition_part(kind, size, em, mut a, mut sels, deep)
+    loop {
+        if d.r.word("and") { all = d.condition_part(kind, size, em, mut a, mut sels, deep) && all } else if d.r.word("or") { all = d.condition_part(kind, size, em, mut a, mut sels, deep) || all } else { return all }
+    }
+    all
+}
+
+fn Desk.condition_part(mut d: Desk, kind: u8, size: Screen, em: f32, mut a: looks.atoms.Atoms, mut sels: Selectors, deep: u32) -> bool {
+    if d.r.tok.kind == .Func {
+        let is_selector = kind == 1 && d.r.is_func("selector")
+        d.r.next()
+        let found: Vec<u32> = []
+        let ok = is_selector && (try sels.read(mut d.r, mut a, mut found, .None, false, false, 0)).ok().is_some() && d.r.tok.kind == .Close
+        d.r.leave()
+        return ok
+    }
+    if d.r.tok.kind != .Open || d.r.tok.c != '(' || deep > 20 { d.r.skip(); return false }
+    d.r.next()
+    let ok = if (d.r.tok.kind == .Open && d.r.tok.c == '(') || d.r.is_word("not") || d.r.tok.kind == .Func && kind == 1 { d.condition(kind, size, em, mut a, mut sels, deep + 1) } else if kind == 1 { d.is_known(mut a) } else { d.feature(size, em) ?? false }
+    d.r.leave()
+    ok
+}
+
+/// Things only drawn plainer here, but that a page may expect of a browser of today.
+const PLAINER: str = "backdrop-filter -webkit-backdrop-filter scrollbar-gutter text-box"
+
+/// Browsers of today know these; what they do is left out here, and nothing stands elsewhere without them.
+const HARMLESS: str = "scroll-snap-align scroll-snap-type scroll-snap-stop scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-padding-top scroll-timeline-axis view-timeline-axis animation-composition overscroll-behavior overscroll-behavior-x overscroll-behavior-y view-transition-name touch-action user-select -webkit-user-select will-change caret-color accent-color color-scheme resize scrollbar-width scrollbar-color overflow-anchor -webkit-tap-highlight-color image-rendering print-color-adjust -webkit-print-color-adjust forced-color-adjust font-optical-sizing font-synthesis transition-behavior text-underline-position"
+
+fn Desk.is_known(mut d: Desk, mut a: looks.atoms.Atoms) -> bool {
+    if d.r.tok.kind != .Ident { return false }
+    let own = d.r.text().len > 2 && d.r.text()[0] == '-' && d.r.text()[1] == '-'
+    let plainer = looks.atoms.pick(PLAINER, d.r.text()).is_some()
+    let harmless = looks.atoms.pick(HARMLESS, d.r.text()).is_some()
+    let p = prop_of(a.add_small(d.r.text()))
+    d.r.next()
+    if !d.r.sign(':') { return false }
+    if own { return true }
+    if harmless {
+        if d.r.tok.kind != .Ident && d.r.tok.kind != .Num && d.r.tok.kind != .Dim && d.r.tok.kind != .Func { return false }
+        let _ = d.r.raw()
+        return d.ending() != 2
+    }
+    if plainer { return false }
+    let .Some(p) = p else { return false }
+    let first = d.out.len()
+    let place = d.r.place()
+    let ok = d.declare(p, mut a)
+    d.out.truncate(first)
+    if ok { return d.ending() != 2 }
+    d.r.back(place)
+    let raw = d.r.raw()
+    raw.has_var && vars_fit(d.r.src.view_range(raw.from, raw.to), 0) && d.ending() != 2
+}
+
+fn Sheets.supports(mut s: Sheets, mut a: looks.atoms.Atoms, deep: u32) -> bool { let screen = s.screen; s.d.condition(1, screen, 16.0, mut a, mut s.sels, deep) }
+
+/// Does a list of media queries fit this screen?
+fn Sheets.media(mut s: Sheets) -> bool {
+    let lost = looks.atoms.Atoms.with_seed(1)
+    let screen = s.screen
+    s.d.media(screen, mut lost, mut s.sels)
+}
+
+fn Desk.media(mut d: Desk, screen: Screen, mut a: looks.atoms.Atoms, mut sels: Selectors) -> bool {
+    if d.r.is_done() || d.r.tok.c == '{' { return true }
+    let any = false
+    loop {
+        let start = d.r.place()
+        let not = d.r.word("not")
+        if !not { let _ = d.r.word("only") }
+        if d.r.tok.kind == .Ident {
+            let fits = d.r.is_word("all") || d.r.is_word("screen")
+            d.r.next()
+            while d.r.word("and") { fits = (if d.r.word("not") { !d.condition_part(0, screen, 16.0, mut a, mut sels, 0) } else { d.condition_part(0, screen, 16.0, mut a, mut sels, 0) }) && fits }
+            if fits != not { any = true }
+        } else {
+            d.r.back(start)
+            if d.condition(0, screen, 16.0, mut a, mut sels, 0) { any = true }
+        }
+        while !d.r.is_done() && !d.r.is_sign(',') && !(d.r.tok.kind == .Open && d.r.tok.c == '{') { d.r.skip() }
+        if !d.r.sign(',') { break }
+    }
+    any
+}
+
+/// The same for a text alone: `matchMedia` and the attribute `media`.
+pub fn media_fits(text: [u8], screen: Screen) -> bool {
+    let d = Desk.new()
+    d.r.start(text)
+    let a = looks.atoms.Atoms.with_seed(1)
+    let sels = Selectors {}
+    d.media(screen, mut a, mut sels)
+}
+
+const FEATURES: str = "width height device-width device-height inline-size block-size aspect-ratio device-aspect-ratio resolution -webkit-device-pixel-ratio device-pixel-ratio color color-index monochrome grid"
+
+fn known_feature(name: [u8], s: Screen) -> Option<f32> {
+    match looks.atoms.pick(FEATURES, name) {
+        .Some(0 | 2 | 4) => .Some(s.w), .Some(1 | 3 | 5) => .Some(s.h), .Some(6 | 7) => .Some(if s.h > 0.0 { s.w / s.h } else { 0.0 })
+        .Some(8 | 9 | 10) => .Some(s.scale), .Some(11) => .Some(8.0), .Some(_) => .Some(0.0), .None => .None
+    }
+}
+
+/// A length in points, or a number, or two with a stroke between them.
+fn Desk.size_of_feature(mut d: Desk, s: Screen, em: f32) -> Option<f32> {
+    if d.r.tok.kind == .Dim && looks.atoms.pick("dpi dppx x dpcm", d.r.text()) is .Some(n) { let v = d.r.tok.num; d.r.next(); return .Some(if n == 0 { v / 96.0 } else { v }) }
+    if d.r.tok.kind == .Num {
+        let v = d.r.tok.num
+        d.r.next()
+        if d.r.sign('/') { let w = d.r.plain_number() ?? 1.0; return .Some(if w > 0.0 { v / w } else { 0.0 }) }
+        return .Some(v)
+    }
+    let mark = d.k.mark()
+    let to = Store {}
+    let r: Option<f32> = if d.maybe() is .Some(l) { .Some(to.points(l.settle(Units { em, w: s.w, h: s.h }, d.k, mut to), 0.0)) } else { .None }
+    d.k.cut(mark)
+    r
+}
+
+/// `<`, `<=` and so on: whether less is asked, whether the same is fine, and whether only the same.
+fn Desk.compare(mut d: Desk) -> Option<(bool, bool, bool)> {
+    if d.r.sign('=') { return .Some((false, true, true)) }
+    let less = d.r.is_sign('<')
+    if !less && !d.r.is_sign('>') { return .None }
+    d.r.next()
+    .Some((less, d.r.sign('='), false))
+}
+
+fn holds(a: f32, c: (bool, bool, bool), b: f32) -> bool { (c.1 && std.f32.abs(a - b) < 0.001) || (!c.2 && (if c.0 { a < b } else { a > b })) }
+
+fn Desk.feature(mut d: Desk, s: Screen, em: f32) -> Option<bool> {
+    if d.r.tok.kind != .Ident {
+        let .Some(a) = d.size_of_feature(s, em) else { return .None }
+        let .Some(c) = d.compare() else { return .None }
+        if d.r.tok.kind != .Ident { return .None }
+        let .Some(v) = known_feature(d.r.text(), s) else { return .None }
+        d.r.next()
+        let fits = holds(a, c, v)
+        if d.r.is_done() { return .Some(fits) }
+        let .Some(c) = d.compare() else { return .None }
+        let .Some(b) = d.size_of_feature(s, em) else { return .None }
+        return .Some(fits && holds(v, c, b))
+    }
+    let name = looks.atoms.small(d.r.text())
+    d.r.next()
+    let n: [u8] = name.view_of()
+    if d.r.is_done() {
+        if known_feature(n, s) is .Some(v) { return .Some(v != 0.0) }
+        if looks.atoms.pick("hover any-hover", n).is_some() { return .Some(!s.touch) }
+        if looks.atoms.alike(n, "prefers-reduced-motion") { return .Some(s.still) }
+        return .Some(looks.atoms.pick("pointer any-pointer update color-gamut", n).is_some() || (s.scripts && looks.atoms.alike(n, "scripting")))
+    }
+    if !d.r.sign(':') {
+        let .Some(v) = known_feature(n, s) else { return .None }
+        let .Some(c) = d.compare() else { return .None }
+        let .Some(b) = d.size_of_feature(s, em) else { return .None }
+        return .Some(holds(v, c, b))
+    }
+    // `min-` and `max-` may stand behind `-webkit-`.
+    let (way, plain) = (0u32, n)
+    if n.len > 4 && (looks.atoms.equal(n[0..4], "min-") || looks.atoms.equal(n[0..4], "max-")) { way = if n[1] == 'i' { 1 } else { 2 }; plain = n[4..n.len] }
+    if looks.atoms.alike(n, "-webkit-min-device-pixel-ratio") { way = 1; plain = b"device-pixel-ratio" }
+    if looks.atoms.alike(n, "-webkit-max-device-pixel-ratio") { way = 2; plain = b"device-pixel-ratio" }
+    if known_feature(plain, s) is .Some(v) {
+        let .Some(than) = d.size_of_feature(s, em) else { return .None }
+        return .Some(if way == 1 { v >= than - 0.001 } else if way == 2 { v <= than + 0.001 } else { std.f32.abs(v - than) < 0.001 })
+    }
+    if d.r.tok.kind != .Ident { return .None }
+    let ask = looks.atoms.pick("orientation prefers-color-scheme prefers-reduced-motion prefers-contrast prefers-reduced-transparency prefers-reduced-data hover any-hover pointer any-pointer scripting display-mode update color-gamut forced-colors inverted-colors", n) ?? 255
+    let wanted: str = match ask {
+        0 => if s.h >= s.w { "portrait" } else { "landscape" }, 1 => if s.dark { "dark" } else { "light" }, 2 => if s.still { "reduce" } else { "no-preference" }, 3 | 4 | 5 => "no-preference"
+        6 | 7 => if s.touch { "none" } else { "hover" }, 8 | 9 => if s.touch { "coarse" } else { "fine" }
+        10 => if s.scripts { "enabled" } else { "none" }, 11 => "browser", 12 => "fast", 13 => "srgb", 14 | 15 => "none", _ => ""
+    }
+    let fits = d.r.is_word(wanted)
+    d.r.next()
+    .Some(fits)
+}
+
+/// Gives back room that a list does not use.
+fn trim<T: Copy>(mut v: Vec<T>) { if v.cap() > v.len() + v.len() / 8 + 64 { v = v.view_of().to_vec() } }
+
+/// Works out which layer is stronger; call it when all sheets are there.
+pub fn Sheets.finish(mut s: Sheets) {
+    // Lists grow by doubling; what is read now mostly stays as it is.
+    s.d.r.src = []
+    trim(mut s.decls)
+    trim(mut s.blocks)
+    trim(mut s.entries)
+    trim(mut s.vars)
+    trim(mut s.d.k.vals)
+    s.sels.trim()
+    let next: u32 = 1
+    s.rank(0, mut next)
+}
+
+/// Layers inside of one come before what stands in it directly.
+fn Sheets.rank(mut s: Sheets, n: u32, mut next: u32) {
+    for i in 1u64..s.layers.len() { if s.layers[i].up == n && i != n.to_u64() { s.rank(i.to_u32(), mut next) } }
+    s.layers[n.to_u64()].rank = next
+    next += 1
+}
+
+/// The rules that fit an element, weakest first, for itself and its parts. The lower 20 bits of each number are the block.
+pub fn Sheets.hits(s: Sheets, t: looks.tree.Tree, n: u32, scope: u64, above: Above, mut q: Search, mut out: [Vec<u64>; 7]) {
+    for i in 0u64..7 { out[i].clear() }
+    let e = t.nodes[n.to_u64()]
+    let shades = t.has_shades()
+    // What an outer tree says about a part counts more than what the tree of the part says itself.
+    let from = Ask2 { scope, strong: !(shades && q.host != 0 && s.in_parts.len() > 0 && t.said(n, looks.word.PART)) }
+    s.look(s.head(e.name), t, n, from, above, mut q, mut out)
+    let id = s.sels.low(t, e.id)
+    if id != 0 { s.look(s.head(id), t, n, from, above, mut q, mut out) }
+    for c in t.classes_of(n) { let c = s.sels.low(t, c); if c != id && c != e.name { s.look(s.head(c), t, n, from, above, mut q, mut out) } }
+    for i in s.rest { s.look_one(i, t, n, from, above, mut q, mut out) }
+    for i in above.active { s.look_one(i, t, n, from, above, mut q, mut out) }
+    if shades { s.look_over(t, n, from.strong, above, mut q, mut out) }
+    for i in 0u64..7 {
+        if out[i].len() < 2 { continue }
+        let part = out[i].view_of_mut()
+        std.slice.sort_u64(mut part)
+        // A rule can be found in two ways.
+        let (k, last) = (0u64, 0u64)
+        for j in 0u64..out[i].len() { let v = out[i][j]; if v != last { out[i][k] = v; k += 1; last = v } }
+        out[i].truncate(k)
+    }
+    if s.scopes.len() == 1 { return }
+    let scopes = [scope, q.over[0], q.over[1], q.over[2]]
+    for i in 0u64..7 { for j in 0u64..out[i].len() { let v = out[i][j]; out[i][j] = v & ~0xFFFFFu64 | s.block_at(scopes[v >> 48 & 3], (v & 0xFFFFF).to_u32()).to_u64() } }
+}
+
+/// The tree whose rules are asked, and whether they are stronger than those of another tree for the same element.
+@derive(Copy)
+priv struct Ask2 { scope: u64, strong: bool, who: u64 = 0 }
+
+/// Rules of other trees: those for the host inside of it, for what stands in slots, and for parts.
+fn Sheets.look_over(s: Sheets, t: looks.tree.Tree, n: u32, plain: bool, above: Above, mut q: Search, mut out: [Vec<u64>; 7]) {
+    let old = q.host
+    let root = t.shadow(n)
+    if root != 0 && s.hosts.len() > 0 {
+        q.host = n
+        q.over[0] = s.scope_of(root)
+        for i in s.hosts { s.look_one(i, t, n, Ask2 { scope: q.over[0], strong: false, who: 1 }, above, mut q, mut out) }
+    }
+    if s.slotted.len() > 0 {
+        let slot = t.slot(n)
+        if slot != 0 {
+            let top = t.top_of(slot)
+            q.host = t.host(top)
+            q.over[1] = s.scope_of(top)
+            for i in s.slotted { s.look_one(i, t, n, Ask2 { scope: q.over[1], strong: false, who: 2 }, above, mut q, mut out) }
+        }
+    }
+    if !plain {
+        let host = t.host(t.top_of(n))
+        let top = t.top_of(host)
+        q.host = t.host(top)
+        q.over[2] = s.scope_of(top)
+        for i in s.in_parts { s.look_one(i, t, n, Ask2 { scope: q.over[2], strong: true, who: 3 }, above, mut q, mut out) }
+    }
+    q.host = old
+}
+
+@inline
+fn Sheets.head(s: Sheets, name: u32) -> u32 { let i = name.to_u64(); if i < s.heads.len() { s.heads[i] } else { 0 } }
+
+fn Sheets.look(s: Sheets, first: u32, t: looks.tree.Tree, n: u32, from: Ask2, above: Above, mut q: Search, mut out: [Vec<u64>; 7]) {
+    let i = first
+    while i != 0 { s.look_one(i, t, n, from, above, mut q, mut out); i = s.entries[i.to_u64()].next }
+}
+
+@inline
+fn Sheets.look_one(s: Sheets, i: u32, t: looks.tree.Tree, n: u32, from: Ask2, above: Above, mut q: Search, mut out: [Vec<u64>; 7]) {
+    let e = s.entries[i.to_u64()]
+    if !s.sels.fits(e.sel, t, n, above, mut q) { return }
+    let place = s.place_in(from.scope, e.sheet, e.block)
+    if place == NOWHERE { return }
+    let x = s.sels.all[e.sel.to_u64()]
+    // Page before browser, then the outer tree, the layer, the weight, the place.
+    out[x.pseudo.to_u64()].push((if e.sheet != 0 { 1u64 << 63 } else { 0 }) | (if from.strong { 1u64 << 62 } else { 0 }) | s.layers[e.layer.to_u64()].rank.to_u64() << 50 | from.who << 48 | x.weight.to_u64() << 20 | place.to_u64())
+}

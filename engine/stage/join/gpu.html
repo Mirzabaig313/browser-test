@@ -1,0 +1,6 @@
+<!DOCTYPE html><canvas id=c width=200 height=120></canvas><script>
+(async () => { const a = await navigator.gpu.requestAdapter(), d = await a.requestDevice(), x = document.getElementById('c').getContext('webgpu'), format = navigator.gpu.getPreferredCanvasFormat(); x.configure({ device: d, format, usage: 17 });
+const m = d.createShaderModule({ code: `struct V { @builtin(position) p: vec4f, @location(0) v: vec3f } @vertex fn v(@builtin(vertex_index) i: u32) -> V { let a = array(vec2f(-.8, -.8), vec2f(.8, -.8), vec2f(0, .8))[i]; return V(vec4f(a, 0, 1), vec3f(a * .5 + .5, .5)); } @fragment fn f(@location(0) v: vec3f) -> @location(0) vec4f { return vec4f(v, 1); }` });
+const p = d.createRenderPipeline({ layout: 'auto', vertex: { module: m }, fragment: { module: m, targets: [{ format }] } }), e = d.createCommandEncoder(), r = e.beginRenderPass({ colorAttachments: [{ view: x.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [.1, .1, .1, 1] }] }); r.setPipeline(p); r.draw(3); r.end();
+const b = d.createBuffer({ size: 256 * 120, usage: 9 }); e.copyTextureToBuffer({ texture: x.getCurrentTexture() }, { buffer: b, bytesPerRow: 1024 }, [200, 1]); d.queue.submit([e.finish()]); await d.queue.onSubmittedWorkDone(); document.title = 'gpu ' + format; globalThis.done = true; })().catch((e) => { document.title = 'fault ' + e; });
+</script>

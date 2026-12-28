@@ -1,0 +1,279 @@
+/// The painter against points worked out by hand.
+namespace looks.paint_tests
+
+const RED: looks.pixels.Color = looks.pixels.Color { r: 255 }
+const BLUE: looks.pixels.Color = looks.pixels.Color { b: 255 }
+const WHITE: looks.pixels.Color = looks.pixels.Color { r: 255, g: 255, b: 255 }
+
+fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> looks.geom.Rect { looks.geom.Rect { x0, y0, x1, y1 } }
+
+fn sharp() -> looks.path.Radii { looks.path.Radii {} }
+
+fn painted(mut l: looks.list.List) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(l.w * l.h, 0)
+    let b = looks.band.Brush {}
+    let r = b.draw(mut l, mut out.view_of_mut(), WHITE)
+    assert r is .Ok(_)
+    out
+}
+
+/// Red, green, blue and cover of a point.
+fn parts(p: u32) -> [u32; 4] { [p & 255, (p >> 8) & 255, (p >> 16) & 255, p >> 24] }
+
+fn apart(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+fn near(p: u32, want: [u32; 4], by: u32) -> bool {
+    let a = parts(p)
+    for i in 0u64..4 { if apart(a[i], want[i]) > by { return false } }
+    true
+}
+
+test "a box on whole points" {
+    let l = looks.list.List.sized(4, 3)
+    l.fill_box(rect(1.0, 1.0, 3.0, 2.0), sharp(), l.color(RED))
+    let p = painted(mut l)
+    for i in 0u64..12 { assert p[i] == if i == 5 || i == 6 { 0xff0000ffu32 } else { 0xffffffffu32 } }
+}
+
+test "edges between points count by their area" {
+    let l = looks.list.List.sized(3, 3)
+    l.fill_box(rect(0.5, 0.25, 2.25, 2.0), sharp(), l.color(looks.pixels.Color {}))
+    let p = painted(mut l)
+    // Half of the first point and three quarters of the first row.
+    assert near(p[0], [159, 159, 159, 255], 1)
+    assert near(p[1], [64, 64, 64, 255], 1)
+    assert near(p[2], [207, 207, 207, 255], 1)
+    assert near(p[3], [128, 128, 128, 255], 1)
+    assert p[4] == 0xff000000u32
+    assert p[6] == 0xffffffffu32
+}
+
+test "half a cover mixes the numbers of sRGB" {
+    let l = looks.list.List.sized(1, 1)
+    l.fill_box(rect(0.0, 0.0, 1.0, 1.0), sharp(), l.color(looks.pixels.Color { r: 255, a: 128 }))
+    assert near(painted(mut l)[0], [255, 127, 127, 255], 0)
+}
+
+test "a circle has the area of a circle" {
+    let l = looks.list.List.sized(100, 100)
+    l.fill_box(rect(10.0, 10.0, 90.0, 90.0), looks.path.Radii.all(40.0), l.color(looks.pixels.Color {}))
+    let sum: f64 = 0.0
+    for v in painted(mut l) { sum += (255 - (v & 255)).to_f64() / 255.0 }
+    assert std.f64.abs(sum - 5026.55) < 6.0
+}
+
+test "round boxes over many bands have full middles" {
+    let l = looks.list.List.sized(40, 300)
+    l.fill_box(rect(2.0, 3.0, 38.0, 297.0), looks.path.Radii.all(10.0), l.color(RED))
+    let p = painted(mut l)
+    assert p[150 * 40 + 1] == 0xffffffffu32
+    assert p[150 * 40 + 2] == 0xff0000ffu32
+    assert p[150 * 40 + 37] == 0xff0000ffu32
+    assert p[3 * 40 + 2] == 0xffffffffu32
+    assert p[3 * 40 + 20] == 0xff0000ffu32
+    assert p[296 * 40 + 20] == 0xff0000ffu32
+    assert p[297 * 40 + 20] == 0xffffffffu32
+}
+
+test "a frame leaves its middle free" {
+    let l = looks.list.List.sized(60, 200)
+    l.fill_ring(rect(0.0, 0.0, 60.0, 200.0), looks.path.Radii.all(12.0), rect(4.0, 4.0, 56.0, 196.0), looks.path.Radii.all(8.0), l.color(BLUE))
+    let p = painted(mut l)
+    assert p[100 * 60 + 3] == 0xffff0000u32
+    assert p[100 * 60 + 4] == 0xffffffffu32
+    assert p[100 * 60 + 56] == 0xffff0000u32
+    assert p[2 * 60 + 30] == 0xffff0000u32
+    assert p[4 * 60 + 30] == 0xffffffffu32
+    assert p[0] == 0xffffffffu32
+}
+
+test "a gradient from left to right" {
+    let l = looks.list.List.sized(256, 2)
+    let g = looks.ink.Gradient { way: .Line { x0: 0.0, y0: 0.0, x1: 256.0, y1: 0.0 }, stops: [looks.ink.Stop { at: 0.0, color: looks.pixels.Color {} }, looks.ink.Stop { at: 1.0, color: WHITE }] }
+    let f = l.gradient(g, 1.0)
+    l.fill_box(rect(0.0, 0.0, 256.0, 2.0), sharp(), f)
+    let p = painted(mut l)
+    for i in 0u64..256 { assert apart(p[i] & 255, i.to_u32()) <= 1 }
+}
+
+test "gradients around and from the middle" {
+    let l = looks.list.List.sized(100, 100)
+    let stops = [looks.ink.Stop { at: 0.0, color: RED }, looks.ink.Stop { at: 0.5, color: RED }, looks.ink.Stop { at: 0.5, color: BLUE }, looks.ink.Stop { at: 1.0, color: BLUE }]
+    let f = l.gradient(looks.ink.Gradient { way: .Around { x: 50.0, y: 50.0, start: 0.0 }, stops: stops.to_vec() }, 1.0)
+    l.fill_box(rect(0.0, 0.0, 100.0, 50.0), sharp(), f)
+    let f = l.gradient(looks.ink.Gradient { way: .Round { x: 50.0, y: 100.0, rx: 40.0, ry: 40.0 }, stops: stops.to_vec() }, 1.0)
+    l.fill_box(rect(0.0, 50.0, 100.0, 100.0), sharp(), f)
+    let p = painted(mut l)
+    assert p[10 * 100 + 80] == 0xff0000ffu32
+    assert p[10 * 100 + 20] == 0xffff0000u32
+    assert p[99 * 100 + 50] == 0xff0000ffu32
+    assert p[99 * 100 + 80] == 0xffff0000u32
+}
+
+test "a picture on its own points, repeated" {
+    let l = looks.list.List.sized(4, 4)
+    let .Some(made) = looks.pixels.Pixels.from_bytes(2, 2, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 255], true) else { assert false; return }
+    let n = l.keep_picture(move made) ?? 9
+    let f = l.picture(n, looks.ink.Lie { place: looks.geom.Affine.moved(1.0, 0.0), across: true, down: true })
+    l.fill_box(rect(0.0, 0.0, 4.0, 4.0), sharp(), f)
+    let p = painted(mut l)
+    assert p[0] == 0xff00ff00u32
+    assert p[1] == 0xff0000ffu32
+    assert p[3] == 0xff0000ffu32
+    assert p[4] == 0xff090909u32
+    assert p[9] == 0xff0000ffu32
+}
+
+test "a picture made much smaller is the mean of its points" {
+    let bytes: Vec<u8> = []
+    for y in 0u64..100 { for x in 0u64..100 { let v: u8 = if (x + y) % 2 == 0 { 0 } else { 200 }; for _ in 0u64..3 { bytes.push(v) }; bytes.push(255) } }
+    let .Some(made) = looks.pixels.Pixels.from_bytes(100, 100, bytes, true) else { assert false; return }
+    let l = looks.list.List.sized(10, 10)
+    let n = l.keep_picture(move made) ?? 9
+    let f = l.picture(n, looks.ink.Lie { place: looks.geom.Affine.scale(0.1, 0.1) })
+    l.fill_box(rect(0.0, 0.0, 10.0, 10.0), sharp(), f)
+    for v in painted(mut l) { assert near(v, [100, 100, 100, 255], 1) }
+}
+
+test "a picture shown often is made smaller once, and shadows have an end" {
+    let l = looks.list.List.sized(50, 50)
+    let bytes: Vec<u8> = Vec.filled(400 * 400 * 4, 255)
+    let .Some(made) = looks.pixels.Pixels.from_bytes(400, 400, bytes, true) else { assert false; return }
+    let n = l.keep_picture(move made) ?? 9
+    for _ in 0u64..9 { let _ = l.picture(n, looks.ink.Lie { place: looks.geom.Affine.scale(0.1, 0.1) }) }
+    assert l.inks.pictures.len() == 2
+    for _ in 0u64..40 { l.shadow(rect(0.0, 0.0, 40.0, 40.0), sharp(), 300.0, looks.pixels.Color {}, .None) }
+    assert l.is_cut
+    assert l.softs.len() < 40
+}
+
+test "round cuts, one inside the other" {
+    let l = looks.list.List.sized(100, 100)
+    l.cut_box(rect(0.0, 0.0, 100.0, 100.0), looks.path.Radii.all(50.0))
+    l.cut_box(rect(0.0, 0.0, 50.0, 100.0), sharp())
+    l.fill_box(rect(-10.0, -10.0, 200.0, 200.0), sharp(), l.color(RED))
+    l.uncut()
+    l.uncut()
+    l.fill_box(rect(99.0, 0.0, 100.0, 1.0), sharp(), l.color(BLUE))
+    let p = painted(mut l)
+    assert p[0] == 0xffffffffu32
+    assert p[50 * 100 + 20] == 0xff0000ffu32
+    assert p[50 * 100 + 50] == 0xffffffffu32
+    assert p[99] == 0xffff0000u32
+}
+
+test "a group fades as one" {
+    let l = looks.list.List.sized(3, 1)
+    l.group(looks.list.Group { alpha: 0.5 })
+    l.fill_box(rect(0.0, 0.0, 2.0, 1.0), sharp(), l.color(RED))
+    l.fill_box(rect(1.0, 0.0, 3.0, 1.0), sharp(), l.color(BLUE))
+    l.end_group()
+    let p = painted(mut l)
+    assert near(p[0], [255, 127, 127, 255], 1)
+    assert near(p[1], [127, 127, 255, 255], 1)
+}
+
+test "blend modes and masks" {
+    let l = looks.list.List.sized(2, 1)
+    l.fill_box(rect(0.0, 0.0, 2.0, 1.0), sharp(), l.color(looks.pixels.Color { r: 200, g: 100, b: 50 }))
+    l.group(looks.list.Group { blend: .Multiply })
+    l.fill_box(rect(0.0, 0.0, 1.0, 1.0), sharp(), l.color(looks.pixels.Color { r: 128, g: 128, b: 128 }))
+    l.end_group()
+    assert near(painted(mut l)[0], [100, 50, 25, 255], 1)
+    let l = looks.list.List.sized(2, 1)
+    l.group(looks.list.Group {})
+    l.fill_box(rect(0.0, 0.0, 2.0, 1.0), sharp(), l.color(RED))
+    l.group(looks.list.Group { blend: .Keep })
+    l.fill_box(rect(0.0, 0.0, 1.0, 1.0), sharp(), l.color(looks.pixels.Color {}))
+    l.end_group()
+    l.end_group()
+    let p = painted(mut l)
+    assert p[0] == 0xff0000ffu32
+    assert p[1] == 0xffffffffu32
+}
+
+test "a soft shadow is half as dark at the edge of its box" {
+    let l = looks.list.List.sized(400, 200)
+    l.shadow(rect(50.0, 50.0, 350.0, 150.0), sharp(), 10.0, looks.pixels.Color {}, .None)
+    let p = painted(mut l)
+    assert near(p[100 * 400 + 200], [0, 0, 0, 255], 1)
+    assert near(p[100 * 400 + 50], [122, 122, 122, 255], 6)
+    assert near(p[100 * 400 + 349], [122, 122, 122, 255], 6)
+    assert p[100 * 400 + 5] == 0xffffffffu32
+    let l = looks.list.List.sized(400, 200)
+    l.shadow(rect(50.0, 50.0, 350.0, 150.0), sharp(), 10.0, looks.pixels.Color {}, .Some((rect(50.0, 50.0, 350.0, 150.0), sharp())))
+    assert painted(mut l)[100 * 400 + 50] == 0xffffffffu32
+}
+
+test "a shadow that falls inwards" {
+    let l = looks.list.List.sized(100, 100)
+    l.inner_shadow(rect(10.0, 10.0, 90.0, 90.0), sharp(), rect(10.0, 10.0, 90.0, 90.0), sharp(), 3.0, looks.pixels.Color {})
+    let p = painted(mut l)
+    assert p[50 * 100 + 5] == 0xffffffffu32
+    assert p[50 * 100 + 50] == 0xffffffffu32
+    assert near(p[50 * 100 + 10], [145, 145, 145, 255], 12)
+}
+
+test "blur keeps the sum, over the edges of bands" {
+    let l = looks.list.List.sized(200, 200)
+    l.group(looks.list.Group { effects: [.Blur(8.0)] })
+    l.fill_box(rect(80.0, 80.0, 120.0, 120.0), sharp(), l.color(looks.pixels.Color {}))
+    l.end_group()
+    let sum: f64 = 0.0
+    let p = painted(mut l)
+    for v in p { sum += (255 - (v & 255)).to_f64() / 255.0 }
+    assert std.f64.abs(sum - 1600.0) < 16.0
+    assert p[100 * 200 + 70] == p[70 * 200 + 100]
+}
+
+test "turned by a quarter" {
+    let l = looks.list.List.sized(10, 10)
+    l.place = looks.geom.Affine.moved(10.0, 0.0).after(looks.geom.Affine.turn(90.0))
+    l.fill_box(rect(0.0, 0.0, 4.0, 2.0), sharp(), l.color(RED))
+    let p = painted(mut l)
+    assert p[9] == 0xff0000ffu32
+    assert p[38] == 0xff0000ffu32
+    assert p[7] == 0xffffffffu32
+    assert p[49] == 0xffffffffu32
+}
+
+test "a letter lies at its place and in its colour" {
+    let l = looks.list.List.sized(4, 4)
+    let n = l.keep_mask(0, -2, 2, 2, [255, 0, 128, 255]) ?? 9
+    l.mask(n, 1, 3, l.color(looks.pixels.Color {}))
+    let p = painted(mut l)
+    assert p[5] == 0xff000000u32
+    assert p[6] == 0xffffffffu32
+    assert near(p[9], [127, 127, 127, 255], 0)
+}
+
+test "a picture that would take too long is given up" {
+    let l = looks.list.List.sized(100, 100)
+    for _ in 0u64..200 { l.fill_box(rect(0.0, 0.0, 100.0, 100.0), sharp(), l.color(looks.pixels.Color { r: 1, a: 100 })) }
+    let out: Vec<u32> = Vec.filled(10000, 0)
+    let b = looks.band.Brush { most_work: 1000000 }
+    let done = b.draw(mut l, mut out.view_of_mut(), WHITE)
+    assert done is .Err(.TooMuch)
+    b.most_work = 8000000000
+    let done = b.draw(mut l, mut out.view_of_mut(), WHITE)
+    assert done is .Ok(_)
+}
+
+test "any marks give a sound picture" (seed: u64, mut t: std.Tape) {
+    let d = looks.anything.Dice { bytes: t.bytes(600), state: seed }
+    assert looks.anything.is_sound(mut d)
+}
+
+test "a colour of a canvas that is more than its cover adds light" {
+    let l = looks.list.List.sized(2, 1)
+    let .Some(made) = looks.pixels.Pixels.from_bytes(2, 1, [255, 135, 53, 53, 10, 200, 0, 0], false) else { assert false; return }
+    let n = l.keep_picture(move made) ?? 9
+    let f = l.picture(n, looks.ink.Lie { place: looks.geom.Affine.moved(0.0, 0.0) })
+    l.fill_box(rect(0.0, 0.0, 2.0, 1.0), sharp(), f)
+    let p = painted(mut l)
+    // On white: full light, and never a sum that runs into the next colour.
+    assert p[0] == 0xffffffffu32
+    assert p[1] == 0xffffffffu32
+    assert looks.pixels.over_bright(0xff000000u32, 0x353587ffu32) == 0xff3587ffu32
+    assert looks.pixels.over_bright(0xff204060u32, 0x00102030u32) == 0xff306090u32
+}

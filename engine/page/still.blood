@@ -1,0 +1,247 @@
+/// A page as it stands at one moment, in one piece: for the process that draws it. That is another one than the process of the page, so a page
+/// that cannot be drawn is not lost, and pictures of other websites never come into a process where scripts run.
+///
+/// The piece was made beside the scripts of a page, so whoever reads it takes each number and each length for that of a stranger.
+///
+/// Records one after the other, numbers with four bytes, the lowest first; texts with their length before them. Nodes count from 1 as they come.
+///   9 what a document is (1 old rules, 2 low lines); the first is the page, others stand in frames      11 host, filled by hand (a shadow root)
+///   1 space, parent, tag, count, name, value, ...        3 parent, text
+///   20 element, width, height, points                    21 element: the one that the picture is to be of
+///   22 address, kind, bytes (a file that only the page has)   23 element: it has the focus, 1 when that is shown   24 what else is known, in JSON
+///   25 element, the number that the agent knows it by   26 frame, the document in it
+///   27 element, how far its content was moved to the left and up, in 64ths of a point
+namespace owl.world.still
+
+/// Bytes of all: a message to the keeper takes no more. Bytes of canvases.
+const MOST: u64 = 30_000_000
+const SHOTS: u64 = 20_000_000
+/// Frames with a document: the keeper gives a page no more.
+const FRAMES: u64 = 200
+
+struct Shot { n: u32, w: u32, h: u32, points: Vec<u8> }
+struct File { url: Vec<u8>, kind: Vec<u8>, bytes: Vec<u8> }
+pub struct Still {
+    /// What the page got back from scripts for this, and its shadow trees by their hosts.
+    lent: Vec<u32> = []
+    hosts: Vec<u32> = []
+    shots: Vec<Shot> = []
+    /// Frames and the documents in them.
+    frames: Vec<(u32, u32)> = []
+    scrolls: Vec<(u32, u32, u32)> = []
+    files: Vec<File> = []
+    size: u64 = 0
+    /// What was typed into a field of several lines.
+    typed: std.Map<u32, Vec<u8>> = std.Map.new()
+}
+fn wrong() -> owl.world.jsc.Refused { owl.world.jsc.Refused { why: "this is no page that can be drawn" } }
+
+/// An attribute or, without a name, the text of a node that a script has.
+pub fn lend(mut d: owl.world.nodes.Desk, mut s: Still, n: u32, name: [u8], value: [u8]) {
+    if n.to_u64() >= d.t.nodes.len() || !d.may_lend(n, name, value) { return }
+    if s.lent.len() == 0 || s.lent[s.lent.len() - 1] != n { s.lent.push(n) }
+    if name.len == 0 { d.t.set_text(n, value) } else if d.t.is_element(n) { let a = d.t.atoms.add(name); d.t.put_attr(n, a, value) }
+}
+pub fn join(mut d: owl.world.nodes.Desk, mut s: Still, host: u32, root: u32, by_hand: bool) { if d.t.join_shadow(host, root, by_hand) { s.hosts.push(host) } }
+/// For `end`: a node that has something from a script, and a host of a shadow tree.
+pub fn Still.note(mut s: Still, n: u32) { if s.lent.len() == 0 || s.lent[s.lent.len() - 1] != n { s.lent.push(n) } }
+pub fn Still.has_host(mut s: Still, n: u32) { s.hosts.push(n) }
+pub fn Still.scroll(mut s: Still, n: u32, x: f64, y: f64) { s.scrolls.push((n, parts_of(x), parts_of(y))) }
+fn parts_of(x: f64) -> u32 { if x > 0.0 { (std.f64.min(x, 1.0e7) * 64.0).to_u32() } else { 0 } }
+pub fn Still.frame(mut s: Still, n: u32, root: u32) { s.frames.push((n, root)) }
+pub fn Still.type_in(mut s: Still, n: u32, text: [u8]) { s.typed.insert(n, text.to_vec()) }
+/// Points of a canvas: red, green, blue and cover, already multiplied. False: they are left out.
+pub fn Still.shot(mut s: Still, n: u32, w: u32, h: u32, points: [u8]) -> bool {
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || points.len != w.to_u64() * h.to_u64() * 4 || s.size + points.len > SHOTS { return false }
+    s.size += points.len
+    s.shots.push(Shot { n, w, h, points: points.to_vec() })
+    true
+}
+pub fn Still.file(mut s: Still, url: [u8], kind: [u8], bytes: [u8]) -> bool {
+    if s.size + bytes.len > SHOTS { return false }
+    s.size += bytes.len
+    s.files.push(File { url: url.to_vec(), kind: kind.to_vec(), bytes: bytes.to_vec() })
+    true
+}
+/// The page has its nodes again as they were.
+pub fn end(mut d: owl.world.nodes.Desk, mut s: Still) {
+    for n in s.hosts { d.t.part_shadow(n) }
+    for n in s.lent { if d.is_held(n) { d.t.let_go(n) } }
+}
+
+fn put(mut out: Vec<u8>, text: [u8]) { out.push_u32_le(text.len.to_u32()); out.push_bytes(text) }
+
+/// `roots`: the page and the shadow roots in it, each one behind the tree with its host. `mark`: the element that the picture is to be of, or 0;
+/// `focus`: the one with the focus. `items`: element, its number for the agent, element, ..., when these are to be seen. `more`: JSON for the script on the other side.
+pub fn pack(d: owl.world.nodes.Desk, s: Still, roots: [u32], mark: u32, focus: u32, seen: bool, more: [u8], items: [u32]) -> Vec<u8> fails { owl.world.jsc.Refused } {
+    let out: Vec<u8> = []
+    let place: std.Map<u32, u32> = std.Map.new()
+    let count = 0u32
+    for root in roots {
+        let host = d.t.host(root)
+        count += 1
+        place.insert(root, count)
+        if host != 0 {
+            out.push(11)
+            out.push_u32_le(place.get(host) ?? 0)
+            out.push(if d.t.nodes[root.to_u64()].state & looks.tree.BY_HAND != 0 { 1 } else { 0 })
+        } else {
+            out.push(9)
+            out.push((if d.t.quirks_of(root) { 1u8 } else { 0 }) | (if d.t.low_lines_of(root) { 2 } else { 0 }))
+        }
+        let at = d.t.after(root, root)
+        let left = d.t.steps()
+        while at != 0 {
+            left -= 1
+            if out.len() > MOST { fail owl.world.jsc.Refused { why: "the page is too large for a picture" } }
+            let up = place.get(d.t.parent[at.to_u64()]) ?? 0
+            let x = d.t.nodes[at.to_u64()]
+            let inside = true
+            if x.kind == .Element {
+                count += 1
+                place.insert(at, count)
+                out.push(1)
+                out.push(match x.space { .Html => 0u8, .Svg => 1, .Math => 2, .Other => 3 })
+                out.push_u32_le(up)
+                put(mut out, d.t.atoms.text(x.name))
+                let n = d.t.attr_count(at)
+                out.push_u32_le(n.to_u32())
+                for i in 0u64..n { let (a, v) = d.t.attr_at(at, i); put(mut out, d.t.atoms.text(a)); put(mut out, v) }
+                if s.typed.get_cloned(at) is .Some(t) { count += 1; out.push(3); out.push_u32_le(count - 1); put(mut out, t); inside = false }
+                // Nobody sees them, and they can be long.
+                if x.space == .Html && looks.atoms.equal(d.t.atoms.text(x.name), "script") { inside = false }
+            } else if x.kind == .Text {
+                count += 1
+                out.push(3)
+                out.push_u32_le(up)
+                put(mut out, d.t.letters(at))
+            }
+            at = if inside { d.t.after(at, root) } else { d.t.after_all(at, root) }
+        }
+    }
+    for x in s.shots {
+        if place.get_cloned(x.n) is .Some(i) { out.push(20); out.push_u32_le(i); out.push_u32_le(x.w); out.push_u32_le(x.h); put(mut out, x.points) }
+    }
+    for (n, x, y) in s.scrolls { if place.get_cloned(n) is .Some(i) { out.push(27); out.push_u32_le(i); out.push_u32_le(x); out.push_u32_le(y) } }
+    for (n, root) in s.frames { if place.get_cloned(n) is .Some(i) { if place.get_cloned(root) is .Some(k) { out.push(26); out.push_u32_le(i); out.push_u32_le(k) } } }
+    if place.get_cloned(mark) is .Some(i) { out.push(21); out.push_u32_le(i) }
+    if place.get_cloned(focus) is .Some(i) { out.push(23); out.push_u32_le(i); out.push(if seen { 1 } else { 0 }) }
+    for f in s.files { out.push(22); put(mut out, f.url); put(mut out, f.kind); put(mut out, f.bytes) }
+    for i in 0..items.len() / 2 { if place.get_cloned(items[i * 2]) is .Some(n) { out.push(25); out.push_u32_le(n); out.push_u32_le(items[i * 2 + 1]) } }
+    out.push(24)
+    put(mut out, more)
+    if out.len() > MOST { fail owl.world.jsc.Refused { why: "the page is too large for a picture" } }
+    out
+}
+
+// ---- The other side
+
+struct Reader { at: u64 = 0 }
+fn Reader.byte(mut r: Reader, b: [u8]) -> u8 fails { owl.world.jsc.Refused } { if r.at >= b.len { fail wrong() }; r.at += 1; b[r.at - 1] }
+fn Reader.number(mut r: Reader, b: [u8]) -> u32 fails { owl.world.jsc.Refused } {
+    if b.len < 4 || r.at > b.len - 4 { fail wrong() }
+    let i = r.at
+    r.at += 4
+    b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24
+}
+fn Reader.text(mut r: Reader, b: [u8]) -> (u64, u64) fails { owl.world.jsc.Refused } {
+    let n = r.number(b)?.to_u64()
+    if n > b.len - r.at { fail wrong() }
+    let from = r.at
+    r.at += n
+    (from, r.at)
+}
+
+/// What was read: the roots in their order, the points of canvases with where they lie, and the element that the picture is to be of.
+/// `files`: where address, kind and bytes of each lie. `more`: where the JSON lies.
+pub struct Read {
+    pub roots: Vec<u32> = [], pub shots: Vec<(u32, u32, u32, u64, u64)> = [], pub mark: u32 = 0, pub focus: u32 = 0, pub seen: bool = false
+    pub files: Vec<(u64, u64)> = [], pub more: (u64, u64), pub items: Vec<(u32, u32)> = [], pub frames: Vec<(u32, u32)> = [], pub scrolls: Vec<(u32, f64, f64)> = []
+}
+
+/// Fills the desk of a process that has no page yet.
+pub fn unpack(mut d: owl.world.nodes.Desk, b: [u8]) -> Read fails { owl.world.jsc.Refused } {
+    if d.t.nodes.len() != 2 { fail owl.world.jsc.Refused { why: "there is a page here already" } }
+    let r = Reader {}
+    let out = Read { more: (0, 0) }
+    // The nodes by their place in the piece.
+    let all: Vec<u32> = [0]
+    while r.at < b.len {
+        let what = r.byte(b)?
+        match what {
+            9 => {
+                // Only the page itself is there so far.
+                let how = r.byte(b)?
+                let n = if out.roots.len() == 0 { looks.tree.PAGE } else { d.of_script(9, 0, 0) }
+                if n == 0 { fail wrong() }
+                d.t.set_quirks(n, how & 1 != 0)
+                d.t.set_low_lines(n, how & 2 != 0)
+                all.push(n)
+                out.roots.push(n)
+            }
+            11 => {
+                let host = node(all, r.number(b)?)?
+                let by_hand = r.byte(b)? == 1
+                let n = d.of_script(9, 0, 0)
+                if n == 0 || !d.t.join_shadow(host, n, by_hand) { fail wrong() }
+                all.push(n)
+                out.roots.push(n)
+            }
+            1 => {
+                let space: looks.tree.Space = match r.byte(b)? { 0 => .Html, 1 => .Svg, 2 => .Math, _ => .Other }
+                let up = node(all, r.number(b)?)?
+                if d.t.nodes[up.to_u64()].kind == .Text { fail wrong() }
+                let (i, k) = r.text(b)?
+                let name = d.t.atoms.add(b[i..k])
+                let n = d.element(space, name)
+                if n == 0 { fail wrong() }
+                for _ in 0u32..r.number(b)? {
+                    let (i, k) = r.text(b)?
+                    let a = d.t.atoms.add(b[i..k])
+                    let (i, k) = r.text(b)?
+                    d.t.put_attr(n, a, b[i..k])
+                }
+                d.describe(n)
+                d.t.add(up, n)
+                all.push(n)
+            }
+            3 => {
+                let up = node(all, r.number(b)?)?
+                if d.t.nodes[up.to_u64()].kind == .Text { fail wrong() }
+                let (i, k) = r.text(b)?
+                let n = d.text(b[i..k])
+                if n == 0 { fail wrong() }
+                d.t.add(up, n)
+                all.push(n)
+            }
+            20 => {
+                let n = node(all, r.number(b)?)?
+                let w = r.number(b)?
+                let h = r.number(b)?
+                let (i, k) = r.text(b)?
+                if !d.t.is_element(n) || w == 0 || h == 0 || w > 32768 || h > 32768 || k - i != w.to_u64() * h.to_u64() * 4 { fail wrong() }
+                out.shots.push((n, w, h, i, k))
+            }
+            21 => { let n = node(all, r.number(b)?)?; if !d.t.is_element(n) { fail wrong() }; out.mark = n }
+            22 => { for _ in 0u32..3 { let at = r.text(b)?; out.files.push(at) } }
+            23 => { let n = node(all, r.number(b)?)?; if !d.t.is_element(n) { fail wrong() }; out.focus = n; out.seen = r.byte(b)? == 1 }
+            25 => { let n = node(all, r.number(b)?)?; if !d.t.is_element(n) { fail wrong() }; let x = r.number(b)?; out.items.push((n, x)) }
+            26 => {
+                let n = node(all, r.number(b)?)?
+                let root = node(all, r.number(b)?)?
+                if !d.t.is_element(n) || d.t.nodes[root.to_u64()].kind != .Page || root == looks.tree.PAGE || out.frames.len() >= FRAMES { fail wrong() }
+                out.frames.push((n, root))
+            }
+            27 => {
+                let n = node(all, r.number(b)?)?
+                let (x, y) = (r.number(b)?, r.number(b)?)
+                if !d.t.is_element(n) { fail wrong() }
+                out.scrolls.push((n, x.to_f64() / 64.0, y.to_f64() / 64.0))
+            }
+            24 => out.more = r.text(b)?
+            _ => fail wrong()
+        }
+    }
+    if out.roots.len() == 0 { fail wrong() }
+    out
+}
+fn node(all: [u32], i: u32) -> u32 fails { owl.world.jsc.Refused } { if i == 0 || i.to_u64() >= all.len { fail wrong() }; all[i.to_u64()] }

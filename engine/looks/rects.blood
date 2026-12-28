@@ -1,0 +1,132 @@
+/// Where elements stand in the page, as scripts ask for it.
+namespace looks.lay
+
+/// Moves, turns and sizes of a style, around their middle, for a box of this size at its own corner.
+pub fn Page.matrix(p: Page, look: u32, w: f32, h: f32) -> looks.geom.Affine {
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let m = looks.geom.Affine {}
+    // `offset*` and `client*` know nothing of turns, see `ask.blood`.
+    if p.plain || !p.is_moved(o) { return m }
+    let (cx, cy) = (p.s.kept.points(p.s.owns[o].origin_x, w), p.s.kept.points(p.s.owns[o].origin_y, h))
+    m = looks.geom.Affine.moved(cx, cy)
+    let shift = p.s.owns[o].shift
+    if shift != 0 { m = m.after(looks.geom.Affine.moved(p.len_at(shift, 0, w), p.len_at(shift, 1, h))) }
+    if p.s.owns[o].turn != 0.0 { m = m.after(looks.geom.Affine.turn(p.s.owns[o].turn)) }
+    let scale = p.s.owns[o].scale
+    if scale != 0 { m = m.after(looks.geom.Affine.scale(p.num_at(scale, 0), p.num_at(scale, 1))) }
+    m = m.after(p.move_list(p.s.owns[o].moves, w, h))
+    m.after(looks.geom.Affine.moved(-cx, -cy))
+}
+
+/// The steps of `transform`, one after the other.
+fn Page.move_list(p: Page, list: u32, w: f32, h: f32) -> looks.geom.Affine {
+    let m = looks.geom.Affine {}
+    let (i, n) = (0u64, p.s.kept.get(list).len)
+    while i < n {
+        let .Word(kind) = p.s.kept.item(list, i) else { break }
+        i += 1
+        let one = match kind {
+            0 => looks.geom.Affine.moved(p.len_at(list, i, w), p.len_at(list, i + 1, h))
+            1 => looks.geom.Affine.scale(p.num_at(list, i), p.num_at(list, i + 1))
+            2 => looks.geom.Affine.turn(p.num_at(list, i))
+            3 => looks.geom.Affine { b: slant(p.num_at(list, i + 1)), c: slant(p.num_at(list, i)) }
+            _ => looks.geom.Affine { a: p.num_at(list, i), b: p.num_at(list, i + 1), c: p.num_at(list, i + 2), d: p.num_at(list, i + 3), e: p.num_at(list, i + 4), f: p.num_at(list, i + 5) }
+        }
+        m = m.after(one)
+        i += looks.css.move_size(kind)
+    }
+    m
+}
+
+pub fn Page.is_moved(p: Page, o: u64) -> bool { p.s.owns[o].moves != 0 || p.s.owns[o].shift != 0 || p.s.owns[o].scale != 0 || p.s.owns[o].turn != 0.0 }
+
+fn slant(degrees: f32) -> f32 { let r = degrees * 3.1415927 / 180.0; let c = std.f32.cos(r); if std.f32.abs(c) < 0.000001 { 0.0 } else { std.f32.sin(r) / c } }
+fn Page.len_at(p: Page, list: u32, i: u64, whole: f32) -> f32 { match p.s.kept.item(list, i) { .Len(l) => p.s.kept.points(l, whole), .Num(x) => x, _ => 0.0 } }
+fn Page.num_at(p: Page, list: u32, i: u64) -> f32 { match p.s.kept.item(list, i) { .Num(x) => x, _ => 1.0 } }
+
+/// The frames of all elements, by node: also of those that stand in lines or are parts of tables. Without a box: `.None`.
+pub fn Page.rects(p: Page) -> Vec<Option<looks.geom.Rect>> {
+    let out = Frames { all: Vec.filled(p.t.nodes.len(), .None) }
+    if p.root != 0 { p.rects_in(p.root, looks.geom.Affine {}, false, mut out) }
+    out.all
+}
+
+/// Where frames are gathered: of all elements, or of `only` one.
+priv struct Frames { all: Vec<Option<looks.geom.Rect>> = [], only: u32 = 0, one: Option<looks.geom.Rect> = .None, each: bool = false, pieces: Vec<looks.geom.Rect> = [] }
+
+fn put_rect(mut out: Frames, n: u32, m: looks.geom.Affine, r: looks.geom.Rect) {
+    if out.only == 0 { join_rect(mut out.all[n.to_u64()], m.around(r)) } else if out.only == n && out.each { if out.pieces.len() < 100_000 { out.pieces.push(m.around(r)) } } else if out.only == n { join_rect(mut out.one, m.around(r)) }
+}
+
+fn join_rect(mut to: Option<looks.geom.Rect>, r: looks.geom.Rect) {
+    let r = r
+    if to is .Some(o) {
+        // Frames without any area do not widen the others.
+        if r.is_empty() && !o.is_empty() { return }
+        if o.is_empty() && !r.is_empty() { to = .Some(r); return }
+        r = looks.geom.Rect { x0: std.f32.min(o.x0, r.x0), y0: std.f32.min(o.y0, r.y0), x1: std.f32.max(o.x1, r.x1), y1: std.f32.max(o.y1, r.y1) }
+    }
+    to = .Some(r)
+}
+
+/// A block that stands in an inline element counts there as wide as the box around both.
+fn Page.line_of_block(p: Page, b: u32) -> looks.geom.Rect {
+    let x = p.boxes[b.to_u64()]
+    let up = p.boxes[x.up.to_u64()]
+    let s = p.sides(up.look, up.room.whole_w)
+    let left = s.b[3] + s.p[3] - x.x
+    looks.geom.Rect.sized(left, 0.0, std.f32.max(up.w - across(s), 0.0), x.h)
+}
+
+/// Has an inline element nothing that is drawn or takes room beside its text?
+fn Page.is_bare(p: Page, look: u32, n: u32) -> bool {
+    // Links, and text in another font than what is around, keep a frame of their own.
+    let up = p.s.look_of(p.t.shown_up(n))
+    if p.t.tag(n) == looks.word.A || up == 0 { return false }
+    let (t, u) = (p.text_of(look), p.text_of(up))
+    if t.size != u.size || t.weight != u.weight || t.italic != u.italic || t.family != u.family { return false }
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    if p.display(look) != looks.css.INLINE || p.has_sides(look) || p.s.owns[o].position != looks.css.STATIC || p.s.owns[o].back != looks.css.CLEAR || p.s.owns[o].backs[0] != 0 { return false }
+    let b = p.s.owns[o].borders()
+    b[0] == 0.0 && b[2] == 0.0 && p.s.owns[o].padding[0].is_zero() && p.s.owns[o].padding[2].is_zero()
+}
+
+/// `m` leads from the box above to the page; for the `first` box when one element is looked for, from that box itself.
+fn Page.rects_in(p: Page, b: u32, m: looks.geom.Affine, first: bool, mut out: Frames) {
+    let x = p.boxes[b.to_u64()]
+    let m = m
+    if !first {
+        let by = p.slide(b)
+        m = m.after(looks.geom.Affine.moved(x.x + by.0, x.y + by.1))
+        if x.kind != .Lines { m = m.after(p.matrix(x.look, x.w, x.h)) }
+    }
+    if x.node != 0 && !first { put_rect(mut out, x.node, m, looks.geom.Rect.sized(0.0, 0.0, x.w, x.h)) }
+    // A block in an inline element counts for that one too.
+    if x.holder != 0 && !x.is_out && !first { let n = x.holder; let left = p.t.steps(); while n != 0 && n != p.s.top && p.box_of[n.to_u64()] == 0 { left -= 1; put_rect(mut out, n, m, p.line_of_block(b)); n = p.t.shown_up(n) } }
+    // What belongs to an element without a box never stands in the box of another element.
+    if out.only != 0 && x.node != 0 && !first { return }
+    if x.kind == .Lines {
+        let l = x.data.to_u64()
+        for f in p.lines[l].frames {
+            if f.node == 0 { continue }
+            let r = looks.geom.Rect.sized(f.x, f.y, f.w, f.h)
+            put_rect(mut out, f.node, m, r)
+            // An inline element without a frame of its own is as large as what stands in it.
+            let n = p.t.shown_up(f.node)
+            let left = p.t.steps()
+            while n != 0 && n != p.s.top && p.box_of[n.to_u64()] == 0 && p.s.look_of(n) != 0 && p.is_bare(p.s.look_of(n), n) { left -= 1; put_rect(mut out, n, m, r); n = p.t.shown_up(n) }
+        }
+        for i in p.lines[l].at.to_u64()..(p.lines[l].at + p.lines[l].len).to_u64() {
+            let t = p.toks[i]
+            if t.kind == LINE_END && t.a != 0 && !t.gone { let own = p.s.looks[t.look.to_u64()].text.to_u64(); let q = if own < p.pens.len() { p.pens[own].m } else { looks.letters.Metrics { up: 0.0, down: 0.0, gap: 0.0 } }; put_rect(mut out, t.a, m, looks.geom.Rect.sized(t.x, t.y - q.up, 0.0, q.up + q.down)) }
+        }
+    }
+    if x.kind == .Table {
+        let k = x.data.to_u64()
+        let (left, wide) = (p.tables[k].left, p.tables[k].wide)
+        for r in p.tables[k].rows { if r.node != 0 { put_rect(mut out, r.node, m, looks.geom.Rect.sized(left + r.x, r.y, wide, r.h)) } }
+        for g in p.tables[k].groups { if g.node != 0 { put_rect(mut out, g.node, m, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h)) } }
+    }
+    let c = x.first
+    while c != 0 { p.rects_in(c, m, false, mut out); c = p.boxes[c.to_u64()].next }
+}

@@ -1,0 +1,143 @@
+/// Lines along outlines, as shapes to fill: with ends, corners and dashes.
+namespace looks.path
+
+/// `cap`: 0 flat, 1 round, 2 square. `join`: 0 pointed, 1 round, 2 cut off.
+@derive(Copy)
+pub struct Line { pub width: f32, pub cap: u8 = 0, pub join: u8 = 0, pub miter: f32 = 4.0, pub dash_at: f32 = 0.0 }
+
+/// One line has no more dashes and corners.
+const MOST_PARTS: u64 = 200000
+
+/// Points of an outline, kept as they come: an open one may have only two.
+priv fn points_of(p: Path, scale: f32) -> Vec<Vec<looks.geom.Point>> {
+    let all: Vec<Vec<looks.geom.Point>> = []
+    let (x, y) = (0.0f32, 0.0f32)
+    let k = if scale > 0.0001 { scale } else { 0.0001 }
+    for s in p.steps {
+        if s is .Move { .. } { all.push([]) }
+        if all.len() == 0 { continue }
+        let n = all.len() - 1
+        if all[n].len() > MOST_PIECES { break }
+        match s {
+            .Move { x: a, y: b } | .Line { x: a, y: b } => { all[n].push(looks.geom.Point { x: a, y: b }); x = a; y = b }
+            .Quad { ax, ay, x: ex, y: ey } => {
+                let c = parts(std.f32.hypot(x - 2.0 * ax + ex, y - 2.0 * ay + ey) * k / 4.0)
+                for i in 1u64..=c { let t = i.to_f32() / c.to_f32(); let u = 1.0 - t; all[n].push(looks.geom.Point { x: u * u * x + 2.0 * u * t * ax + t * t * ex, y: u * u * y + 2.0 * u * t * ay + t * t * ey }) }
+                x = ex
+                y = ey
+            }
+            .Cubic { ax, ay, bx, by, x: ex, y: ey } => {
+                let far = std.f32.max(std.f32.hypot(x - 2.0 * ax + bx, y - 2.0 * ay + by), std.f32.hypot(ax - 2.0 * bx + ex, ay - 2.0 * by + ey))
+                let c = parts(far * k * 0.75)
+                for i in 1u64..=c {
+                    let t = i.to_f32() / c.to_f32()
+                    let u = 1.0 - t
+                    let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+                    all[n].push(looks.geom.Point { x: k0 * x + k1 * ax + k2 * bx + k3 * ex, y: k0 * y + k1 * ay + k2 * by + k3 * ey })
+                }
+                x = ex
+                y = ey
+            }
+        }
+    }
+    all
+}
+
+/// A shape of straight sides, always the same way round, so that shapes that lie on each other add up.
+priv fn flat(mut out: Path, q: [looks.geom.Point]) {
+    let area: f32 = 0.0
+    for i in 0u64..q.len { let (a, b) = (q[i], q[(i + 1) % q.len]); area += a.x * b.y - a.y * b.x }
+    for i in 0u64..q.len { let c = if area >= 0.0 { q[i] } else { q[q.len - 1 - i] }; if i == 0 { out.start(c.x, c.y) } else { out.line(c.x, c.y) } }
+}
+
+priv fn dot(mut out: Path, c: looks.geom.Point, h: f32) { out.round_box(looks.geom.Rect { x0: c.x - h, y0: c.y - h, x1: c.x + h, y1: c.y + h }, Radii.all(h), false) }
+
+/// One run of points as a line.
+priv fn run(mut out: Path, q: [looks.geom.Point], closed: bool, l: Line) {
+    let h = l.width / 2.0
+    // Points that lie on each other have no direction.
+    let v: Vec<looks.geom.Point> = []
+    for c in q { if v.len() == 0 || std.f32.hypot(c.x - v[v.len() - 1].x, c.y - v[v.len() - 1].y) > 0.00001 { v.push(c) } }
+    if closed && v.len() > 2 { if std.f32.hypot(v[0].x - v[v.len() - 1].x, v[0].y - v[v.len() - 1].y) <= 0.00001 { let _ = v.try_pop() } }
+    let n = v.len()
+    if n == 0 { return }
+    if n == 1 {
+        if l.cap == 1 { dot(mut out, v[0], h) } else if l.cap == 2 { out.round_box(looks.geom.Rect { x0: v[0].x - h, y0: v[0].y - h, x1: v[0].x + h, y1: v[0].y + h }, Radii {}, false) }
+        return
+    }
+    let count = if closed && n > 2 { n } else { n - 1 }
+    for i in 0u64..count {
+        let (a, b) = (v[i], v[(i + 1) % n])
+        let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+        let (ux, uy) = ((b.x - a.x) / long, (b.y - a.y) / long)
+        let (p, r) = (a, b)
+        if count < n && l.cap == 2 {
+            if i == 0 { p = looks.geom.Point { x: a.x - ux * h, y: a.y - uy * h } }
+            if i + 1 == count { r = looks.geom.Point { x: b.x + ux * h, y: b.y + uy * h } }
+        }
+        let (nx, ny) = (-uy * h, ux * h)
+        flat(mut out, [looks.geom.Point { x: p.x + nx, y: p.y + ny }, looks.geom.Point { x: p.x - nx, y: p.y - ny }, looks.geom.Point { x: r.x - nx, y: r.y - ny }, looks.geom.Point { x: r.x + nx, y: r.y + ny }])
+        // The corner to the next piece.
+        if i + 1 == count && count < n { continue }
+        let c = v[(i + 2) % n]
+        let next = std.f32.hypot(c.x - b.x, c.y - b.y)
+        let (wx, wy) = ((c.x - b.x) / next, (c.y - b.y) / next)
+        let (cross, along) = (ux * wy - uy * wx, ux * wx + uy * wy)
+        if std.f32.abs(cross) < 0.001 && along > 0.0 { continue }
+        if l.join == 1 { dot(mut out, b, h); continue }
+        // The outer side of the bend.
+        let side: f32 = if cross > 0.0 { -1.0 } else { 1.0 }
+        let (e, f) = (looks.geom.Point { x: b.x - uy * h * side, y: b.y + ux * h * side }, looks.geom.Point { x: b.x - wy * h * side, y: b.y + wx * h * side })
+        // How far the point reaches, against half the width.
+        let half = std.f32.sqrt(std.f32.max((1.0 + along) / 2.0, 0.0))
+        if l.join == 0 && half > 0.0001 && 1.0 / half <= l.miter {
+            let (mx, my) = ((e.x + f.x) / 2.0 - b.x, (e.y + f.y) / 2.0 - b.y)
+            let m = std.f32.hypot(mx, my)
+            if m > 0.000001 { let k = h / half / m; flat(mut out, [b, e, looks.geom.Point { x: b.x + mx * k, y: b.y + my * k }, f]); continue }
+        }
+        flat(mut out, [b, e, f])
+    }
+    if count < n && l.cap == 1 { dot(mut out, v[0], h); dot(mut out, v[n - 1], h) }
+}
+
+/// The line along `p` as a shape. `closed` says it for each outline; `dash` holds lengths of dashes and gaps in turn.
+pub fn lines(p: Path, closed: [bool], l: Line, dash: [f32], scale: f32) -> Path {
+    let out = Path {}
+    if !(l.width > 0.0) { return out }
+    let sum: f32 = 0.0
+    for v in dash { sum += v }
+    let all = points_of(p, scale)
+    for i in 0u64..all.len() {
+        let is_closed = i < closed.len && closed[i]
+        if !(sum > 0.0001) { run(mut out, all[i].view_of(), is_closed, l); continue }
+        let q = all[i].view_of().to_vec()
+        if is_closed && q.len() > 0 { q.push(q[0]) }
+        let count = if dash.len % 2 == 1 { dash.len * 2 } else { dash.len }
+        let whole = if dash.len % 2 == 1 { sum * 2.0 } else { sum }
+        // Where in the row of dashes the line begins.
+        let left = l.dash_at - std.f32.floor(l.dash_at / whole) * whole
+        let k: u64 = 0
+        while left >= dash[k % dash.len] && k < count { left -= dash[k % dash.len]; k += 1 }
+        let rest = std.f32.max(dash[k % dash.len] - left, 0.0)
+        let piece: Vec<looks.geom.Point> = []
+        let on = k % 2 == 0
+        if on && q.len() > 0 { piece.push(q[0]) }
+        for j in 1u64..q.len() {
+            let (a, b) = (q[j - 1], q[j])
+            let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+            let at: f32 = 0.0
+            while long - at > rest && out.steps.len() < MOST_PARTS {
+                at += rest
+                let c = looks.geom.Point { x: a.x + (b.x - a.x) * at / long, y: a.y + (b.y - a.y) * at / long }
+                if on { piece.push(c); run(mut out, piece.view_of(), false, l); piece.clear() } else { piece.clear(); piece.push(c) }
+                on = !on
+                k += 1
+                rest = std.f32.max(dash[k % dash.len], 0.00001)
+            }
+            rest -= long - at
+            if on { piece.push(b) }
+        }
+        if on && piece.len() > 0 { run(mut out, piece.view_of(), false, l) }
+    }
+    out
+}

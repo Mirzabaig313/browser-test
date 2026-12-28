@@ -1,0 +1,772 @@
+/// What moves by time: `animation` and `@keyframes`, and `transition`.
+///
+/// Without a clock everything is shown as it is at its end: that is what a picture for a reader needs.
+namespace looks.css
+
+/// One change that is on its way.
+@derive(Copy)
+priv struct Shift { prop: Prop, from: Val, to: Val, start: f64, time: f64, ease: Val }
+
+/// One animation that has begun. `held`: how far it was when it was stopped, or less than 0.
+@derive(Copy)
+priv struct Begun { name: u32, start: f64, held: f64, over: bool }
+
+/// The elements are named by their number times 4, and 1 for `::before`, 2 for `::after`.
+pub struct Clock {
+    /// Thousandths of a second; less than 0: there is no clock.
+    pub now: f64 = -1.0
+    begun: std.Map<u32, Vec<Begun>> = std.Map.new()
+    pub shifts: std.Map<u32, Vec<Shift>> = std.Map.new()
+    /// The looks before anything moved, of elements with transitions.
+    bases: std.Map<u32, u32> = std.Map.new()
+    /// Lines of steps that were read for one picture.
+    pub work: u64 = 0
+}
+
+/// So many elements move at once; more stand at their end.
+const MOST_MOVING: u64 = 20_000
+const MOST_STEPS: u64 = 5_000_000
+
+/// Forgets an element that is gone or not shown.
+pub fn Clock.drop(mut c: Clock, n: u32) {
+    if c.now < 0.0 { return }
+    for k in 0u32..3 { let _ = c.begun.remove(n * 4 + k); let _ = c.shifts.remove(n * 4 + k); let _ = c.bases.remove(n * 4 + k) }
+}
+
+/// The elements whose look changes with the time.
+pub fn Clock.moving(c: Clock, mut out: Vec<u32>) {
+    c.begun.for_each { k, v => for b in v { if !b.over { out.push(k / 4); break } } }
+    for k in c.shifts.keys_view() { out.push(k / 4) }
+}
+
+// Reading.
+
+fn Desk.seconds(mut d: Desk) -> f32 fails { Wrong } {
+    if d.r.tok.kind == .Dim {
+        let times: f32 = match looks.atoms.pick("s ms", d.r.text()) { .Some(0) => 1000.0, .Some(1) => 1.0, _ => fail Wrong {} }
+        let v = d.r.tok.num * times
+        d.r.next()
+        return held(v)
+    }
+    if d.r.is_func("calc") || d.r.is_func("max") || d.r.is_func("min") {
+        // Only sums of one kind: `calc(.1s * 2)`.
+        let (v, by, over, any) = (1.0f32, 1.0f32, false, false)
+        d.r.next()
+        while !d.r.is_done() {
+            let x = if d.r.tok.kind == .Dim { any = true; d.seconds()? } else if d.r.plain_number() is .Some(n) { n } else { fail Wrong {} }
+            v = if over { if x == 0.0 { fail Wrong {} } else { v / x } } else { v * x * by }
+            over = false
+            if d.r.sign('*') { continue }
+            if d.r.sign('/') { over = true; continue }
+            break
+        }
+        if !any || !d.r.close() { fail Wrong {} }
+        return held(v)
+    }
+    fail Wrong {}
+}
+
+/// How the time runs: `Word(0)` as at first (`ease`), or a list: [1, x, y, x, y] a curve, [2, n, where] steps, [3, place, height ..] straight pieces, [0] straight.
+fn Desk.ease(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.pick("ease linear ease-in ease-out ease-in-out step-start step-end") is .Some(w) {
+        let v: [f32; 4] = match w { 2 => [0.42, 0.0, 1.0, 1.0], 3 => [0.0, 0.0, 0.58, 1.0], 4 => [0.42, 0.0, 0.58, 1.0], _ => [0.25, 0.1, 0.25, 1.0] }
+        return .List(match w {
+            1 => d.k.add([Val.Num(0.0)])
+            5 | 6 => d.k.add([Val.Num(2.0), Val.Num(1.0), Val.Num(if w == 5 { 0.0 } else { 1.0 })])
+            _ => d.k.add([Val.Num(1.0), Val.Num(v[0]), Val.Num(v[1]), Val.Num(v[2]), Val.Num(v[3])])
+        })
+    }
+    if d.r.tok.kind != .Func { fail Wrong {} }
+    let w = picked(looks.atoms.pick("cubic-bezier steps linear", d.r.text()))?
+    d.r.next()
+    let all: Vec<Val> = [Val.Num(w.to_f32() + 1.0)]
+    if w == 0 {
+        for i in 0u8..4 { if i > 0 && !d.r.sign(',') { fail Wrong {} }; let x = d.number()?; if i % 2 == 0 && !(x >= 0.0 && x <= 1.0) { fail Wrong {} }; all.push(Val.Num(x)) }
+    } else if w == 1 {
+        let n = d.number()?
+        let at = if d.r.sign(',') { picked(d.r.pick("start jump-start end jump-end jump-none jump-both"))? } else { 2 }
+        let at: f32 = match at { 0 | 1 => 0.0, 2 | 3 => 1.0, 4 => 2.0, _ => 3.0 }
+        if n < 1.0 || (at == 2.0 && n < 2.0) { fail Wrong {} }
+        all.push(Val.Num(std.f32.floor(n)))
+        all.push(Val.Num(at))
+    } else {
+        // Places that are not said lie evenly between those that are.
+        let (last, open) = (0.0f32, 0u64)
+        loop {
+            let (y, places) = (Option<f32>.None, 0u64)
+            let (one, two) = (0.0f32, 0.0f32)
+            while !d.r.is_done() && !d.r.is_sign(',') {
+                if d.r.tok.kind == .Percent { let x = std.f32.max(d.r.tok.num / 100.0, last); last = x; if places == 0 { one = x } else { two = x }; places += 1; d.r.next() } else if y.is_none() { y = .Some(d.number()?) } else { fail Wrong {} }
+            }
+            let .Some(h) = y else { fail Wrong {} }
+            if places == 0 { all.push(Val.Num(-1.0)); all.push(Val.Num(h)) } else { all.push(Val.Num(one)); all.push(Val.Num(h)) }
+            if places > 1 { all.push(Val.Num(two)); all.push(Val.Num(h)) }
+            if all.len() > 2000 { fail Wrong {} }
+            if !d.r.sign(',') { break }
+        }
+        let n = all.len()
+        if n < 5 { fail Wrong {} }
+        if as_num(all[1]) < 0.0 { all[1] = Val.Num(0.0) }
+        if as_num(all[n - 2]) < 0.0 { all[n - 2] = Val.Num(std.f32.max(1.0, last)) }
+        let i: u64 = 3
+        while i < n {
+            if as_num(all[i]) < 0.0 {
+                let k = i
+                while as_num(all[k]) < 0.0 { k += 2 }
+                let (a, b) = (as_num(all[i - 2]), as_num(all[k]))
+                let parts = ((k - i) / 2 + 1).to_f32()
+                open = 1
+                while i < k { all[i] = Val.Num(a + (b - a) * open.to_f32() / parts); open += 1; i += 2 }
+            }
+            i += 2
+        }
+    }
+    if !d.r.close() { fail Wrong {} }
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.anim_name(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    if d.r.tok.kind != .Ident && d.r.tok.kind != .Text { fail Wrong {} }
+    let v = Val.Text(a.add(d.r.text()))
+    d.r.next()
+    v
+}
+
+/// What an animation follows: `Word(0)` the time, `Word(1)` nothing that is there, [2, axis, what scrolls], [3, axis, edge, edge].
+fn Desk.timeline(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("auto") { return .Word(0) }
+    if d.r.word("none") { return .Word(1) }
+    if d.r.tok.kind == .Ident { let v = Val.Text(a.add(d.r.text())); d.r.next(); return v }
+    if d.r.tok.kind != .Func { fail Wrong {} }
+    let is_view = picked(looks.atoms.pick("scroll view", d.r.text()))? == 1
+    d.r.next()
+    let (axis, who, edges, n) = (0u8, 0u8, [AUTO, AUTO], 0u64)
+    while !d.r.is_done() {
+        if d.r.pick("block inline y x") is .Some(w) { axis = w % 2; continue }
+        if !is_view { who = picked(d.r.pick("nearest root self"))?; continue }
+        if n > 1 { fail Wrong {} }
+        edges[n] = d.length_auto()?
+        if n == 0 { edges[1] = edges[0] }
+        n += 1
+    }
+    if !d.r.close() { fail Wrong {} }
+    .List(if is_view { d.k.add([Val.Num(3.0), Val.Word(axis), Val.Len(edges[0]), Val.Len(edges[1])]) } else { d.k.add([Val.Num(2.0), Val.Word(axis), Val.Word(who)]) })
+}
+
+fn Desk.edge_of(mut d: Desk, name: u8, at: Len) -> Val { .List(d.k.add([Val.Word(name), Val.Len(at)])) }
+
+/// One end of `animation-range`; the second: there was a name and nothing else.
+fn Desk.range_edge(mut d: Desk, is_end: bool) -> (Val, bool) fails { Wrong } {
+    let whole = Len { unit: .P, v: if is_end { 1.0 } else { 0.0 } }
+    if d.r.word("normal") { return (d.edge_of(0, whole), false) }
+    let name = d.r.pick("scroll cover contain entry exit entry-crossing exit-crossing")
+    if name.is_some() && (d.r.is_done() || d.r.is_sign(',') || d.r.tok.kind == .Ident) { return (d.edge_of(name ?? 0, whole), true) }
+    let at = d.length()?
+    (d.edge_of(name ?? 0, at), false)
+}
+
+/// One entry of one of these properties.
+fn Desk.one_move(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    match p {
+        .AnimName => d.anim_name(mut a)?
+        .AnimTime | .TransTime => { if p == .AnimTime && d.r.word("auto") { return .Num(0.0) }; let v = d.seconds()?; if v < 0.0 { fail Wrong {} }; .Num(v) }
+        .AnimDelay | .TransDelay => .Num(d.seconds()?)
+        // Without an end: less than 0.
+        .AnimTimes => { if d.r.word("infinite") { return .Num(-1.0) }; let v = d.number()?; if v < 0.0 { fail Wrong {} }; .Num(v) }
+        .AnimWay => .Word(picked(d.r.pick("normal reverse alternate alternate-reverse"))?)
+        .AnimFill => .Word(picked(d.r.pick("none forwards backwards both"))?)
+        .AnimState => .Word(picked(d.r.pick("running paused"))?)
+        // All: `Word(1)`; one that is not known here: `Word(0)`.
+        .TransProp => {
+            if d.r.word("all") { return .Word(1) }
+            if d.r.tok.kind != .Ident { fail Wrong {} }
+            let q = prop_of(a.add_small(d.r.text()))
+            d.r.next()
+            match q { .Some(q) => .Num(prop_number(q).to_f32()), .None => .Word(0) }
+        }
+        _ => d.ease()?
+    }
+}
+
+fn Desk.each_move(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let all: Vec<Val> = []
+    loop {
+        all.push(d.one_move(p, mut a)?)
+        if !d.r.sign(',') { break }
+        if all.len() > 200 { fail Wrong {} }
+    }
+    let v = Val.List(d.k.add(all.view_of()))
+    d.say(p, v)
+}
+
+fn Desk.animation(mut d: Desk, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let all: [Vec<Val>; 8] = [[], [], [], [], [], [], [], []]
+    loop {
+        let one: [Val; 8] = [.Word(0), .Num(0.0), .Num(0.0), .Num(1.0), .Word(0), .Word(0), .Word(0), .Word(0)]
+        let has = [false, false, false, false, false, false, false, false]
+        let any = false
+        while !d.r.is_done() && !d.r.is_sign(',') {
+            any = true
+            if (try d.seconds()).ok() is .Some(v) {
+                if !has[1] { if v < 0.0 { fail Wrong {} }; has[1] = true; one[1] = .Num(v) } else if !has[2] { has[2] = true; one[2] = .Num(v) } else { fail Wrong {} }
+                continue
+            }
+            let done = false
+            for i in [6u64, 3, 4, 5, 7, 0] {
+                if has[i] { continue }
+                let at = d.r.place()
+                if (try d.one_move(ANIMS[i], mut a)).ok() is .Some(v) { one[i] = v; has[i] = true; done = true; break }
+                d.r.back(at)
+            }
+            if !done { fail Wrong {} }
+        }
+        if !any { fail Wrong {} }
+        for i in 0u64..8 { all[i].push(one[i]) }
+        if !d.r.sign(',') { break }
+        if all[0].len() > 200 { fail Wrong {} }
+    }
+    for i in 0u64..8 { let v = Val.List(d.k.add(all[i].view_of())); d.say(ANIMS[i], v) }
+}
+
+fn Desk.transition(mut d: Desk, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let all: [Vec<Val>; 4] = [[], [], [], []]
+    loop {
+        let one: [Val; 4] = [.Word(1), .Num(0.0), .Num(0.0), .Word(0)]
+        let has = [false, false, false, false]
+        let any = false
+        while !d.r.is_done() && !d.r.is_sign(',') {
+            any = true
+            if (try d.seconds()).ok() is .Some(v) {
+                if !has[1] { if v < 0.0 { fail Wrong {} }; has[1] = true; one[1] = .Num(v) } else if !has[2] { has[2] = true; one[2] = .Num(v) } else { fail Wrong {} }
+                continue
+            }
+            if d.r.pick("allow-discrete normal").is_some() { continue }
+            let at = d.r.place()
+            if !has[3] { if (try d.ease()).ok() is .Some(v) { one[3] = v; has[3] = true; continue }; d.r.back(at) }
+            if has[0] { fail Wrong {} }
+            has[0] = true
+            one[0] = d.one_move(.TransProp, mut a)?
+        }
+        if !any { fail Wrong {} }
+        for i in 0u64..4 { all[i].push(one[i]) }
+        if !d.r.sign(',') { break }
+        if all[0].len() > 200 { fail Wrong {} }
+    }
+    for i in 0u64..4 { let v = Val.List(d.k.add(all[i].view_of())); d.say(TRANSITS[i], v) }
+}
+
+// Time.
+
+fn curve(a: f32, b: f32, t: f32) -> f32 { let u = 1.0 - t; 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t }
+
+/// How far something is when `t` of its time has passed.
+fn eased(k: Store, ease: Val, t: f32) -> f32 {
+    let list = as_list(ease)
+    let v = [0.25f32, 0.1, 0.25, 1.0]
+    let kind = if list == 0 { 1.0f32 } else { as_num(k.item(list, 0)) }
+    if kind == 0.0 { return t }
+    if kind == 2.0 {
+        let (n, at) = (as_num(k.item(list, 1)), as_num(k.item(list, 2)))
+        let step = std.f32.floor(t * n + 0.00001) + (if at == 0.0 || at == 3.0 { 1.0 } else { 0.0 })
+        let all = n + (if at == 2.0 { -1.0 } else if at == 3.0 { 1.0 } else { 0.0 })
+        return std.f32.clamp(step, 0.0, all) / all
+    }
+    if kind == 3.0 {
+        let n = (k.get(list).len - 1) / 2
+        let i: u64 = 0
+        while i + 2 < n && as_num(k.item(list, 3 + i * 2)) <= t { i += 1 }
+        let (x0, y0, x1, y1) = (as_num(k.item(list, 1 + i * 2)), as_num(k.item(list, 2 + i * 2)), as_num(k.item(list, 3 + i * 2)), as_num(k.item(list, 4 + i * 2)))
+        return if x1 <= x0 { y1 } else { y0 + (y1 - y0) * (t - x0) / (x1 - x0) }
+    }
+    if list != 0 { for i in 0u64..4 { v[i] = as_num(k.item(list, i + 1)) } }
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let (lo, hi, m) = (0.0f32, 1.0f32, t)
+    for _ in 0u8..24 { m = (lo + hi) / 2.0; if curve(v[0], v[2], m) < t { lo = m } else { hi = m } }
+    curve(v[1], v[3], m)
+}
+
+/// Where in its steps an animation is, `t` after it began; `.None`: it does not count now. The second: it will not change any more.
+fn progress(t: f64, delay: f64, time: f64, times: f64, way: u8, fill: u8) -> (Option<f32>, bool) {
+    let endless = times < 0.0 && time > 0.0
+    let whole = if endless { 1.0e300 } else { time * std.f64.max(times, 0.0) }
+    let before = t < delay
+    let after = !before && t >= delay + whole
+    if before && fill < 2 { return (.None, false) }
+    if after && fill != 1 && fill != 3 { return (.None, true) }
+    let count = if times < 0.0 { 1.0 } else { times }
+    let done = if before { 0.0 } else if after { count } else { (t - delay) / time }
+    let round = std.f64.floor(done)
+    let x = done - round
+    if after && x == 0.0 && done > 0.0 { x = 1.0; round -= 1.0 }
+    let odd = round - 2.0 * std.f64.floor(round / 2.0) == 1.0
+    let back = way == 1 || (way == 2 && odd) || (way == 3 && !odd)
+    (.Some((if back { 1.0 - x } else { x }).to_f32()), after)
+}
+
+/// Marks a place in `reach` as that of what the element itself scrolls.
+pub const OF_ITSELF: u32 = 0x80000000
+
+/// The element that lends this name to `n`: itself or one around it, or one below an element around it that has the name in its `timeline-scope`.
+fn Styles.lender(s: Styles, t: looks.tree.Tree, n: u32, name: u32) -> Option<(u32, bool)> {
+    if s.lent.len() == 0 { return .None }
+    let (at, deep) = (n, 0u32)
+    while at != 0 && deep < looks.tree.MOST_DEPTH {
+        for x in s.lent { if x.1 == at && x.0 == name { return .Some((at, x.2)) } }
+        let look = if at.to_u64() < s.of.len() { s.of[at.to_u64()] } else { 0 }
+        let list = if look == 0 { 0 } else { s.owns[s.looks[look.to_u64()].own.to_u64()].lends[3] }
+        for j in 0u64..s.kept.get(list).len / 3 {
+            if s.kept.item(list, j * 3) != .Text(name) { continue }
+            for x in s.lent { if x.0 == name && t.is_over(at, x.1) { return .Some((x.1, x.2)) } }
+        }
+        at = t.shown_up(at)
+        deep += 1
+    }
+    .None
+}
+
+/// How far an animation is that follows the scrolling: 0 to 1 between the ends of its range, below 0 before it, above 1 behind it. `.None`: there is nothing to follow.
+fn Styles.followed(s: Styles, t: looks.tree.Tree, n: u32, o: Own, i: u64) -> Option<f64> {
+    let (is_view, k, who, edges): (bool, u64, u32, [Val; 2]) = (false, 0, n, [Val.Len(AUTO), Val.Len(AUTO)])
+    let is_root = false
+    match s.turn_of(o.line, i, .Word(0)) {
+        .List(line) => {
+            is_view = as_num(s.kept.item(line, 0)) == 3.0
+            if as_word(s.kept.item(line, 1)) == 1 { k = 5 }
+            if is_view { edges = [s.kept.item(line, 2), s.kept.item(line, 3)] } else {
+                is_root = as_word(s.kept.item(line, 2)) == 1
+                if as_word(s.kept.item(line, 2)) == 2 { who = n | OF_ITSELF }
+            }
+        }
+        .Text(name) => {
+            // Nobody has that name: it stands at its end.
+            let .Some((node, scrolls)) = s.lender(t, n, name) else { return .Some(2.0) }
+            is_view = !scrolls
+            who = if scrolls { node | OF_ITSELF } else { node }
+            let p = s.owns[s.looks[s.of[node.to_u64()].to_u64()].own.to_u64()]
+            let list = p.lends[if scrolls { 1 } else { 0 }]
+            for j in 0u64..s.kept.get(list).len / 3 {
+                if s.kept.item(list, j * 3) != .Text(name) { continue }
+                if as_word(s.kept.item(list, j * 3 + 1)) == 1 { k = 5 }
+                let inset = as_list(s.kept.item(list, j * 3 + 2))
+                if inset == 0 { inset = p.lends[2] }
+                if inset != 0 { edges = [s.kept.item(inset, 0), s.kept.item(inset, 1)] }
+            }
+        }
+        _ => return .Some(2.0)
+    }
+    let q = s.reach.lookup(who)?
+    let (from, size, room, scrolled, most) = (q[k], q[k + 1], q[k + 2], q[k + 3], q[k + 4])
+    let ends = [0.0f32, 0.0]
+    let (at, last) = (0.0f32, 0.0f32)
+    if is_view {
+        if room <= 0.0 { return .None }
+        let (a, z) = (s.kept.points(as_len(edges[0]), room), s.kept.points(as_len(edges[1]), room))
+        let view = std.f32.max(room - a - z, 0.0)
+        at = view - (from - a)
+        last = view + size
+        for e in 0u64..2 {
+            let r = as_list(s.turn_of(o.range[e], i, .Word(0)))
+            if r == 0 { ends[e] = if e == 0 { 0.0 } else { last }; continue }
+            let (x, y): (f32, f32) = match as_word(s.kept.item(r, 0)) {
+                2 => (std.f32.min(size, view), std.f32.max(size, view))
+                3 => (0.0f32, std.f32.min(size, view))
+                4 => (std.f32.max(size, view), last)
+                5 => (0.0f32, size)
+                6 => (view, last)
+                _ => (0.0f32, last)
+            }
+            ends[e] = x + s.kept.points(as_len(s.kept.item(r, 1)), y - x)
+        }
+    } else {
+        if is_root { let j: u64 = if k == 5 { 12 } else { 10 }; scrolled = q[j]; most = q[j + 1] }
+        if most <= 0.0 { return .None }
+        at = scrolled
+        last = most
+        for e in 0u64..2 {
+            let r = as_list(s.turn_of(o.range[e], i, .Word(0)))
+            ends[e] = if r == 0 { if e == 0 { 0.0 } else { most } } else { s.kept.points(as_len(s.kept.item(r, 1)), most) }
+        }
+    }
+    if at < ends[0] { return .Some(-1.0) }
+    // The very end of what there is to scroll still belongs to it.
+    if at >= ends[1] { return .Some(if at == ends[1] && at == last && ends[1] > ends[0] { 1.0 - 1.0e-9 } else { 2.0 }) }
+    .Some(((at - ends[0]) / (ends[1] - ends[0])).to_f64())
+}
+
+// Between two values.
+
+fn mix_num(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+fn mix_ink(a: u32, b: u32, t: f32) -> u32 {
+    let (x, y) = ((a >> 24).to_f32(), (b >> 24).to_f32())
+    let alpha = std.f32.clamp(mix_num(x, y, t), 0.0, 255.0)
+    if alpha <= 0.0 { return 0 }
+    let r = byte(alpha / 255.0) << 24
+    for i in [0u32, 8, 16] {
+        let v = mix_num((a >> i & 255).to_f32() * x, (b >> i & 255).to_f32() * y, t) / alpha
+        r |= byte(v / 255.0) << i
+    }
+    r
+}
+
+/// Are two values the same, also inside of their lists?
+fn same_val(k: Store, a: Val, b: Val, deep: u32) -> bool {
+    if a == b { return true }
+    let (.List(x), .List(y)) = (a, b) else { return false }
+    let n = k.get(x).len
+    if n != k.get(y).len || deep > 4 { return false }
+    for i in 0u64..n { if !same_val(k, k.item(x, i), k.item(y, i), deep + 1) { return false } }
+    true
+}
+
+/// The value between two of one property; `.None`: they can only follow each other. `ink`: the colour of the text.
+fn mix(p: Prop, a: Val, b: Val, t: f32, ink: u32, mut k: Store) -> Option<Val> {
+    if same_val(k, a, b, 0) { return .Some(b) }
+    match p {
+        .Transform => return mix_moves(as_list(a), as_list(b), t, mut k)
+        .BoxShadow | .TextShadow => return mix_shadows(p, as_list(a), as_list(b), t, ink, mut k)
+        .Translate => return mix_each(a, b, [Val.Len(Len {}), Val.Len(Len {})], t, ink, mut k)
+        .Scale => return mix_each(a, b, [Val.Num(1.0), Val.Num(1.0)], t, ink, mut k)
+        // Shown as long as one of the two is.
+        .Visibility => return .Some(if t <= 0.0 { a } else if t >= 1.0 { b } else { .Word(0) })
+        .ZIndex | .Order | .LineClamp | .ColumnCount => if a is .Num(_) && b is .Num(_) { return .Some(.Num(std.f32.floor(mix_num(as_num(a), as_num(b), t) + 0.5))) } else { return .None }
+        .BackImage | .MaskImage | .GridAreas | .Content | .GridRowStart | .GridRowEnd | .GridColumnStart | .GridColumnEnd | .FlexBasis if a is .Word(_) || b is .Word(_) || a is .List(_) => return .None
+        .LineHeight => if as_len(a).unit != as_len(b).unit { return .None }
+        _ => {}
+    }
+    mix_one(a, b, t, ink, mut k)
+}
+
+fn mix_one(a: Val, b: Val, t: f32, ink: u32, mut k: Store) -> Option<Val> {
+    match (a, b) {
+        (.Num(_), .Num(_)) | (.Num(_), .Len(_)) | (.Len(_), .Num(_)) => .Some(.Num(mix_num(as_num(a), as_num(b), t)))
+        (.Len(x), .Len(y)) => .Some(.Len(x.between(y, t, mut k)?))
+        (.Ink(x), .Ink(y)) => .Some(.Ink(.Is(mix_ink(x.over(ink), y.over(ink), t))))
+        (.List(x), .List(y)) => {
+            let n = k.get(x).len
+            if n != k.get(y).len || n > 200 { return .None }
+            let all: Vec<Val> = []
+            for i in 0u64..n {
+                let (v, w) = (k.item(x, i), k.item(y, i))
+                if v is .List(_) && v != w { return .None }
+                all.push(if v == w { v } else { mix_one(v, w, t, ink, mut k)? })
+            }
+            .Some(.List(k.add(all.view_of())))
+        }
+        _ => .None
+    }
+}
+
+/// Two short lists of which one may be missing: then `none` stands for it.
+fn mix_each(a: Val, b: Val, none: [Val], t: f32, ink: u32, mut k: Store) -> Option<Val> {
+    let x = if as_list(a) == 0 { Val.List(k.add(none)) } else { a }
+    let y = if as_list(b) == 0 { Val.List(k.add(none)) } else { b }
+    mix_one(x, y, t, ink, mut k)
+}
+
+fn mix_shadows(p: Prop, a: u32, b: u32, t: f32, ink: u32, mut k: Store) -> Option<Val> {
+    let _ = p
+    let (m, n) = (k.get(a).len, k.get(b).len)
+    let all: Vec<Val> = []
+    let i: u64 = 0
+    while i < std.num.max(m, n) {
+        for j in 0u64..6 {
+            let v = if i < m { k.item(a, i + j) } else if j < 4 { Val.Len(Len {}) } else if j == 4 { Val.Ink(CLEAR) } else { k.item(b, i + j) }
+            let w = if i < n { k.item(b, i + j) } else if j < 4 { Val.Len(Len {}) } else if j == 4 { Val.Ink(CLEAR) } else { k.item(a, i + j) }
+            all.push(if v == w { v } else { mix_one(v, w, t, ink, mut k)? })
+        }
+        i += 6
+    }
+    .Some(.List(k.add(all.view_of())))
+}
+
+fn mix_moves(a: u32, b: u32, t: f32, mut k: Store) -> Option<Val> {
+    let (m, n) = (k.get(a).len, k.get(b).len)
+    let all: Vec<Val> = []
+    let i: u64 = 0
+    while i < std.num.max(m, n) {
+        let kind = if i < m { k.item(a, i) } else { k.item(b, i) }
+        if i < n && k.item(b, i) != kind { return mix_matrix(a, b, t, mut k) }
+        let w = as_word(kind)
+        if w == 4 { return mix_matrix(a, b, t, mut k) }
+        all.push(kind)
+        for j in 1u64..move_size(w) + 1 {
+            let none: Val = match w { 0 => .Len(Len {}), 1 => .Num(1.0), _ => .Num(0.0) }
+            let v = if i < m { k.item(a, i + j) } else { none }
+            let y = if i < n { k.item(b, i + j) } else { none }
+            all.push(if v == y { v } else { mix_one(v, y, t, 0, mut k)? })
+        }
+        i += move_size(w) + 1
+    }
+    .Some(.List(k.add(all.view_of())))
+}
+
+/// Moves as shift, turn, slant and size; `.None`: some step hangs on the size of the box.
+fn parted(k: Store, list: u32) -> Option<[f32; 6]> {
+    let m = looks.geom.Affine {}
+    let i: u64 = 0
+    while i < k.get(list).len {
+        let w = as_word(k.item(list, i))
+        let v = [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for j in 0u64..move_size(w) { v[j] = match k.item(list, i + 1 + j) { .Num(x) => x, .Len(l) if l.unit == .Px => l.v, .Len(l) if l.is_zero() => 0.0, _ => return .None } }
+        m = m.after(match w {
+            0 => looks.geom.Affine.moved(v[0], v[1]), 1 => looks.geom.Affine.scale(v[0], v[1]), 2 => looks.geom.Affine.turn(v[0])
+            3 => looks.geom.Affine { b: std.f32.tan(v[1] * 0.017453292), c: std.f32.tan(v[0] * 0.017453292) }
+            _ => looks.geom.Affine { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+        })
+        i += move_size(w) + 1
+    }
+    let det = m.a * m.d - m.b * m.c
+    if det == 0.0 || det != det { return .None }
+    let sx = std.f32.sqrt(m.a * m.a + m.b * m.b)
+    if sx == 0.0 { return .None }
+    let turn = std.f32.atan2(m.b, m.a)
+    let slant = (m.a * m.c + m.b * m.d) / det
+    .Some([m.e, m.f, turn * 57.29578, slant, sx, det / sx])
+}
+
+fn mix_matrix(a: u32, b: u32, t: f32, mut k: Store) -> Option<Val> {
+    let (x, y) = (parted(k, a)?, parted(k, b)?)
+    let v = [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0]
+    // The shorter way around.
+    if y[2] - x[2] > 180.0 { x[2] += 360.0 } else if y[2] - x[2] < -180.0 { x[2] -= 360.0 }
+    for i in 0u64..6 { v[i] = mix_num(x[i], y[i], t) }
+    .Some(.List(k.add([
+        Val.Word(0), Val.Len(px(v[0])), Val.Len(px(v[1])), Val.Word(2), Val.Num(v[2])
+        Val.Word(4), Val.Num(1.0), Val.Num(0.0), Val.Num(v[3]), Val.Num(1.0), Val.Num(0.0), Val.Num(0.0), Val.Word(1), Val.Num(v[4]), Val.Num(v[5])
+    ])))
+}
+
+// Looks.
+
+/// An entry of one of the lists; a shorter list begins again.
+fn Styles.turn_of(s: Styles, list: u32, i: u64, none: Val) -> Val { let n = s.kept.get(list).len; if n == 0 { none } else { s.kept.item(list, i % n) } }
+
+/// The look of an element and its parts at this time. `up`: the look of the parent.
+fn Styles.moved(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, look: u32, up: u32) -> u32 needs { looks.letters.Letters } {
+    // Only in a page that has such rules is there anything to do.
+    if s.sheets.frames.len() == 0 && s.clock.now < 0.0 { return look }
+    let l = s.looks[look.to_u64()]
+    let own = s.moved_one(mut t, mut f, n, 0, look, up)
+    if l.before | l.after == 0 { return own }
+    if s.owns[l.own.to_u64()].display == NONE { return own }
+    let before = if l.before == 0 { 0 } else { s.moved_one(mut t, mut f, n, 1, l.before, look) }
+    let after = if l.after == 0 { 0 } else { s.moved_one(mut t, mut f, n, 2, l.after, look) }
+    if own == look && before == l.before && after == l.after { return look }
+    let x = s.looks[own.to_u64()]
+    x.before = before
+    x.after = after
+    s.keep_look(x)
+}
+
+/// The number of a look, for one that may be there already.
+fn Styles.keep_look(mut s: Styles, x: Look) -> u32 {
+    let key = (looks.atoms.join(s.seed, x.text.to_u64() << 32 | x.own.to_u64()), looks.atoms.join(looks.atoms.join(~s.seed, x.before.to_u64() << 32 | x.after.to_u64()), x.marker.to_u64() << 32 | x.hint.to_u64()) ^ (x.letter.to_u64() << 32 | x.line.to_u64()))
+    if s.derived.lookup(key) is .Some(n) { if s.looks[n.to_u64()] == x { return n } }
+    s.looks.push(x)
+    let n = (s.looks.len() - 1).to_u32()
+    s.derived.insert(key, n)
+    n
+}
+
+fn Styles.moved_one(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, part: u32, look: u32, up: u32) -> u32 needs { looks.letters.Letters } {
+    let key = n * 4 + part
+    let l = s.looks[look.to_u64()]
+    let o = l.own.to_u64()
+    let has = s.owns[o].anims[0] != 0 && s.owns[o].display != NONE
+    if s.clock.now < 0.0 { return if has { s.animated(mut t, mut f, n, key, look, look, up) } else { look } }
+    let own = s.shifted(key, look)
+    if has && s.clock.begun.len() < MOST_MOVING { return s.animated(mut t, mut f, n, key, look, own, up) }
+    if s.clock.begun.len() > 0 { let _ = s.clock.begun.remove(key) }
+    own
+}
+
+/// `look`: as the rules say it; `now`: with its transitions.
+fn Styles.animated(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, key: u32, look: u32, now: u32, up: u32) -> u32 needs { looks.letters.Letters } {
+    let o = s.owns[s.looks[look.to_u64()].own.to_u64()]
+    let count = std.num.min(s.kept.get(o.anims[0]).len, 50)
+    let clock = s.clock.now
+    let old = if clock < 0.0 { [] } else { s.clock.begun.remove(key) ?? [] }
+    let begun: Vec<Begun> = []
+    let steps: Vec<(u32, f32, Val)> = []
+    let h = looks.atoms.join(s.seed, now.to_u64() << 32 | up.to_u64())
+    for i in 0u64..count {
+        let .Text(name) = s.kept.item(o.anims[0], i) else { continue }
+        let rule = s.frames_of(name)
+        if rule == 0 { continue }
+        let (time, delay, times) = (as_num(s.turn_of(o.anims[1], i, .Num(0.0))).to_f64(), as_num(s.turn_of(o.anims[2], i, .Num(0.0))).to_f64(), as_num(s.turn_of(o.anims[3], i, .Num(1.0))).to_f64())
+        let (way, fill, still) = (as_word(s.turn_of(o.anims[4], i, .Word(0))), as_word(s.turn_of(o.anims[5], i, .Word(0))), as_on(s.turn_of(o.anims[7], i, .Word(0))))
+        let at = 0.0
+        let line = s.turn_of(o.line, i, .Word(0))
+        if line != .Word(0) {
+            let .Some(x) = s.followed(t, key / 4, o, i) else { continue }
+            // Without a time of its own it takes the whole way.
+            let count = std.f64.max(times, 0.0)
+            if times < 0.0 || delay + time * count <= 0.0 { delay = 0.0; time = 1.0; times = 1.0 }
+            at = x * (delay + time * times)
+        } else if clock < 0.0 {
+            // Its end; what has none stands as it begins.
+            at = if still || times < 0.0 && time > 0.0 { 0.0 } else { 1.0e300 }
+        } else {
+            let b = Begun { name, start: clock, held: -1.0, over: false }
+            for x in old { if x.name == name { b = x } }
+            at = if b.held >= 0.0 { b.held } else { clock - b.start }
+            if still && b.held < 0.0 { b.held = at } else if !still && b.held >= 0.0 { b.start = clock - b.held; b.held = -1.0 }
+            let p = progress(at, delay, time, times, way, fill)
+            b.over = p.1 || still
+            begun.push(b)
+        }
+        let .Some(p) = progress(at, delay, time, times, way, fill).0 else { continue }
+        steps.push((rule, p, s.turn_of(o.anims[6], i, .Word(0))))
+        h = looks.atoms.join(h, rule.to_u64() << 32 | std.f32.to_bits(p).to_u64())
+        h = looks.atoms.join(h, as_list(steps[steps.len() - 1].2).to_u64())
+    }
+    if begun.len() > 0 { s.clock.begun.insert(key, begun) }
+    if steps.len() == 0 { return now }
+    let more = looks.atoms.join(~s.seed, h)
+    if s.derived.lookup((h, more)) is .Some(r) { return r }
+    // Important lines are stronger than what moves.
+    let firm: Vec<Prop> = []
+    for v in s.found[(key & 3).to_u64()] { let b = s.sheets.blocks[v & 0xFFFFF]; for k in 0u64..b.strong.to_u64() { firm.push(s.sheets.decls[b.at.to_u64() + b.plain.to_u64() + k].prop) } }
+    let (base, parent) = (s.style(now), s.style(up))
+    let x = base
+    for q in steps { s.step(mut t, mut f, n, q.0, q.1, q.2, parent, firm, mut x) }
+    if x.o.display != base.o.display && !is_inline(base.o.display) && base.o.display != NONE { x.o.display = blocked(x.o.display) }
+    let out = s.looks[now.to_u64()]
+    if !(x.t == base.t) { out.text = s.keep_text(x.t) }
+    out.own = s.keep_own(x.o)
+    s.looks.push(out)
+    let r = (s.looks.len() - 1).to_u32()
+    s.derived.insert((h, more), r)
+    r
+}
+
+/// The number of the rule `@keyframes` that counts for a name here; 0: none.
+fn Styles.frames_of(s: Styles, name: u32) -> u32 {
+    let (rule, best) = (0u32, 0u32)
+    for scope in [s.levels[s.level].scope, s.levels[0].scope] {
+        for x in s.sheets.frames {
+            if x.name != name || x.at >= 0.0 { continue }
+            let at = s.sheets.place_in(scope, x.sheet, x.block)
+            if at != NOWHERE && at >= best { best = at; rule = x.rule }
+        }
+        if rule != 0 { break }
+    }
+    rule
+}
+
+/// Puts into `x` what one animation says at the place `at`.
+fn Styles.step(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, rule: u32, at: f32, ease: Val, up: Style, firm: Vec<Prop>, mut x: Style) needs { looks.letters.Letters } {
+    let all: Vec<Frame> = []
+    for q in s.sheets.frames { if q.rule == rule && q.at >= 0.0 { all.push(q) } }
+    for i in 1u64..all.len() { let k = i; while k > 0 && all[k - 1].at > all[k].at { let q = all[k]; all[k] = all[k - 1]; all[k - 1] = q; k -= 1 } }
+    for q in all { s.clock.work += 20 + s.sheets.blocks[q.block.to_u64()].plain.to_u64() }
+    if s.clock.work > MOST_STEPS { return }
+    let first = x
+    let c = Cx { up, units: s.units(t, n), is_root: false, plain: 0, back: .None }
+    if s.sheets.counts_letters { let l = s.letters_of(t.atoms, mut f, x.t); c.units.ch = l.0; c.units.ex = l.1 }
+    c.units.lh = if x.t.line.unit == .Px { x.t.line.v } else if x.t.line.unit == .P { x.t.line.v * x.t.size } else { x.t.size * 1.2 }
+    // Which properties each step names, and the style with them.
+    let (props, looks_at): (Vec<Vec<Prop>>, Vec<Style>) = ([], [])
+    for q in all {
+        let b = s.sheets.blocks[q.block.to_u64()]
+        s.runs.clear()
+        s.runs.push(Run { at: b.at, end: b.at + b.plain.to_u32(), base: b.base })
+        let y = first
+        for part in [0u8, 1, 2] { c.units.em = y.t.size; let d = c; s.apply_run(mut t.atoms, mut y, 0, part, mut d) }
+        let own: Vec<Prop> = []
+        for k in b.at.to_u64()..b.at.to_u64() + b.plain.to_u64() {
+            let p = s.sheets.decls[k].prop
+            let more = covers(p)
+            if more.len == 0 { if !own.contains(p) { own.push(p) } } else { for j in 0u64..more.len { if !own.contains(more.all[j]) { own.push(more.all[j]) } } }
+        }
+        props.push(own)
+        looks_at.push(y)
+    }
+    let done: Vec<Prop> = []
+    for i in 0u64..all.len() {
+        for p in props[i] {
+            if done.contains(p) || firm.contains(p) || p == .AnimEase || p == .All || (p >= Prop.AnimName && p <= Prop.TransEase) || p >= Prop.AnimLine && p <= Prop.LineScope { continue }
+            done.push(p)
+            // The last step up to here, and the first one behind.
+            let (a, b) = (Option<u64>.None, Option<u64>.None)
+            for k in 0u64..all.len() {
+                if !props[k].contains(p) { continue }
+                if all[k].at <= at { a = .Some(k) } else { if b is .Some(j) { if all[j].at < all[k].at { continue } }; b = .Some(k) }
+            }
+            let (from, va, way) = match a { .Some(k) => (all[k].at, looks_at[k].get(p, mut s.kept), if props[k].contains(.AnimEase) { s.kept.item(looks_at[k].o.anims[6], 0) } else { ease }), .None => (0.0f32, first.get(p, mut s.kept), ease) }
+            let (to, vb) = match b { .Some(k) => (all[k].at, looks_at[k].get(p, mut s.kept)), .None => (1.0f32, first.get(p, mut s.kept)) }
+            // At the end of the last step that value counts, whatever comes behind.
+            let v = if a.is_some() && from >= 1.0 || to <= from { va } else {
+                let q = eased(s.kept, way, (at - from) / (to - from))
+                mix(p, va, vb, q, x.t.color, mut s.kept) ?? (if q < 0.5 { va } else { vb })
+            }
+            x.put(p, v, s.kept)
+        }
+    }
+}
+
+/// The look with the transitions of an element, beginning new ones where its rules now say something else than before.
+fn Styles.shifted(mut s: Styles, key: u32, look: u32) -> u32 {
+    let clock = s.clock.now
+    let o = s.looks[look.to_u64()].own.to_u64()
+    let list = s.owns[o].trans
+    let old = s.clock.bases.lookup(key) ?? 0
+    if list[1] == 0 && old == 0 { return look }
+    if list[1] != 0 && s.clock.bases.len() < MOST_MOVING * 5 { if old != look { s.clock.bases.insert(key, look) } } else { let _ = s.clock.bases.remove(key) }
+    let on: Vec<Shift> = s.clock.shifts.remove(key) ?? []
+    let was = on.len()
+    if old != look && old != 0 && old.to_u64() < s.looks.len() && list[1] != 0 && s.owns[o].display != NONE {
+        let (a, b) = (s.style(old), s.style(look))
+        if a.o.display != NONE {
+            let props: Vec<(Prop, u64)> = []
+            let n = if list[0] == 0 { 1u64 } else { s.kept.get(list[0]).len }
+            for i in 0u64..n {
+                if as_num(s.turn_of(list[1], i, .Num(0.0))) + as_num(s.turn_of(list[2], i, .Num(0.0))) <= 0.0 { continue }
+                match if list[0] == 0 { Val.Word(1) } else { s.kept.item(list[0], i) } {
+                    .Word(1) => for p in PROPS { if covers(p).len == 0 && p < Prop.AnimName { put_prop(mut props, p, i) } }
+                    .Num(k) => { let p = PROPS[k.to_u64()]; let g = covers(p); if g.len == 0 { put_prop(mut props, p, i) } else { for j in 0u64..g.len { put_prop(mut props, g.all[j], i) } } }
+                    _ => {}
+                }
+            }
+            let next: Vec<Shift> = []
+            for q in props {
+                let (p, i) = q
+                let (va, vb) = (a.get(p, mut s.kept), b.get(p, mut s.kept))
+                let mine: Option<Shift> = .None
+                for x in on { if x.prop == p { mine = .Some(x) } }
+                if mine is .Some(x) {
+                    if same_val(s.kept, x.to, vb, 0) { next.push(x); continue }
+                    va = shift_at(x, clock, b.t.color, mut s.kept)
+                }
+                if same_val(s.kept, va, vb, 0) || mix(p, va, vb, 0.5, b.t.color, mut s.kept).is_none() { continue }
+                next.push(Shift { prop: p, from: va, to: vb, start: clock + as_num(s.turn_of(list[2], i, .Num(0.0))).to_f64(), time: as_num(s.turn_of(list[1], i, .Num(0.0))).to_f64(), ease: s.turn_of(list[3], i, .Word(0)) })
+            }
+            on = next
+        } else { on = [] }
+    }
+    if on.len() == 0 && was == 0 { return look }
+    let left: Vec<Shift> = []
+    let x = s.style(look)
+    for q in on { if clock < q.start + q.time { left.push(q); let v = shift_at(q, clock, x.t.color, mut s.kept); x.put(q.prop, v, s.kept) } }
+    if left.len() == 0 { return look }
+    s.clock.shifts.insert(key, left)
+    let out = s.looks[look.to_u64()]
+    out.text = s.keep_text(x.t)
+    out.own = s.keep_own(x.o)
+    s.keep_look(out)
+}
+
+fn put_prop(mut all: Vec<(Prop, u64)>, p: Prop, i: u64) {
+    for k in 0u64..all.len() { if all[k].0 == p { all[k] = (p, i); return } }
+    all.push((p, i))
+}
+
+fn shift_at(x: Shift, now: f64, ink: u32, mut k: Store) -> Val {
+    if now <= x.start { return x.from }
+    if now >= x.start + x.time { return x.to }
+    let t = eased(k, x.ease, ((now - x.start) / x.time).to_f32())
+    mix(x.prop, x.from, x.to, t, ink, mut k) ?? x.to
+}

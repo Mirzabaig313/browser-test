@@ -1,0 +1,850 @@
+/// How one element looks: every property has its field here, already worked out as far as possible.
+namespace looks.css
+
+// The words of the properties. A field holds the place of its word in such a list.
+pub const DISPLAY: str = "none contents block inline flow-root inline-block flex inline-flex grid inline-grid table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group table-caption"
+pub const POSITION: str = "static relative absolute fixed sticky"
+pub const FLOAT: str = "none left right"
+pub const CLEARS: str = "none left right both"
+pub const OVERFLOW: str = "visible hidden clip scroll"
+pub const LINES: str = "none solid dashed dotted double groove ridge inset outset hidden"
+/// `auto`, which only `outline-style` knows.
+pub const LINE_AUTO: u8 = 10
+pub const HIDDEN_LINE: u8 = 9
+pub const BIDI: str = "normal embed isolate bidi-override isolate-override plaintext"
+pub const ALIGN: str = "start left right end center justify -webkit-center -webkit-right -webkit-left"
+pub const CASE: str = "none uppercase lowercase capitalize"
+pub const FIT: str = "fill contain cover none scale-down"
+pub const BLEND: str = "normal multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity"
+pub const ITEMS: str = "normal stretch start end self-start self-end flex-start flex-end center baseline auto last-baseline left right"
+/// A bit beside a word for the place of an item: it never leaves its room at the beginning.
+pub const SAFE: u8 = 32
+pub const SPREAD: str = "normal stretch start end flex-start flex-end center space-between space-around space-evenly left right"
+pub const VALIGN: str = "baseline sub super top bottom middle text-top text-bottom"
+
+pub const NONE: u8 = 0
+pub const CONTENTS: u8 = 1
+pub const BLOCK: u8 = 2
+pub const INLINE: u8 = 3
+pub const FLOW_ROOT: u8 = 4
+pub const INLINE_BLOCK: u8 = 5
+pub const FLEX: u8 = 6
+pub const INLINE_FLEX: u8 = 7
+pub const GRID: u8 = 8
+pub const INLINE_GRID: u8 = 9
+pub const TABLE: u8 = 10
+pub const INLINE_TABLE: u8 = 11
+pub const ROWS: u8 = 12
+pub const HEAD_ROWS: u8 = 13
+pub const FOOT_ROWS: u8 = 14
+pub const ROW: u8 = 15
+pub const CELL: u8 = 16
+pub const COLUMN: u8 = 17
+pub const COLUMNS: u8 = 18
+pub const CAPTION: u8 = 19
+
+pub const STATIC: u8 = 0
+pub const RELATIVE: u8 = 1
+pub const ABSOLUTE: u8 = 2
+pub const FIXED: u8 = 3
+pub const STICKY: u8 = 4
+
+pub const VISIBLE: u8 = 0
+pub const HIDDEN: u8 = 1
+pub const CLIP: u8 = 2
+pub const SCROLL: u8 = 3
+
+/// The part that children take over. Equal ones are kept once.
+@derive(Copy, Eq)
+pub struct Text {
+    pub color: u32 = BLACK
+    /// The names of the fonts, small and with commas between them, as an atom.
+    pub family: u32 = 0
+    pub size: f32 = 16.0
+    pub weight: f32 = 400.0
+    /// `Auto`: as the font wants it; `P`: so many times the size; else points.
+    pub line: Len = AUTO
+    /// How much larger `zoom` makes all lengths, here and in what stands around.
+    pub zoom: f32 = 1.0
+    pub letter: f32 = 0.0
+    pub word: f32 = 0.0
+    pub indent: Len = Len {}
+    pub tab: f32 = 8.0
+    /// The sign before the items of a list, as an atom: its name, or `"` and the text itself.
+    pub list: u32 = 0
+    pub list_image: u32 = 0
+    pub gap_x: f32 = 0.0
+    pub gap_y: f32 = 0.0
+    pub under: Len = AUTO
+    /// The custom properties: a number for `cascade`.
+    pub vars: u32 = 0
+    /// Lines under, over and through the text: a list of [which, colour, kind, thickness, distance] for each.
+    pub rules: u32 = 0
+    pub shadows: u32 = 0
+    pub quotes: u32 = 0
+    /// Switches of the font, as an atom: for each its four letters and a letter that counts from `0`. By `font-feature-settings`,
+    /// for digits, for joined letters, and for the room between letters.
+    pub switches: [u32; 5] = [0, 0, 0, 0, 0]
+    /// What `font-variation-settings` says, as an atom: for each its four letters and the bits of its value.
+    pub axes: u32 = 0
+    /// How wide the letters are, in hundredths; only fonts with an axis for it can do that.
+    pub stretch: f32 = 100.0
+    pub fill: Val = Val.Ink(.Is(BLACK))
+    pub stroke: Val = Val.Word(0)
+    pub stroke_width: Len = Len { v: 1.0 }
+    pub fill_alpha: f32 = 1.0
+    pub stroke_alpha: f32 = 1.0
+    pub dash: u32 = 0
+    pub dash_at: Len = Len {}
+    pub miter: f32 = 4.0
+    pub cap: u8 = 0
+    pub join: u8 = 0
+    pub odd_fill: bool = false
+    pub odd_clip: bool = false
+    pub said: bool = false
+    pub italic: bool = false
+    pub small_caps: bool = false
+    pub align: u8 = 0
+    pub case: u8 = 0
+    pub keep_spaces: bool = false
+    pub keep_lines: bool = false
+    pub wraps: bool = true
+    pub balance: bool = false
+    /// The last line gets no single short word.
+    pub pretty: bool = false
+    pub break_all: bool = false
+    pub keep_all: bool = false
+    pub break_word: bool = false
+    /// Places inside of words count for the least width too.
+    pub break_least: bool = false
+    /// Spaces at the end of a line take room and may stand on the next one.
+    pub break_spaces: bool = false
+    /// `line-break`: 1 loose, 2 normal, 3 strict, 4 anywhere.
+    pub line_mode: u8 = 0
+    /// `text-align-last`: 0 auto, else a word of `text-align` plus 1.
+    pub align_last: u8 = 0
+    pub unjustified: bool = false
+    /// `hyphens: none`.
+    pub unparted: bool = false
+    /// `hyphens: auto`.
+    pub parted: bool = false
+    /// Room between signs of Chinese and Japanese and others: bit 1 letters, bit 2 digits.
+    pub airs: u8 = 0
+    /// Letters are not drawn fuller than their outlines.
+    pub thin: bool = false
+    /// `tab` counts points, not spaces.
+    pub tab_points: bool = false
+    pub list_inside: bool = false
+    pub rtl: bool = false
+    pub hidden: bool = false
+    pub collapse: bool = false
+    pub caption_below: bool = false
+    /// The mouse goes through it.
+    pub untouched: bool = false
+    pub cursor: u8 = 0
+    /// The language, as far as fonts hang on it: 1 Chinese, 2 of Taiwan, 3 of Hong Kong, 4 Japanese, 5 Korean. And as far as capitals do: 6 Turkish, 7 Dutch, 8 Greek, 9 Lithuanian.
+    pub tongue: u8 = 0
+}
+
+/// How far a corner is round: across and down.
+@derive(Copy, Eq)
+pub struct Round { pub x: Len = Len {}, pub y: Len = Len {} }
+
+/// The part that belongs to the element alone.
+@derive(Copy, Eq)
+pub struct Own {
+    pub display: u8 = INLINE
+    pub item: bool = false
+    pub position: u8 = STATIC
+    pub float: u8 = 0
+    pub clear: u8 = 0
+    pub border_box: bool = false
+    pub over_x: u8 = VISIBLE
+    pub over_y: u8 = VISIBLE
+    pub isolate: bool = false
+    /// The display of the box around, for what stands in an element without a box (`contents`).
+    pub around: u8 = 0
+    /// The pictures of the background stand still in the window.
+    pub back_fixed: bool = false
+    pub mix: u8 = 0
+    pub ellipsis: bool = false
+    pub fit: u8 = 0
+    pub plain_look: bool = false
+    /// Sizes that a field has by itself and that no rule says: 1 the width, 2 the height. They give way where others stretch.
+    /// In old pages also: 4 and 8, its upper and lower margin is the one of the browser.
+    pub soft: u8 = 0
+    pub away: bool = false
+    pub fixed_table: bool = false
+    /// 0: no container, 1: asked for its width, 2: for both.
+    pub container: u8 = 0
+    pub align_items: u8 = 0
+    pub justify_items: u8 = 0
+    pub align_self: u8 = 10
+    pub justify_self: u8 = 10
+    pub align_content: u8 = 0
+    pub justify_content: u8 = 0
+    /// 0 row, 1 row back, 2 column, 3 column back.
+    pub flex_way: u8 = 0
+    /// 0 no, 1 yes, 2 yes and upwards.
+    pub flex_wrap: u8 = 0
+    /// 1: columns, 2: dense, 3: both.
+    pub grid_flow: u8 = 0
+    pub basis_content: bool = false
+    pub back_text: bool = false
+    pub deco: u8 = 0
+    pub deco_style: u8 = 1
+    pub deco_said: bool = false
+    /// It stood in a line before it was taken out of it.
+    pub was_inline: bool = true
+    pub valign: u8 = 0
+    pub border_style: [u8; 4] = [0, 0, 0, 0]
+    pub outline_style: u8 = 0
+    pub z: Option<i32> = .None
+    pub order: i32 = 0
+    pub margin: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+    pub padding: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+    pub inset: [Len; 4] = [AUTO, AUTO, AUTO, AUTO]
+    pub width: Len = AUTO
+    pub height: Len = AUTO
+    pub min_w: Len = AUTO
+    pub min_h: Len = AUTO
+    pub max_w: Len = AUTO
+    pub max_h: Len = AUTO
+    /// Width by height; 0: none.
+    pub ratio: f32 = 0.0
+    pub border: [f32; 4] = [3.0, 3.0, 3.0, 3.0]
+    pub border_ink: [Ink; 4] = [Ink.Current(1.0), Ink.Current(1.0), Ink.Current(1.0), Ink.Current(1.0)]
+    pub radius: [Round; 4] = [Round {}, Round {}, Round {}, Round {}]
+    pub outline: f32 = 3.0
+    pub outline_at: f32 = 0.0
+    pub outline_ink: Ink = Ink.Current(1.0)
+    pub shadows: u32 = 0
+    pub opacity: f32 = 1.0
+    pub zoom: f32 = 1.0
+    pub blur: f32 = 0.0
+    pub back_blur: f32 = 0.0
+    pub back: Ink = CLEAR
+    /// Pictures behind it: how each one is, where it lies and so on, as lists. 0: as at first.
+    pub backs: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    pub masks: [u32; 5] = [0, 0, 0, 0, 0]
+    pub deco_ink: Ink = Ink.Current(1.0)
+    pub deco_thick: Len = AUTO
+    /// How far it is lifted, if `valign` is 255.
+    pub lift: Len = Len {}
+    /// Lines that are shown; 0: all.
+    pub clamp: u32 = 0
+    /// `display: -webkit-box` (1) and its children below each other (2): only then lines are counted.
+    pub old_box: u8 = 0
+    /// `contain`: 1 paint, 2 layout, 4 size, 8 style.
+    pub contain: u8 = 0
+    /// `content-visibility`: 1 only near the window, 2 never.
+    pub shown: u8 = 0
+    /// What the animations follow instead of the time, and which part of it.
+    pub line: u32 = 0
+    pub range: [u32; 2] = [0, 0]
+    /// Names under which others may follow this box: as it is seen, as it scrolls; then the edges, and names that count for all around.
+    pub lends: [u32; 4] = [0, 0, 0, 0]
+    /// How large it counts if its content does not.
+    pub guess_w: Len = Len {}
+    pub guess_h: Len = Len {}
+    /// `overflow-clip-margin`: how far, from the padding (0), the content (1) or the border (2).
+    pub clip_room: f32 = 0.0
+    pub clip_from: u8 = 0
+    /// `Word(0)` nothing, `Word(1)` as usual, or a list of pieces.
+    pub content: Val = Val.Word(1)
+    pub counter_reset: u32 = 0
+    pub counter_add: u32 = 0
+    pub counter_set: u32 = 0
+    pub fit_x: Len = Len { unit: .P, v: 0.5 }
+    pub fit_y: Len = Len { unit: .P, v: 0.5 }
+    pub moves: u32 = 0
+    pub origin_x: Len = Len { unit: .P, v: 0.5 }
+    pub origin_y: Len = Len { unit: .P, v: 0.5 }
+    pub shift: u32 = 0
+    pub scale: u32 = 0
+    pub turn: f32 = 0.0
+    /// Where the first line (1) and the last (2) lose the room around their letters, and up to where: above 0 text, 1 capitals, 2 x; plus 4: below up to the line the letters stand on.
+    pub trim: u8 = 0
+    pub trim_edge: u8 = 0
+    pub columns: u32 = 0
+    pub column_width: Len = AUTO
+    /// Of the words of `break-inside`, `break-before` and `break-after`; what counts for columns alone is used.
+    pub stays: u8 = 0
+    pub parts_before: u8 = 0
+    pub parts_after: u8 = 0
+    pub clip: u32 = 0
+    /// `unicode-bidi`, a word of `BIDI`.
+    pub bidi: u8 = 0
+    /// The old `clip`, for boxes out of the flow only.
+    pub clip_box: u32 = 0
+    pub gap_x: Len = AUTO
+    pub gap_y: Len = AUTO
+    pub grow: f32 = 0.0
+    pub shrink: f32 = 1.0
+    pub basis: Len = AUTO
+    pub tracks_x: u32 = 0
+    pub tracks_y: u32 = 0
+    pub auto_x: u32 = 0
+    pub auto_y: u32 = 0
+    pub areas: u32 = 0
+    /// From row, to row, from column, to column.
+    pub place: [Val; 4] = [Val.Word(0), Val.Word(0), Val.Word(0), Val.Word(0)]
+    pub container_name: u32 = 0
+    pub stop: Ink = Ink.Is(BLACK)
+    pub stop_alpha: f32 = 1.0
+    /// Animations: names, durations, delays, how often, which way, fill, easing, state; one entry for each. 0: as at first.
+    pub anims: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// Transitions: properties, durations, delays, easing.
+    pub trans: [u32; 4] = [0, 0, 0, 0]
+}
+
+@derive(Copy)
+pub struct Style { pub t: Text = Text {}, pub o: Own = Own {} }
+
+/// Every property that has a value of its own, then those that stand for several.
+@derive(Copy, Eq, Show, Ord)
+pub enum Prop {
+    // Taken over by children.
+    Direction, FontSize, FontFamily, FontWeight, FontStyle, FontCaps, LineHeight, Color
+    LetterSpacing, WordSpacing, TextAlign, TextAlignLast, TextJustify, Hyphens, AutoSpace, Smoothing, TextIndent, TextTransform, WhiteCollapse, WrapMode, WrapStyle, WordBreak, OverflowWrap, LineBreak, TabSize
+    ListType, ListImage, ListPosition, Visibility, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
+    Fill, Stroke, StrokeWidth, FillRule, ClipRule, FillOpacity, StrokeOpacity, LineCap, LineJoin, DashArray, DashOffset, MiterLimit
+    // Not taken over.
+    Display, Position, Float, Clear, BoxSizing, OverflowX, OverflowY, ZIndex, Opacity, Zoom, Filter, BackdropFilter, MixBlend, Isolation, BackFixed
+    Top, Right, Bottom, Left, InsetStart, InsetEnd
+    MarginTop, MarginRight, MarginBottom, MarginLeft, MarginStart, MarginEnd
+    PaddingTop, PaddingRight, PaddingBottom, PaddingLeft, PaddingStart, PaddingEnd
+    Width, Height, MinWidth, MinHeight, MaxWidth, MaxHeight, AspectRatio
+    BorderTopWidth, BorderRightWidth, BorderBottomWidth, BorderLeftWidth, BorderStartWidth, BorderEndWidth
+    BorderTopStyle, BorderRightStyle, BorderBottomStyle, BorderLeftStyle, BorderStartStyle, BorderEndStyle
+    BorderTopColor, BorderRightColor, BorderBottomColor, BorderLeftColor, BorderStartColor, BorderEndColor
+    RadiusTopLeft, RadiusTopRight, RadiusBottomRight, RadiusBottomLeft
+    OutlineWidth, OutlineStyle, OutlineColor, OutlineOffset, BoxShadow
+    BackColor, BackImage, BackX, BackY, BackSize, BackRepeat, BackOrigin, BackClip
+    MaskImage, MaskX, MaskY, MaskSize, MaskRepeat
+    TextOverflow, Contain, ContentShown, GuessWidth, GuessHeight, AnimLine, RangeFrom, RangeTo, ViewLine, ScrollLine, LineInset, LineScope, BoxOrient, ClipMargin, LineClamp, BlockClamp, TextBoxTrim, TextBoxEdge, VerticalAlign, DecoLine, DecoColor, DecoStyle, DecoThickness, Content, CounterReset, CounterIncrement, CounterSet
+    TableLayout, Bidi, ObjectFit, ObjectPosition, Transform, TransformOrigin, Translate, Scale, Rotate, ClipPath, Clip, Appearance, ColumnCount, ColumnWidth, BreakInside, BreakBefore, BreakAfter
+    AlignItems, JustifyItems, AlignSelf, JustifySelf, AlignContent, JustifyContent, RowGap, ColumnGap, Order, FlexDirection, FlexWrap, FlexGrow, FlexShrink, FlexBasis
+    GridColumns, GridRows, GridAutoColumns, GridAutoRows, GridAutoFlow, GridAreas, GridRowStart, GridRowEnd, GridColumnStart, GridColumnEnd
+    ContainerType, ContainerName, StopColor, StopOpacity
+    AnimName, AnimTime, AnimDelay, AnimTimes, AnimWay, AnimFill, AnimEase, AnimState, TransProp, TransTime, TransDelay, TransEase
+    // Stand for several.
+    All, Margin, MarginBlock, MarginInline, Padding, PaddingBlock, PaddingInline, Inset, InsetBlock, InsetInline
+    Border, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStart, BorderEnd, BorderBlock, BorderInline, BorderWidth, BorderStyle, BorderColor, BorderRadius
+    Outline, Background, BackPosition, Mask, MaskPosition, Font, Flex, FlexFlow, Gap, PlaceItems, PlaceSelf, PlaceContent, GridTemplate, GridWhole, GridRow, GridColumn, GridArea
+    ListStyle, Overflow, TextDecoration, Columns, WhiteSpace, TextWrap, Container, BorderSpacing, FontVariant, TextBox, Animation, Transition, GuessSize, AnimRange
+}
+
+/// May the box be stretched across or down?
+pub fn Own.open_w(o: Own) -> bool { o.width.unit == .Auto || o.soft & 1 != 0 }
+pub fn Own.open_h(o: Own) -> bool { o.height.unit == .Auto || o.soft & 2 != 0 }
+
+/// The display that counts for what stands in it.
+pub fn Own.seen(o: Own) -> u8 { if o.display == CONTENTS { o.around } else { o.display } }
+
+pub fn is_passed_on(p: Prop) -> bool { p < Prop.Display }
+
+/// Properties that others hang on: they are set first.
+pub fn is_early(p: Prop) -> bool { p <= Prop.FontCaps || p == .Font || p == .All }
+
+fn as_word(v: Val) -> u8 { match v { .Word(w) => w, _ => 0 } }
+fn as_on(v: Val) -> bool { as_word(v) == 1 }
+fn flag(b: bool) -> Val { .Word(if b { 1 } else { 0 }) }
+fn as_len(v: Val) -> Len { match v { .Len(l) => l, _ => AUTO } }
+fn as_num(v: Val) -> f32 { match v { .Num(n) => n, .Len(l) if l.unit == .Px => l.v, _ => 0.0 } }
+fn as_ink(v: Val) -> Ink { match v { .Ink(k) => k, _ => .Current(1.0) } }
+fn as_list(v: Val) -> u32 { match v { .List(n) => n, _ => 0 } }
+fn listed(n: u32) -> Val { if n == 0 { .Word(0) } else { .List(n) } }
+fn as_text(v: Val) -> u32 { match v { .Text(n) => n, _ => 0 } }
+fn texted(n: u32) -> Val { if n == 0 { .Word(0) } else { .Text(n) } }
+
+/// `Start` and `End` as left and right.
+fn side(start: bool, rtl: bool) -> u64 { if start != rtl { 3 } else { 1 } }
+
+fn two(v: Val, k: Store) -> Round {
+    match v { .List(n) => Round { x: as_len(k.item(n, 0)), y: as_len(k.item(n, 1)) }, .Len(l) => Round { x: l, y: l }, _ => Round {} }
+}
+
+/// Puts a settled value into its field. `k` holds its lists.
+pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
+    match p {
+        .Direction => s.t.rtl = as_on(v)
+        .FontSize => s.t.size = as_num(v)
+        .FontFamily => s.t.family = as_text(v)
+        .FontWeight => s.t.weight = as_num(v)
+        .FontStyle => s.t.italic = as_on(v)
+        .FontCaps => s.t.small_caps = as_on(v)
+        .LineHeight => s.t.line = as_len(v)
+        .Color => s.t.color = as_ink(v).over(s.t.color)
+        .LetterSpacing => s.t.letter = as_num(v)
+        .WordSpacing => s.t.word = as_num(v)
+        .TextAlign => s.t.align = as_word(v)
+        .TextAlignLast => s.t.align_last = as_word(v)
+        .TextJustify => s.t.unjustified = as_word(v) == 1
+        .Hyphens => { s.t.unparted = as_word(v) == 0; s.t.parted = as_word(v) == 2 }
+        .AutoSpace => s.t.airs = as_word(v)
+        .Smoothing => s.t.thin = as_on(v)
+        .TextIndent => s.t.indent = as_len(v)
+        .TextTransform => s.t.case = as_word(v)
+        // Bit 1: spaces, bit 2: ends of lines.
+        .WhiteCollapse => { s.t.keep_spaces = as_word(v) & 5 != 0; s.t.keep_lines = as_word(v) & 6 != 0; s.t.break_spaces = as_word(v) == 4 }
+        .WrapMode => s.t.wraps = !as_on(v)
+        .WrapStyle => { s.t.balance = as_word(v) == 1; s.t.pretty = as_word(v) == 2 }
+        .WordBreak => {
+            s.t.break_all = as_word(v) == 1
+            s.t.keep_all = as_word(v) == 2
+            if as_word(v) == 3 { s.t.break_word = true; s.t.break_least = true }
+        }
+        .OverflowWrap => { s.t.break_word = as_word(v) != 0; s.t.break_least = as_word(v) == 2 }
+        .LineBreak => s.t.line_mode = match as_word(v) { 1 => 4, 2 => 1, 3 => 2, 4 => 3, _ => 0 }
+        .TabSize => match v { .Len(l) => { s.t.tab = l.v; s.t.tab_points = true }, _ => { s.t.tab = as_num(v); s.t.tab_points = false } }
+        .ListType => s.t.list = as_text(v)
+        .ListImage => s.t.list_image = match v { .Text(n) => n, _ => 0 }
+        .ListPosition => s.t.list_inside = as_on(v)
+        .Visibility => s.t.hidden = !(v == Val.Word(0))
+        .BorderCollapse => s.t.collapse = as_on(v)
+        .SpacingX => s.t.gap_x = as_num(v)
+        .SpacingY => s.t.gap_y = as_num(v)
+        .CaptionSide => s.t.caption_below = as_on(v)
+        .Quotes => s.t.quotes = as_list(v)
+        .FontFeatures => s.t.switches[0] = as_text(v)
+        .FontNumeric => s.t.switches[1] = as_text(v)
+        .FontLigatures => s.t.switches[2] = as_text(v)
+        .FontKerning => s.t.switches[3] = as_text(v)
+        .FontAlternates => s.t.switches[4] = as_text(v)
+        .FontAxes => s.t.axes = as_text(v)
+        .FontStretch => s.t.stretch = match v { .Num(n) => n, _ => 100.0 }
+        .Cursor => s.t.cursor = as_word(v)
+        .PointerEvents => s.t.untouched = as_on(v)
+        .UnderlineOffset => s.t.under = as_len(v)
+        .TextShadow => s.t.shadows = as_list(v)
+        .Fill => s.t.fill = v
+        .Stroke => s.t.stroke = v
+        .StrokeWidth => s.t.stroke_width = as_len(v)
+        .FillRule => s.t.odd_fill = as_on(v)
+        .ClipRule => s.t.odd_clip = as_on(v)
+        .FillOpacity => s.t.fill_alpha = as_num(v)
+        .StrokeOpacity => s.t.stroke_alpha = as_num(v)
+        .LineCap => s.t.cap = as_word(v)
+        .LineJoin => s.t.join = as_word(v)
+        .DashArray => s.t.dash = as_list(v)
+        .DashOffset => s.t.dash_at = as_len(v)
+        .MiterLimit => s.t.miter = as_num(v)
+        .Display => { let w = as_word(v); s.o.old_box = s.o.old_box & 6 | (if w >= 64 { 1 } else { 0 }); w = w & 63; s.o.item = w == 20; s.o.display = if w == 20 { BLOCK } else { w } }
+        .Position => s.o.position = as_word(v)
+        .Float => s.o.float = as_word(v)
+        .Clear => s.o.clear = as_word(v)
+        .BoxSizing => s.o.border_box = as_on(v)
+        .OverflowX => s.o.over_x = as_word(v)
+        .OverflowY => s.o.over_y = as_word(v)
+        .ZIndex => s.o.z = match v { .Num(n) => .Some(n.to_i32()), _ => .None }
+        .Opacity => s.o.opacity = as_num(v)
+        .Zoom => s.o.zoom = as_num(v)
+        .Filter => s.o.blur = as_num(v)
+        .BackdropFilter => s.o.back_blur = as_num(v)
+        .MixBlend => s.o.mix = as_word(v)
+        .Isolation => s.o.isolate = as_on(v)
+        .BackFixed => s.o.back_fixed = as_on(v)
+        .Top => s.o.inset[0] = as_len(v)
+        .Right => s.o.inset[1] = as_len(v)
+        .Bottom => s.o.inset[2] = as_len(v)
+        .Left => s.o.inset[3] = as_len(v)
+        .InsetStart | .InsetEnd => s.o.inset[side(p == .InsetStart, s.t.rtl)] = as_len(v)
+        .MarginTop => s.o.margin[0] = as_len(v)
+        .MarginRight => s.o.margin[1] = as_len(v)
+        .MarginBottom => s.o.margin[2] = as_len(v)
+        .MarginLeft => s.o.margin[3] = as_len(v)
+        .MarginStart | .MarginEnd => s.o.margin[side(p == .MarginStart, s.t.rtl)] = as_len(v)
+        .PaddingTop => s.o.padding[0] = as_len(v)
+        .PaddingRight => s.o.padding[1] = as_len(v)
+        .PaddingBottom => s.o.padding[2] = as_len(v)
+        .PaddingLeft => s.o.padding[3] = as_len(v)
+        .PaddingStart | .PaddingEnd => s.o.padding[side(p == .PaddingStart, s.t.rtl)] = as_len(v)
+        .Width => s.o.width = as_len(v)
+        .Height => s.o.height = as_len(v)
+        .MinWidth => s.o.min_w = as_len(v)
+        .MinHeight => s.o.min_h = as_len(v)
+        .MaxWidth => s.o.max_w = as_len(v)
+        .MaxHeight => s.o.max_h = as_len(v)
+        .AspectRatio => s.o.ratio = as_num(v)
+        .BorderTopWidth => s.o.border[0] = as_num(v)
+        .BorderRightWidth => s.o.border[1] = as_num(v)
+        .BorderBottomWidth => s.o.border[2] = as_num(v)
+        .BorderLeftWidth => s.o.border[3] = as_num(v)
+        .BorderStartWidth | .BorderEndWidth => s.o.border[side(p == .BorderStartWidth, s.t.rtl)] = as_num(v)
+        .BorderTopStyle => s.o.border_style[0] = as_word(v)
+        .BorderRightStyle => s.o.border_style[1] = as_word(v)
+        .BorderBottomStyle => s.o.border_style[2] = as_word(v)
+        .BorderLeftStyle => s.o.border_style[3] = as_word(v)
+        .BorderStartStyle | .BorderEndStyle => s.o.border_style[side(p == .BorderStartStyle, s.t.rtl)] = as_word(v)
+        .BorderTopColor => s.o.border_ink[0] = as_ink(v)
+        .BorderRightColor => s.o.border_ink[1] = as_ink(v)
+        .BorderBottomColor => s.o.border_ink[2] = as_ink(v)
+        .BorderLeftColor => s.o.border_ink[3] = as_ink(v)
+        .BorderStartColor | .BorderEndColor => s.o.border_ink[side(p == .BorderStartColor, s.t.rtl)] = as_ink(v)
+        .RadiusTopLeft => s.o.radius[0] = two(v, k)
+        .RadiusTopRight => s.o.radius[1] = two(v, k)
+        .RadiusBottomRight => s.o.radius[2] = two(v, k)
+        .RadiusBottomLeft => s.o.radius[3] = two(v, k)
+        .OutlineWidth => s.o.outline = as_num(v)
+        .OutlineStyle => s.o.outline_style = as_word(v)
+        .OutlineColor => s.o.outline_ink = as_ink(v)
+        .OutlineOffset => s.o.outline_at = as_num(v)
+        .BoxShadow => s.o.shadows = as_list(v)
+        .BackColor => s.o.back = as_ink(v)
+        .BackImage => s.o.backs[0] = as_list(v)
+        .BackX => s.o.backs[1] = as_list(v)
+        .BackY => s.o.backs[2] = as_list(v)
+        .BackSize => s.o.backs[3] = as_list(v)
+        .BackRepeat => s.o.backs[4] = as_list(v)
+        .BackOrigin => s.o.backs[5] = as_list(v)
+        .BackClip => s.o.backs[6] = as_list(v)
+        .MaskImage => s.o.masks[0] = as_list(v)
+        .MaskX => s.o.masks[1] = as_list(v)
+        .MaskY => s.o.masks[2] = as_list(v)
+        .MaskSize => s.o.masks[3] = as_list(v)
+        .MaskRepeat => s.o.masks[4] = as_list(v)
+        .TextOverflow => s.o.ellipsis = as_on(v)
+        .TextBoxTrim => s.o.trim = as_word(v)
+        .TextBoxEdge => s.o.trim_edge = as_word(v)
+        .LineClamp => { let n = as_num(v); s.o.clamp = std.f32.abs(n).to_u32(); s.o.old_box = s.o.old_box & 3 | (if n < 0.0 { 4 } else { 0 }) }
+        .Contain => s.o.contain = as_word(v)
+        .ContentShown => s.o.shown = as_word(v)
+        .AnimLine => s.o.line = as_list(v)
+        .RangeFrom => s.o.range[0] = as_list(v)
+        .RangeTo => s.o.range[1] = as_list(v)
+        .ViewLine => s.o.lends[0] = as_list(v)
+        .ScrollLine => s.o.lends[1] = as_list(v)
+        .LineInset => s.o.lends[2] = as_list(v)
+        .LineScope => s.o.lends[3] = as_list(v)
+        .GuessWidth => s.o.guess_w = as_len(v)
+        .GuessHeight => s.o.guess_h = as_len(v)
+        .BoxOrient => s.o.old_box = s.o.old_box & 5 | (if as_word(v) & 1 == 1 { 2 } else { 0 })
+        .ClipMargin => if v is .List(l) { s.o.clip_from = as_word(k.item(l, 0)); s.o.clip_room = std.f32.max(k.points(as_len(k.item(l, 1)), 0.0), 0.0) } else { s.o.clip_from = 0; s.o.clip_room = 0.0 }
+        .VerticalAlign => match v { .Len(l) => { s.o.valign = 255; s.o.lift = l }, _ => { s.o.valign = as_word(v); s.o.lift = Len {} } }
+        .DecoLine => { s.o.deco = as_word(v); s.o.deco_said = true }
+        .DecoColor => s.o.deco_ink = as_ink(v)
+        .DecoStyle => s.o.deco_style = as_word(v)
+        .DecoThickness => s.o.deco_thick = as_len(v)
+        .Content => s.o.content = v
+        .CounterReset => s.o.counter_reset = as_list(v)
+        .CounterIncrement => s.o.counter_add = as_list(v)
+        .CounterSet => s.o.counter_set = as_list(v)
+        .TableLayout => s.o.fixed_table = as_on(v)
+        .Bidi => s.o.bidi = as_word(v)
+        .ObjectFit => s.o.fit = as_word(v)
+        .ObjectPosition => { let x = two(v, k); s.o.fit_x = x.x; s.o.fit_y = x.y }
+        .Transform => s.o.moves = as_list(v)
+        .TransformOrigin => { let x = two(v, k); s.o.origin_x = x.x; s.o.origin_y = x.y }
+        .Translate => s.o.shift = as_list(v)
+        .Scale => s.o.scale = as_list(v)
+        .Rotate => s.o.turn = as_num(v)
+        // Only whether nothing is left to see: how pages hide text meant for screen readers.
+        .ClipPath => { s.o.clip = as_list(v); s.o.away = as_on(v) }
+        .Clip => s.o.clip_box = as_list(v)
+        .Appearance => s.o.plain_look = as_on(v)
+        .ColumnCount => s.o.columns = as_num(v).to_u32()
+        .ColumnWidth => s.o.column_width = as_len(v)
+        .BreakInside => s.o.stays = as_word(v)
+        .BreakBefore => s.o.parts_before = as_word(v)
+        .BreakAfter => s.o.parts_after = as_word(v)
+        .AlignItems => s.o.align_items = as_word(v)
+        .JustifyItems => s.o.justify_items = as_word(v)
+        .AlignSelf => s.o.align_self = as_word(v)
+        .JustifySelf => s.o.justify_self = as_word(v)
+        .AlignContent => s.o.align_content = as_word(v)
+        .JustifyContent => s.o.justify_content = as_word(v)
+        .RowGap => s.o.gap_y = as_len(v)
+        .ColumnGap => s.o.gap_x = as_len(v)
+        .Order => s.o.order = as_num(v).to_i32()
+        .FlexDirection => s.o.flex_way = as_word(v)
+        .FlexWrap => s.o.flex_wrap = as_word(v)
+        .FlexGrow => s.o.grow = as_num(v)
+        .FlexShrink => s.o.shrink = as_num(v)
+        .FlexBasis => { s.o.basis_content = v == Val.Word(1); s.o.basis = as_len(v) }
+        .GridColumns => s.o.tracks_x = as_list(v)
+        .GridRows => s.o.tracks_y = as_list(v)
+        .GridAutoColumns => s.o.auto_x = as_list(v)
+        .GridAutoRows => s.o.auto_y = as_list(v)
+        .GridAutoFlow => s.o.grid_flow = as_word(v)
+        .GridAreas => s.o.areas = as_list(v)
+        .GridRowStart => s.o.place[0] = v
+        .GridRowEnd => s.o.place[1] = v
+        .GridColumnStart => s.o.place[2] = v
+        .GridColumnEnd => s.o.place[3] = v
+        .ContainerType => s.o.container = as_word(v)
+        .ContainerName => s.o.container_name = as_list(v)
+        .StopColor => s.o.stop = as_ink(v)
+        .StopOpacity => s.o.stop_alpha = as_num(v)
+        .AnimName => s.o.anims[0] = as_list(v)
+        .AnimTime => s.o.anims[1] = as_list(v)
+        .AnimDelay => s.o.anims[2] = as_list(v)
+        .AnimTimes => s.o.anims[3] = as_list(v)
+        .AnimWay => s.o.anims[4] = as_list(v)
+        .AnimFill => s.o.anims[5] = as_list(v)
+        .AnimEase => s.o.anims[6] = as_list(v)
+        .AnimState => s.o.anims[7] = as_list(v)
+        .TransProp => s.o.trans[0] = as_list(v)
+        .TransTime => s.o.trans[1] = as_list(v)
+        .TransDelay => s.o.trans[2] = as_list(v)
+        .TransEase => s.o.trans[3] = as_list(v)
+        _ => {}
+    }
+}
+
+/// A text style with what `t` says other than `base`; the rest is as in `up`.
+pub fn Text.laid_on(t: Text, base: Text, up: Text, mut k: Store) -> Text {
+    if base == up { return t }
+    let (a, b, out) = (Style { t }, Style { t: base }, Style { t: up })
+    for p in PROPS { if is_passed_on(p) { let v = a.get(p, mut k); if !(v == b.get(p, mut k)) { out.put(p, v, k) } } }
+    out.t.vars = t.vars
+    out.t
+}
+
+fn pair(mut k: Store, a: Len, b: Len) -> Val { .List(k.add([Val.Len(a), Val.Len(b)])) }
+
+fn rounded(mut k: Store, r: Round) -> Val { pair(mut k, r.x, r.y) }
+
+/// The settled value of a property: what `put` would put there.
+pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
+    match p {
+        .Direction => flag(s.t.rtl)
+        .FontSize => .Len(px(s.t.size))
+        .FontFamily => texted(s.t.family)
+        .FontWeight => .Num(s.t.weight)
+        .FontStyle => flag(s.t.italic)
+        .FontCaps => flag(s.t.small_caps)
+        .LineHeight => .Len(s.t.line)
+        .Color => .Ink(.Is(s.t.color))
+        .LetterSpacing => .Len(px(s.t.letter))
+        .WordSpacing => .Len(px(s.t.word))
+        .TextAlign => .Word(s.t.align)
+        .TextIndent => .Len(s.t.indent)
+        .TextAlignLast => .Word(s.t.align_last)
+        .TextJustify => flag(s.t.unjustified)
+        .Hyphens => .Word(if s.t.unparted { 0 } else if s.t.parted { 2 } else { 1 })
+        .AutoSpace => .Word(s.t.airs)
+        .Smoothing => flag(s.t.thin)
+        .TextTransform => .Word(s.t.case)
+        .WhiteCollapse => .Word(if s.t.break_spaces { 4 } else { (if s.t.keep_spaces { 1u8 } else { 0u8 }) | (if s.t.keep_lines { 2u8 } else { 0u8 }) })
+        .WrapMode => flag(!s.t.wraps)
+        .WrapStyle => .Word(if s.t.balance { 1 } else if s.t.pretty { 2 } else { 0 })
+        .WordBreak => .Word(if s.t.break_all { 1 } else if s.t.keep_all { 2 } else { 0 })
+        .OverflowWrap => .Word(if s.t.break_least { 2 } else if s.t.break_word { 1 } else { 0 })
+        .LineBreak => .Word(match s.t.line_mode { 4 => 1, 1 => 2, 2 => 3, 3 => 4, _ => 0 })
+        .TabSize => if s.t.tab_points { .Len(px(s.t.tab)) } else { .Num(s.t.tab) }
+        .ListType => texted(s.t.list)
+        .ListImage => texted(s.t.list_image)
+        .ListPosition => flag(s.t.list_inside)
+        .Visibility => flag(s.t.hidden)
+        .BorderCollapse => flag(s.t.collapse)
+        .SpacingX => .Num(s.t.gap_x)
+        .SpacingY => .Num(s.t.gap_y)
+        .CaptionSide => flag(s.t.caption_below)
+        .Quotes => listed(s.t.quotes)
+        .FontFeatures => texted(s.t.switches[0])
+        .FontNumeric => texted(s.t.switches[1])
+        .FontLigatures => texted(s.t.switches[2])
+        .FontKerning => texted(s.t.switches[3])
+        .FontAlternates => texted(s.t.switches[4])
+        .FontAxes => texted(s.t.axes)
+        .FontStretch => .Num(s.t.stretch)
+        .Cursor => .Word(s.t.cursor)
+        .PointerEvents => flag(s.t.untouched)
+        .UnderlineOffset => .Len(s.t.under)
+        .TextShadow => listed(s.t.shadows)
+        .Fill => s.t.fill
+        .Stroke => s.t.stroke
+        .StrokeWidth => .Len(s.t.stroke_width)
+        .FillRule => flag(s.t.odd_fill)
+        .ClipRule => flag(s.t.odd_clip)
+        .FillOpacity => .Num(s.t.fill_alpha)
+        .StrokeOpacity => .Num(s.t.stroke_alpha)
+        .LineCap => .Word(s.t.cap)
+        .LineJoin => .Word(s.t.join)
+        .DashArray => listed(s.t.dash)
+        .DashOffset => .Len(s.t.dash_at)
+        .MiterLimit => .Num(s.t.miter)
+        .Display => .Word(if s.o.item { 20 } else { s.o.display | (if s.o.old_box & 1 != 0 { 64 } else { 0 }) })
+        .Position => .Word(s.o.position)
+        .Float => .Word(s.o.float)
+        .Clear => .Word(s.o.clear)
+        .BoxSizing => flag(s.o.border_box)
+        .OverflowX => .Word(s.o.over_x)
+        .OverflowY => .Word(s.o.over_y)
+        .ZIndex => match s.o.z { .Some(z) => .Num(z.to_f32()), .None => .Word(0) }
+        .Opacity => .Num(s.o.opacity)
+        .Zoom => .Num(s.o.zoom)
+        .Filter => .Len(px(s.o.blur))
+        .BackdropFilter => .Len(px(s.o.back_blur))
+        .MixBlend => .Word(s.o.mix)
+        .Isolation => flag(s.o.isolate)
+        .BackFixed => flag(s.o.back_fixed)
+        .Top => .Len(s.o.inset[0])
+        .Right => .Len(s.o.inset[1])
+        .Bottom => .Len(s.o.inset[2])
+        .Left => .Len(s.o.inset[3])
+        .InsetStart | .InsetEnd => .Len(s.o.inset[side(p == .InsetStart, s.t.rtl)])
+        .MarginTop => .Len(s.o.margin[0])
+        .MarginRight => .Len(s.o.margin[1])
+        .MarginBottom => .Len(s.o.margin[2])
+        .MarginLeft => .Len(s.o.margin[3])
+        .MarginStart | .MarginEnd => .Len(s.o.margin[side(p == .MarginStart, s.t.rtl)])
+        .PaddingTop => .Len(s.o.padding[0])
+        .PaddingRight => .Len(s.o.padding[1])
+        .PaddingBottom => .Len(s.o.padding[2])
+        .PaddingLeft => .Len(s.o.padding[3])
+        .PaddingStart | .PaddingEnd => .Len(s.o.padding[side(p == .PaddingStart, s.t.rtl)])
+        .Width => .Len(s.o.width)
+        .Height => .Len(s.o.height)
+        .MinWidth => .Len(s.o.min_w)
+        .MinHeight => .Len(s.o.min_h)
+        .MaxWidth => .Len(s.o.max_w)
+        .MaxHeight => .Len(s.o.max_h)
+        .AspectRatio => .Num(s.o.ratio)
+        .BorderTopWidth => .Len(px(s.o.border[0]))
+        .BorderRightWidth => .Len(px(s.o.border[1]))
+        .BorderBottomWidth => .Len(px(s.o.border[2]))
+        .BorderLeftWidth => .Len(px(s.o.border[3]))
+        .BorderStartWidth | .BorderEndWidth => .Len(px(s.o.border[side(p == .BorderStartWidth, s.t.rtl)]))
+        .BorderTopStyle => .Word(s.o.border_style[0])
+        .BorderRightStyle => .Word(s.o.border_style[1])
+        .BorderBottomStyle => .Word(s.o.border_style[2])
+        .BorderLeftStyle => .Word(s.o.border_style[3])
+        .BorderStartStyle | .BorderEndStyle => .Word(s.o.border_style[side(p == .BorderStartStyle, s.t.rtl)])
+        .BorderTopColor => .Ink(s.o.border_ink[0])
+        .BorderRightColor => .Ink(s.o.border_ink[1])
+        .BorderBottomColor => .Ink(s.o.border_ink[2])
+        .BorderLeftColor => .Ink(s.o.border_ink[3])
+        .BorderStartColor | .BorderEndColor => .Ink(s.o.border_ink[side(p == .BorderStartColor, s.t.rtl)])
+        .RadiusTopLeft => rounded(mut k, s.o.radius[0])
+        .RadiusTopRight => rounded(mut k, s.o.radius[1])
+        .RadiusBottomRight => rounded(mut k, s.o.radius[2])
+        .RadiusBottomLeft => rounded(mut k, s.o.radius[3])
+        .OutlineWidth => .Len(px(s.o.outline))
+        .OutlineStyle => .Word(s.o.outline_style)
+        .OutlineColor => .Ink(s.o.outline_ink)
+        .OutlineOffset => .Len(px(s.o.outline_at))
+        .BoxShadow => listed(s.o.shadows)
+        .BackColor => .Ink(s.o.back)
+        .BackImage => listed(s.o.backs[0])
+        .BackX => listed(s.o.backs[1])
+        .BackY => listed(s.o.backs[2])
+        .BackSize => listed(s.o.backs[3])
+        .BackRepeat => listed(s.o.backs[4])
+        .BackOrigin => listed(s.o.backs[5])
+        .BackClip => listed(s.o.backs[6])
+        .MaskImage => listed(s.o.masks[0])
+        .MaskX => listed(s.o.masks[1])
+        .MaskY => listed(s.o.masks[2])
+        .MaskSize => listed(s.o.masks[3])
+        .MaskRepeat => listed(s.o.masks[4])
+        .TextOverflow => flag(s.o.ellipsis)
+        .TextBoxTrim => .Word(s.o.trim)
+        .TextBoxEdge => .Word(s.o.trim_edge)
+        .LineClamp => .Num(if s.o.old_box & 4 != 0 { -s.o.clamp.to_f32() } else { s.o.clamp.to_f32() })
+        .Contain => .Word(s.o.contain)
+        .ContentShown => .Word(s.o.shown)
+        .AnimLine => listed(s.o.line)
+        .RangeFrom => listed(s.o.range[0])
+        .RangeTo => listed(s.o.range[1])
+        .ViewLine => listed(s.o.lends[0])
+        .ScrollLine => listed(s.o.lends[1])
+        .LineInset => listed(s.o.lends[2])
+        .LineScope => listed(s.o.lends[3])
+        .GuessWidth => .Len(s.o.guess_w)
+        .GuessHeight => .Len(s.o.guess_h)
+        .BoxOrient => .Word(if s.o.old_box & 2 != 0 { 1 } else { 0 })
+        .ClipMargin => if s.o.clip_from == 0 && s.o.clip_room == 0.0 { .Word(0) } else { .List(k.add([.Word(s.o.clip_from), .Len(px(s.o.clip_room))])) }
+        .VerticalAlign => if s.o.valign == 255 { .Len(s.o.lift) } else { .Word(s.o.valign) }
+        .DecoLine => .Word(s.o.deco)
+        .DecoColor => .Ink(s.o.deco_ink)
+        .DecoStyle => .Word(s.o.deco_style)
+        .DecoThickness => .Len(s.o.deco_thick)
+        .Content => s.o.content
+        .CounterReset => listed(s.o.counter_reset)
+        .CounterIncrement => listed(s.o.counter_add)
+        .CounterSet => listed(s.o.counter_set)
+        .TableLayout => flag(s.o.fixed_table)
+        .Bidi => .Word(s.o.bidi)
+        .ObjectFit => .Word(s.o.fit)
+        .ObjectPosition => pair(mut k, s.o.fit_x, s.o.fit_y)
+        .Transform => listed(s.o.moves)
+        .TransformOrigin => pair(mut k, s.o.origin_x, s.o.origin_y)
+        .Translate => listed(s.o.shift)
+        .Scale => listed(s.o.scale)
+        .Rotate => .Num(s.o.turn)
+        .Clip => listed(s.o.clip_box)
+        .ClipPath => if s.o.clip != 0 { .List(s.o.clip) } else { flag(s.o.away) }
+        .Appearance => flag(s.o.plain_look)
+        .ColumnCount => .Num(s.o.columns.to_f32())
+        .ColumnWidth => .Len(s.o.column_width)
+        .BreakInside => .Word(s.o.stays)
+        .BreakBefore => .Word(s.o.parts_before)
+        .BreakAfter => .Word(s.o.parts_after)
+        .AlignItems => .Word(s.o.align_items)
+        .JustifyItems => .Word(s.o.justify_items)
+        .AlignSelf => .Word(s.o.align_self)
+        .JustifySelf => .Word(s.o.justify_self)
+        .AlignContent => .Word(s.o.align_content)
+        .JustifyContent => .Word(s.o.justify_content)
+        .RowGap => .Len(s.o.gap_y)
+        .ColumnGap => .Len(s.o.gap_x)
+        .Order => .Num(s.o.order.to_f32())
+        .FlexDirection => .Word(s.o.flex_way)
+        .FlexWrap => .Word(s.o.flex_wrap)
+        .FlexGrow => .Num(s.o.grow)
+        .FlexShrink => .Num(s.o.shrink)
+        .FlexBasis => if s.o.basis_content { .Word(1) } else { .Len(s.o.basis) }
+        .GridColumns => listed(s.o.tracks_x)
+        .GridRows => listed(s.o.tracks_y)
+        .GridAutoColumns => listed(s.o.auto_x)
+        .GridAutoRows => listed(s.o.auto_y)
+        .GridAutoFlow => .Word(s.o.grid_flow)
+        .GridAreas => listed(s.o.areas)
+        .GridRowStart => s.o.place[0]
+        .GridRowEnd => s.o.place[1]
+        .GridColumnStart => s.o.place[2]
+        .GridColumnEnd => s.o.place[3]
+        .ContainerType => .Word(s.o.container)
+        .ContainerName => listed(s.o.container_name)
+        .StopColor => .Ink(s.o.stop)
+        .StopOpacity => .Num(s.o.stop_alpha)
+        .AnimName => listed(s.o.anims[0])
+        .AnimTime => listed(s.o.anims[1])
+        .AnimDelay => listed(s.o.anims[2])
+        .AnimTimes => listed(s.o.anims[3])
+        .AnimWay => listed(s.o.anims[4])
+        .AnimFill => listed(s.o.anims[5])
+        .AnimEase => listed(s.o.anims[6])
+        .AnimState => listed(s.o.anims[7])
+        .TransProp => listed(s.o.trans[0])
+        .TransTime => listed(s.o.trans[1])
+        .TransDelay => listed(s.o.trans[2])
+        .TransEase => listed(s.o.trans[3])
+        _ => .Unset
+    }
+}
+
+// Questions that layout asks.
+
+/// The widths of the borders that are drawn: top, right, bottom, left.
+pub fn Own.borders(o: Own) -> [f32; 4] {
+    let b = o.border
+    for i in 0u64..4 { if o.border_style[i] == 0 || o.border_style[i] == HIDDEN_LINE { b[i] = 0.0 } }
+    b
+}
+
+pub fn Own.is_out(o: Own) -> bool { o.position == ABSOLUTE || o.position == FIXED }
+
+pub fn is_inline(display: u8) -> bool { display == INLINE || display == INLINE_BLOCK || display == INLINE_FLEX || display == INLINE_GRID || display == INLINE_TABLE }
+
+/// The same display as a block, for what stands alone: floats, items of a flex box and so on.
+pub fn blocked(display: u8) -> u8 {
+    if display == INLINE_FLEX { FLEX } else if display == INLINE_GRID { GRID } else if display == INLINE_TABLE { TABLE } else if display == INLINE_BLOCK || display == INLINE || (display >= ROWS && display <= CAPTION) { BLOCK } else { display }
+}
+
+/// Is it drawn as one picture together with all that is in it?
+pub fn Own.is_stack(o: Own) -> bool {
+    o.opacity < 1.0 || o.moves != 0 || o.shift != 0 || o.scale != 0 || o.turn != 0.0 || o.mix != 0 || o.isolate || o.blur > 0.0 || o.back_blur > 0.0 || o.masks[0] != 0 || o.clip != 0 || o.clip_box != 0 && o.is_out() || o.position == FIXED || o.position == STICKY || o.contain & 3 != 0
+}

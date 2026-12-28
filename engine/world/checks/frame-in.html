@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>in</title><body onload="note('body onload')"><p id=here>text</p><script>
+var log=[]; function note(x){ log.push(x); }
+note('window===self '+(window===self&&frames===window)); note('parent is page '+(parent===top&&parent!==window)); note('frameElement '+frameElement.id);
+note('contentWindow===window '+(frameElement.contentWindow===window)); note('own Array '+(Array!==parent.Array)); note('own Node '+(Node!==parent.Node));
+note('body instanceof '+(document.body instanceof HTMLElement)+' '+(document.body instanceof parent.HTMLElement)); note('named '+(here===document.getElementById('here')));
+note('state '+document.readyState+' view '+(document.defaultView===window)+' url '+location.pathname+' ref '+document.referrer.replace(/.*\//,''));
+setTimeout(()=>{ note('timer'); parent.postMessage({from:'frame',map:new Map([[1,2]])},'*'); },5);
+requestAnimationFrame(()=>note('raf')); Promise.resolve().then(()=>note('micro'));
+addEventListener('message',(e)=>{ note('got '+e.data+' source page '+(e.source===parent)); e.source.postMessage('answer','*'); });
+addEventListener('load',(e)=>note('load cur '+(e.currentTarget===window)));
+document.addEventListener('DOMContentLoaded',()=>note('dcl'));
+fetch('data.txt').then(r=>r.text()).then(t=>note('fetch '+t.trim()));
+localStorage.setItem('a','from frame');
+</script><script src=ext.js></script><script type=module>note('module '+(import.meta.url.split('/').pop())); import {x} from './mod.js'; note('mod '+x);</script></body>

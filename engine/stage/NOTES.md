@@ -1,0 +1,350 @@
+# Stage: 3D and 2D drawing for our engine, without Chrome
+
+A Rust library (`owl_stage`) that gives a page `canvas.getContext('webgl' | 'webgl2' | 'webgpu' | '2d')`, `navigator.gpu`, `OffscreenCanvas`,
+`ImageBitmap`, `Path2D`, `FontFace` and copies of values between threads, and a small program (`owl-stage`) with a host of its own for tests. It began as
+the trial in `experiments/stage`. The interface is `src/host.rs`: read that first.
+
+    cargo build --release
+    owl-stage --root FOLDER --shot picture.png FOLDER/page.html      (--help tells the rest)
+    OWL_STAGE_THREE=folder/of/three cargo test --profile quick       (without the variable the scenes are left out)
+
+WebGPU goes through `wgpu` 31 (it translates and checks the shaders). WebGL goes through the ANGLE that is part of macOS. The scripts run in
+JavaScriptCore of macOS. Without the JIT entitlement they are interpreted; with `checks/jit.plist` the JIT works.
+
+## What works, with numbers
+
+| | before (trial) | now | Chrome 161 |
+| --- | --- | --- | --- |
+| Khronos tests for WebGL 2, files without a fault | 246 of 307 | 298 of 307 | 306 |
+| the same for WebGL 1, every third file | none | 230 of 252 | 223 of the 235 that ended |
+| web-platform-tests `html/canvas/element`, without those that compare pictures | none | 976 of 1054 | 1027 |
+
+In all three lists the tests that need a video, SVG pictures or the network fail here. The folders for layers, filters, wide colours and video, and 74 tests
+that compare two pictures, were not run.
+
+Memory from outside (`footprint`, all processes), MB at the end of drawing / 3 s later, middle of three runs, 1280x800:
+
+| | trial | now | trial, JIT | now, JIT | Chrome |
+| --- | --- | --- | --- | --- | --- |
+| cube, WebGPU | 206 / 116 | 156 / 66 | 241 / 141 | 191 / 88 | 394 / 284 |
+| helmet, WebGPU | 511 / 308 | 469 / 262 | 572 / 344 | 526 / 299 | 916 / 692 |
+| scene of the checks, WebGPU | 238 / 183 | 231 / 142 | 281 / 225 | 276 / 186 | 441 / 406 |
+| 5,000 meshes, WebGPU | 391 / 292 | 377 / 265 | 578 / 385 | 596 / 374 | 667 / 555 |
+| cube, WebGL | 162 / 74 | 130 / 42 | 197 / 91 | 169 / 57 | 395 / 279 |
+| helmet, WebGL | 323 / 229 | 289 / 195 | 405 / 250 | 363 / 216 | 704 / 592 |
+| scene of the checks, WebGL | 180 / 133 | 145 / 98 | 200 / 152 | 166 / 117 | 403 / 360 |
+| 5,000 meshes, WebGL | 250 / 184 | 216 / 149 | 355 / 214 | 359 / 178 | 563 / 414 |
+
+Pictures a second with 5,000 meshes, measured while other programs kept the Mac busy (so lower than in the trial's notes; compare only within a row):
+
+| | trial | now | trial, JIT | now, JIT | Chrome |
+| --- | --- | --- | --- | --- | --- |
+| WebGL | 9.3 | 9.7 | 53.0 | 89.9 | 102.9 (another evening) |
+| WebGPU | 3.9 | 3.8 | 19.6 | 34.2 | 33.1 (an hour before, when we had 29.9) |
+| WebGPU without shadows: the same work in all (see "Speed with many objects") | 5.9 | 6.3 | 32.6 | 41.9 | |
+| WebGPU in a render bundle | 20.3 | 21.1 | 55.5 | 54.0 | 63.5 |
+
+The other scenes run at more than 1,000 pictures a second everywhere. 
+
+In the scene with render bundles 8 points of the picture are off by more than 2, up to 63. That is one of the four samples for smooth edges (255 / 4), always at the same places; without bundles there are 4 such
+points, up to 11. So it is how the edges are rounded and not a fault of the bundles.
+
+Pictures against Chrome, points that are the same: cube 100 %, helmet 99.99, 5,000 meshes 99.99; WebGL: 99.97, 99.66, 95.82. The rest is off by 1 of 255, with 5,000 meshes in WebGPU by up to 11. Render bundle: 99.98 %, single points by up to 63.
+
+Loaders in workers (`three.js`: a Draco model of 34,834 points and two KTX2 textures, Basis in WebAssembly): 1.0 s without the JIT, 0.23 s with it,
+0.17 s in Chrome; 151, 207 and 387 MB. The picture is the same as Chrome's within 1 of 255. WebAssembly works without the JIT, interpreted. A worker takes 5 MB before it loads anything (8 workers: 51 MB instead of 10).
+
+## How it is built
+
+| file | |
+| --- | --- |
+| `src/host.rs` | the interface, with all that a host must do |
+| `src/check.rs`, `src/memory.rs` | sizes and offsets that a page gives; what all threads together may use |
+| `src/gpu.rs`, `src/lean.rs`, `src/shade.rs`, `js/webgpu.js` | WebGPU; the second saves the memory of attachments, the third gives shaders an output that Metal needs |
+| `src/gl.rs`, `src/lane.rs`, `js/webgl*.js` | WebGL; the second is the thread for long lists |
+| `src/flat.rs`, `src/letters.rs`, `src/quartz.rs`, `js/flat.js`, `js/colors.js` | 2D and text, on Core Graphics and Core Text |
+| `src/picture.rs`, `js/pictures.js` | picture files, `ImageBitmap` |
+| `src/parcel.rs`, `js/clone.js` | `structuredClone`, also between threads; canvases that a worker draws |
+| `program/` | the test host: a document that only remembers, workers, sandbox |
+
+Calls of WebGL, WebGPU passes and 2D are written into a list of 32-bit words in the script and given to Rust in one call. Rust reads the list as something
+a stranger wrote: every number in it may be wrong.
+
+**2D stays as it is.** It is finished and tested, but new work goes into the painter in `looks/` (Blood), which will take its place. What a canvas needs from that painter:
+a matrix, clip and all of the state saved and restored (the page may do so 20,000 times deep); fill and stroke with both fill rules, dashes, joins, caps; solid
+colours, linear, radial (two circles) and conic gradients, patterns with their own matrix and four ways to repeat; all 26 `globalCompositeOperation`, of which
+`copy`, `source-in`, `source-out`, `destination-in`, `destination-atop` also change what lies outside of the shape; `globalAlpha`; shadows with a blur of half the
+`shadowBlur`, not changed by the matrix; pictures with and without smoothing; reading and writing points that are not multiplied with alpha, exactly; whether a
+point is in a path or a stroke; the measures of a text (width, ink box, ascent and descent of the font, base lines), alignment, direction, letter and word
+spacing, small capitals; the outline of a text for `strokeText`. `src/flat.rs` lists its 17 commands at the top: a painter that takes the same list needs no change in `js/flat.js`.
+Core Graphics was taken because it adds nothing to the program, has the fonts of the system with fallback and colour emoji, and a page with a 2D canvas takes 18 MB.
+
+## Less graphics memory
+
+* **WebGPU attachments without memory** (`lean.rs`). A multisampled or depth texture that every pass clears and none reads has no memory of its own. When a later
+  command does need what was in it, the passes since the last clear run again from kept commands, now with memory. 370 random pages gave the same points in
+  all textures with and without it. `OWL_STAGE_PLAIN=1` turns it off. A page that writes every picture into a texture that the passes read makes the attachments
+  ordinary ones: replaying would see the new content.
+* **WebGL**: the multisampled canvas uses `GL_EXT_multisampled_render_to_texture`.
+* **`Stage::rest`** gives back what can be made again.
+
+Middle of two runs, no JIT, MB at the end / at most / 3 s later:
+
+| | before | after |
+| --- | --- | --- |
+| cube | 204 / 212 / 113 | 157 / 164 / 66 |
+| helmet | 511 / 586 / 306 | 468 / 550 / 260 |
+| scene of the checks | 271 / 367 / 182 | 228 / 331 / 139 |
+| 5,000 meshes | 429 / 437 / 324 | 379 / 397 / 266 |
+| cube, WebGL (one run) | 160 / 167 | 129 / 140 |
+| helmet, WebGL (one run) | 319 / 388 | 290 / 358 |
+| 5,000 meshes, WebGL (one run) | 251 / 288 | 207 / 242 |
+
+Standing still for 6 s, without and with `rest`: cube 67 and 64, scene of the checks 143 and 118, helmet 263 and 241, cube WebGL 42 and 42, helmet WebGL 196 and 199.
+
+## Speed with many objects
+
+The profile of 5,000 meshes in WebGL with the JIT: 43 % of the main thread was ANGLE and Metal, the rest scripts. So lists of more than 16,384 words go to a thread
+(`lane.rs`); any call that needs an answer waits for it. 54 became 86 pictures a second, Chrome had 94 on the same busy evening. It costs about 10 MB, and only in such pages.
+Without the JIT 90 % is three.js itself, interpreted: 8 became 10. No work on our side changes that.
+
+WebGPU:
+
+* **The trial was not faster.** three.js draws its shadows again only when `requestAnimationFrame` has been called since. The trial called it half as often, so it left out
+  the shadows of every second picture: 386,000 draws in the measured time, where Chrome and we make 480,202. The saving of attachments costs nothing (the same number of instructions with
+  `OWL_STAGE_PLAIN=1`). When comparing speeds, compare the draws too, and instructions (`/usr/bin/time -l`), which do not depend on what else the Mac does.
+* `Gpu` goes to a thread of its own (`lane.rs`) when a list is long: `finish`, `submit` and writes run there while the script makes the next picture. With an open error scope it stays here,
+  because wgpu keeps those for each thread. `OWL_STAGE_FAR=1` sends everything there, for the tests: the random pages must give the same.
+* Small `writeBuffer`s (three.js: 14,000 in a picture, of 12 to 16 bytes) wait in one list for each device. Everything that could notice sends the list first.
+* `createView` gives the same view again for the same description. three.js makes them for each pass, and each had to wait for the other thread: 55 % of the time with render bundles.
+* Memory at the end of a short run with the JIT differs by 20 MB from run to run: it is what the scripts left and the collector has not yet taken. After 160 pictures it is the same as in the trial.
+* Without the JIT the write list is no gain (1 % more instructions); with it 30 % fewer. Only views made without an error are shared: a page must hear of a wrong one each time.
+* Next: with the JIT the thread of wgpu is now the slower one (20 ms a picture): half is `finish`, which sets every group again, a quarter the single copies of the small writes.
+
+Where our own scripts spend time in one picture of the 5,000 meshes in WebGPU without the JIT (259 ms; 1,736 samples): `writeBuffer` 4.7 % (about 12 ms, a third of it in `List.room`, which since then is only called when the list is full: 15,000 writes of 16 bytes take 8.5 ms instead of 10.1, best of 60, five runs each), `setBindGroup` 1.0 %, `setVertexBuffer` 0.8 %; all our scripts
+together 8.6 %. The library's side takes 4 % on the same thread, and its own thread, which draws at the same time, is busy for 6 %. The rest is three.js in the interpreter.
+
+## Safety
+
+* Sizes, offsets and counts from pages are checked in Rust with whole numbers that cannot overflow; ANGLE runs in its WebGL mode with robust access, wgpu with its
+  checks on. Limits for memory (all threads together), things, contexts and points: `Limits`.
+* **Passes count as memory too.** Metal takes about 125 KB for a command buffer, and wgpu makes two for each pass. Before, a page could take half a GB for each device without being asked,
+  and wgpu gave up the device at 4,096. Now a list that has too many (about 2,000 passes that were not sent) is refused with an out-of-memory error, and the device stays. Chrome takes longer lists.
+* **Compiled shaders are kept** with `--shaders NAME`: one folder that Metal may write, made for this name. First picture of the helmet, WebGPU: 7.7 s in the sandbox without
+  it, 0.8 s with it from the second start, 1.9 s without a sandbox. Scripts cannot reach files at all. A page that broke into the process could change only the shaders of its own name:
+  give each site its own, and none to private windows.
+  `owl-keeper` deletes these folders when it ends, on purpose: no trace of a website stays on the disk. So the first picture of a page costs its compiling once in each keeper (threejs.org: 1.8 s, then 0.12 s).
+
+### Wrong lists (`checks/fuzz.py`, `tests/fuzz/`)
+
+The page gets the functions of Rust that pages never see, and calls them with changed lists, wrong lengths, huge numbers and things that are gone; two devices and a third without pipelines, both
+threads, workers that are stopped, and with `--cut` pages that end in the middle. `cargo test` runs a few. Many, with the address checker of the compiler (it needs a nightly Rust):
+
+    RUSTFLAGS="-Zsanitizer=address" CARGO_PROFILE_QUICK_OVERFLOW_CHECKS=true CARGO_PROFILE_QUICK_DEBUG_ASSERTIONS=true \
+      cargo +nightly build --profile quick --target aarch64-apple-darwin --bin owl-stage
+    python3 checks/fuzz.py target/aarch64-apple-darwin/quick/owl-stage gpu 1 40
+
+Found and mended: a page that ended with an open error scope made the program panic; `glGetIntegerv` could write 168 bytes into 16 (only with a number that our scripts never send); negative
+offsets were taken as 0; the memory of passes, above. The checker sees only our Rust code. ANGLE, JavaScriptCore and Metal belong to macOS and are not checked inside.
+Changed lists are not *sent* where a device has pipelines, because a changed number could keep the card busy without an end. So wrong draws that reach the card are not covered.
+
+### The sandbox (`program/sandbox.rs`), attacked with `checks/attack.py`
+
+108 of the things tried are refused. A process with the graphics card can reach **one thing more** than the same process without: the driver of the card (and the compiler for shaders).
+
+| Open | Needed for | Tried | Result |
+|---|---|---|---|
+| driver `AGXDeviceUserClient` | all drawing | the types 0 to 8 of every driver with a telling name | only type 5 of the card opens; `IOSurfaceRoot` and type 7 were open before and are closed now |
+| service `MTLCompilerService` | shaders | 43 services: pasteboard, screen, sound, camera, keychain, preferences, launching, ... | all others refused, `com.apple.fonts` and the list of users too since text does not need them |
+| 9 properties in the registry of drivers | Metal chooses its driver by them | serial number, hardware UUID, MAC address | refused. The names of the kinds of drivers can be listed, without the card too |
+| `/System`, `/usr/lib`, `/usr/share` | libraries, fonts | home folder, `/etc`, other volumes, the same by `/System/Volumes/Data`, whether a file exists | refused |
+| the page's folder, the program's own | the page; emoji need the second | writing there | refused |
+| the folder for shaders of this name | first picture 7.7 s -> 0.8 s | the folder of another name | refused |
+| `hw.*`, `kern.os*`, a few more | libraries | host name, `kern.uuid`, names of the users, list of programs, their arguments | refused. The model of the Mac can be read |
+| nothing of the network | | TCP, UDP, listening, names | refused |
+| nothing of other programs | | starting, `fork`, signals, memory, paths | refused |
+| graphics memory of others | | 256 MB of new memory looked through; textures and events to share | all zero; refused |
+
+Open and not wanted: System V shared memory can still be made (macOS does not refuse it with `ipc-sysv*`): two processes that were both broken into could talk through it.
+Memory can be made executable; whether that works is decided by how the program is signed.
+
+**The driver is the weak place.** It is large, runs in the kernel and is not ours. A page that breaks into the process can talk to it directly. So only pages that ask for 3D should have it.
+All was tried on one Mac (M4, macOS 27.3). Other cards may need another class or property: then there is no picture, not less safety.
+
+### Work that takes long on the card
+
+Tried only with shaders that end, up to 1 s, one at a time.
+
+* It is noticed after `Limits::seconds` (5): at 0.3 s after 0.30 s with WebGPU and 0.6 s with WebGL, also when the page does not wait for the card. Then `turn` or `before_picture` give
+  `Stage::TOO_LONG`, and the host must leave **at once with `_exit`**: tidying up would wait for the card.
+* The process is gone 2 ms after it is killed.
+* Another process that draws 60 pictures a second meanwhile: with 0.8 s of compute work its slowest picture took 43 ms and none was lost; with 1 s of pixel work up to 142 ms, and 9 of 181 were lost.
+* **Not tried: work without an end.** What macOS does then with the card and the screen is not known from us.
+
+**Not safe yet**
+* **There is no second process that ends a page which hangs in the driver.** If a call into Metal never comes back (or `gl.finish` waits for long work), nothing here helps. The process that starts
+  the page should want a sign of life every few seconds and else end it.
+* ANGLE and Metal run in the process of the scripts. In Chrome they are in one of their own. A fault in ANGLE is a fault in the page's process, so there must be one process for each site.
+* The limit for the memory of the whole process is looked at every 20 ms while scripts run. A page can be some hundred MB over it before it is ended.
+* `sandbox_init`, `_set_user_dir_suffix`, the module loader and the time limit of JavaScriptCore are not documented by Apple.
+
+## Workers
+
+Each has a thread, a script context and a `Stage`. `program/worker.rs` shows what a host does. `Parcel` carries the copy: a text, bytes, pictures and the canvas that was moved. The picture of such
+a canvas is copied only when somebody looks at it, in the next `turn` of the worker.
+Missing: `MessagePort` and `SharedArrayBuffer` in a parcel, `SharedWorker`.
+
+## Frames
+
+A frame of the same website that has scripts has a script context of its own, so it needs classes of its own: `gl instanceof WebGL2RenderingContext` must be true there, and arrays that we give must be those of the frame.
+So the scripts of the stage run once more in that context (`stage('more', page)`), when the frame first asks for a canvas. Behind them is the one `Stage` of the page: one graphics card, one set of numbers, one sum for all limits (memory,
+16 devices, 16 contexts of WebGL). Only the stage of the page hears from Rust, and hands on what it hears (`js/frames.js`); a page without such frames has none of this. Canvases and pictures can be handed from one frame to another. When the
+frame goes, its contexts are lost, its fonts go, and its devices end as soon as the card has done their work; then nothing holds its script context any more. Measured (Apple M4, middle of three): a page with a small frame 14 MB,
+the first canvas in a frame 1 to 6 MB more. Frames of another website have no scripts here, so no 3D. Fonts that scripts add are known in all frames, which is wrong, but harms nothing. `join/frames.py DIR` tests it.
+
+## Learned
+
+* JavaScriptCore can never move a buffer whose bytes were once given to native code: `transfer()` then copies and the old one stays usable. So `clone.js` gives Rust a buffer of its own. A buffer that was uploaded with `bufferData` and then transferred is not emptied, unlike in Chrome.
+* WebAssembly's promises come through the run loop of the thread: a host must let it run (`CFRunLoopRunInMode` with 0 s) also in workers.
+* wgpu 31 notes discarded contents when commands are written, not when they are submitted. A page that submits in another order than it wrote may see zeros where Chrome shows content.
+* `wgpu-hal` ignores `MemoryHints` on Metal. Nearly all memory beyond the textures belongs to Apple's driver, and it gives it back about 3 s after the last picture.
+* Vertex attributes and more: macOS's ANGLE is older than Chrome's. `shader-with-double-underscore` and `gl-uniform-unused-array-elements` fail because of it.
+
+## What is missing
+
+1. For real pages: video as a texture, SVG pictures (also with `foreignObject`, as three.js uses for HTML in a scene: that stays black), pictures from the network: they come from the document (`page.picture`).
+2. WebGPU with many objects is slower than Chrome (above), and three.js without the JIT is slow whatever we do.
+3. WebGL: 9 files of WebGL 2 (3 need video, 1 the network, `tex-image-10bpc`, reading a framebuffer that is written, multisampled sRGB copies, two that end early), `getContext` with `xrCompatible`; WebGL 1: writing into depth textures should be refused.
+4. 2D: `filter`, layers, `color-mix()` and relative colours, Display P3 and float16, `lang`, `drawFocusIfNeeded`. Not to be added here.
+5. Other systems than macOS on Apple chips.
+
+## Public pages (`checks/public/`)
+
+40 public 3D pages chosen by a rule, beside Chrome with its graphics card, on an Apple M4, 28 December 2026. First look, before any repair: all 40 open; on 25 the scene is there (three.js 23 of 24, Babylon.js 0 of 6, PlayCanvas 1 of 4,
+other websites 1 of 6); 24 passed (what that means is in the README there). 8 ended at a limit: 7 at the size of files, 1 at the time to open. Middle of the most memory: 207 MB, Chrome 509.
+Repaired after it: `getGamepads`, `ImageData` in workers, light that is added on a canvas with cover (`../looks`), `offsetWidth` with `transform`, and pages whose animation never let them rest (`../world`).
+There is no new count after these repairs yet.
+
+**What the JIT would change.** Scripts that compute something for each of many points in each picture. Point cloud of PlayCanvas: `open` takes 4.2 s without, 1.8 s with it. `webgpu_lod_transition` of three.js: 50 to 60 ms for a picture without,
+18 ms with it, Chrome 17 ms. Both can be used without. In the second about 29 % of the time of the main thread is spent waiting for the other thread in `destroy`, for the canvas texture of the last picture. That is ours, and open.
+
+## Licences
+
+`owl-stage` itself is under MIT or Apache-2.0, as you like, as the rest of the engine. Everything it is built from may be used with it: MIT, Apache-2.0, or a choice with one of them (wgpu, naga, image, png, gif, zune-jpeg, serde, half, objc2 …);
+Zlib only: foldhash, zlib-rs; ISC: libloading; Apache-2.0 only: codespan-reporting; BSD-3-Clause or Apache-2.0: moxcms, pxfm; Unicode-3.0 beside MIT: unicode-ident (only while building).
+`cargo metadata` gives the whole list. ANGLE (BSD) and JavaScriptCore come with macOS and are not shipped.
+
+## Joining with the page process
+
+The page process is in Blood (`../page`), and Blood cannot call an address. So `src/border.rs` exports **one** C function, `owl_stage`, in the form in which JavaScriptCore calls functions. Blood loads the library, wraps the address with `CFn.from_raw`, makes a script function of it, and our own scripts call it. No address, length or thing of Rust crosses the border; faults are exceptions. The page's side is in `../page/stage.blood` and `../world/js/draw.js`, the keeper's in `../keeper` (its README tells how a page gets the card). `join/check.py DIR`, `join/pictures.py DIR`, `join/frames.py DIR` and `join/limits.py DIR` (the lines that tell an agent which limit ended something) test all three together.
+
+`cargo build --release --lib`, then `strip -x` and `codesign -f -s -` on `libowl_stage.dylib`, and lay it beside the page process.
+
+Measured on an Apple M4, middle values, page process without the JIT:
+
+| | without `stage` | loaded at first use | static |
+| --- | --- | --- | --- |
+| page process on disk | 1.72 MB | 1.72 MB and a library of 5.70 MB | 7.86 MB |
+| empty page, 21 runs | 25.8 ms, 8.83 MB | 25.2 ms, 8.95 MB | 26.2 ms, 9.06 MB |
+| page with a 2D canvas, 9 runs | | 38.1 ms, 13 MB | 38.6 ms, 13 MB |
+
+**Shaders.** A triangle, from the start of the process until the page is finished, five runs:
+
+| folder for shaders | WebGL | WebGPU |
+| --- | --- | --- |
+| none | 0.80 s | 2.4 s |
+| a new, empty one | 0.13 s | 0.27 s |
+| with this shader in it | 0.06 s | 0.06 s |
+
+So always give a folder. There is nothing of ours to build in beforehand.
+
+**The card only for pages that use it.** The page process starts without it (`page.card === false`). `js/closed.js` then answers what WebGL and WebGPU say of themselves from `js/known.js`, which `checks/known.py` writes down from the real thing: run it again after a change of `webgl.js`, wgpu, or on a computer with another card (the table is of an Apple M4; on another one the answers before and after could differ). The first use that needs the card calls `page.needs3d()`: the process ends and the keeper opens the page again from the same bytes, with `--with-card NAME`. After the page was finished once (`page.isLate()`) it stays, and its context is lost.
+
+**What the card costs in safety**, `checks/attack.c` with the rules of the joined process: with the card it reaches one thing more, the driver of the graphics card (`AGXAcceleratorG16G`), besides Metal's compiler service and its own folder for shaders. Home folder, network, other programs and folders of other websites stay closed in both.
+
+A fault (panic) in here arrives as an exception, also twice in a row: `cargo build --features for-tests` has a word for it at the border.
+
+**What the card costs in memory** is mostly the driver's, once for each process and not to be avoided: a bare Metal program takes 47 MB with its first
+drawing and 35 MB more with its first copying on the card, which every texture needs. ANGLE and wgpu are the same: 64 MB for a page with one
+WebGL canvas, 105 MB when its shader reads a texture. More canvases cost almost nothing.
+
+**Nobody looks, nothing is drawn** (`js/held.js`, `js/old.js`, on with `page.hold`; `owl-stage --wait` for tests). Whoever only reads the text of a page
+never sees its canvas. So commands are kept until somebody looks: a picture of the canvas, `readPixels`, `mapAsync`, `toDataURL`, or a question that
+only the card can answer. Then all is played back in the same order, one piece at a time: each waits until the card is done with the one before and is then freed, because all at once took five times the memory.
+Shaders are still checked and linked at once, so errors come when they should. WebGPU runs on wgpu's `noop` back end until then: it checks everything,
+gives the same numbers to things and has no driver. A canvas gets its memory on the card only then too: with two WebGL contexts ANGLE sends its
+open work off at each change between them, which woke the driver (47 MB).
+More than 24 MB that is kept, or 2 MB of commands alone, is drawn. Before that, `old.js` takes out pictures that the newest whole one covers: in WebGL the drawings into the
+canvas, in WebGPU commands that only draw into targets which the newest picture empties first; of settings and bytes for the same place the last ones stay.
+Drawings into textures stay, as a later picture may use them. `tests/pages/old.html` has 90 pictures in which old ones still count in several ways.
+A fence says at once that the card is done, and `onSubmittedWorkDone` too: a page that waited for them would wait for ever. So a page that measures
+its own speed while nobody looks measures only its scripts.
+
+Where a picture is taken after all it costs no memory: at most 142 MB instead of 151 for the cube (WebGPU), 129 and 131 (WebGL), helmet 439 and 518,
+300 and 333, 5,000 meshes 377 and 372, 246 and 252 (middle of three runs). Pictures and speed of drawing are the same. `perSecond` of the table below was measured before this; now such
+a page counts its scripts only, until somebody looks.
+
+| page that is only read, MB at the end / 3 s later | drawn at once | held back |
+| --- | --- | --- |
+| stripe.com | 173 / 98 | 117 / 89 |
+| threejs.org | 78 / 49 | 26 / 26 |
+| maplibre.org | 81 / 55 | 32 / 32 |
+| get.webgl.org | 69 / 39 | 17 / 17 |
+
+**Fonts of scripts**: `document.fonts` with `FontFace` for canvases; not the fonts of `@font-face`. Asking for `document.fonts` loads this library: 3.4 MB.
+
+**Pictures of the page** (`<img>`) are fetched when a canvas wants one or a script asks for its size, and ahead when a script makes one in a page that has a canvas.
+Of another website only with `crossorigin` and its consent; without that nothing is drawn, where a browser draws it and then forbids reading the canvas.
+`stage.points(e)` gives a canvas as points for a picture of the page, also one that scripts may not read: it is for the painter of the engine only.
+SVG pictures, videos and web fonts on a canvas are missing; `font`, `color` and `direction` of the element are not asked for.
+
+**Whole pages through `owl-keeper`**, three.js, 1280x800, no JIT, an empty folder for shaders, middle of three runs; Chrome 161 beside it. MB: all processes, at most / 3 s after the end.
+
+| | until the scene is done | first picture | pictures a second | MB | Chrome: first picture | a second | MB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cube, WebGPU | 1.1 s | 0.57 s | 2,126 | 151 / 78 | 0.07 s | 2,828 | 393 / 300 |
+| helmet, WebGPU | 3.2 s | 2.14 s | 1,926 | 518 / 253 | 0.24 s | 2,031 | 918 / 708 |
+| 5,000 meshes, WebGPU | 15.5 s | 3.52 s | 4.9 | 372 / 257 | 0.43 s | 31 | 672 / 570 |
+| cube, WebGL | 0.5 s | 0.18 s | 1,957 | 131 / 56 | 0.07 s | 1,656 | 425 / 295 |
+| helmet, WebGL | 1.8 s | 1.51 s | 1,798 | 333 / 208 | 0.25 s | 1,627 | 705 / 600 |
+| 5,000 meshes, WebGL | 6.5 s | 0.74 s | 9.8 | 250 / 162 | 0.14 s | 98 | 578 / 437 |
+
+The same picture as Chrome's: cube 100 %, helmet 99.99, 5,000 meshes 99.99 (when the scene stands still: three.js renews shadows only with `requestAnimationFrame`); WebGL 99.97, 99.66, 95.82; nothing is off by more than 1 of 255 but 4 points of the 5,000 meshes in WebGPU.
+At the second visit while the keeper runs the shaders are there: first picture of the helmet 0.87 s instead of 2.1 s in WebGPU and 0.88 instead of 1.5 s in WebGL.
+
+**The conformance tests of WebGPU** (gpuweb/cts, commit 4bb3570b, BSD-3-Clause; not part of this folder). `checks/cts/build.mjs` turns them into plain modules, `list.mjs` lists 3,268 tests
+that are finished, `choose.py` takes 60 from each of five areas at equal distances in the order of their names, `run.js` runs up to 8 cases of each, also at equal distances, and `conformance.py` with
+`--most 30` counts. Left out before choosing: compatibility mode, video, and what asks for all memory, for the largest sizes or for a lost device. "Second sample" is chosen the same way from the rest,
+after the faults of the first had been mended, so it says more about what is still wrong. A test counts when none of its cases fails. No JIT.
+
+| tests without a fault | first count | after mending | Chrome 161 | second sample | Chrome 161 |
+| --- | --- | --- | --- | --- | --- |
+| api, operation | 46 of 60 | 54 | 60 | 46 of 60 | 50 |
+| api, validation | 40 of 60 | 54 | 57 | 52 of 60 | 58 |
+| shader, execution | 36 of 60 | 37 | 60 | 38 of 60 | 60 |
+| shader, validation | 46 of 60 | 46 | 60 | 45 of 60 | 60 |
+| canvas, pictures, objects of the script | 44 of 60 | 47 | 59 | 17 of 24 | 23 |
+| all | 212 of 300 | 238 | 296 | 198 of 264 | 251 |
+
+18 and 16 more are not run because a feature is missing here. In the second sample Chrome lost its device in one test, which cost it eight more.
+Mended: limits of a device above the usual ones were promised but not given (textures wider than 8192), a buffer mapped for writing did not show what was in it, mapping of 0 bytes, things of another device were
+taken for ours when they had the same number, debug groups and passes that do not end, formats without their feature, the settings of a canvas.
+Mended later, so that the "second sample" is no longer unseen: 243 of 300 and 204 of 264.
+
+* **`multisample.mask`** was without any effect: wgpu 31 gives it to Metal nowhere. A pipeline that has one gets a fragment shader with one more output (`shade.rs`). Without a fragment shader the mask still does nothing, as in Chrome on a Mac.
+* **A depth from the fragment shader** is held in the range of the viewport, with one and with several samples. Metal does that only when it does not clip at the near and the far plane, so for these pipelines
+  the vertex shader clips there itself (`shade.rs`). Such a vertex shader has room for one output less.
+* **Each picture has its own texture**, empty at first, as in Chrome; the one before is gone. The last picture stays readable until then (`drawImage` of such a canvas is empty in Chrome after the picture, and full here).
+* **display-p3**: canvases of WebGPU and 2D, `ImageData`, and `copyExternalImageToTexture`. Pictures that leave the page (files, screenshots) are sRGB: colours outside of it are cut, because our PNGs name no profile. Two tests fail for that.
+* **`Object.keys`** shows none of our fields; they are on the prototype as getters. `Object.getOwnPropertyNames` still finds ours, which are named with `_`. That stays on purpose: without the JIT a plain property is the fastest
+  thing to read, and pages look for such names much more seldom than they draw. `../world` does the same with its `o$`.
+
+* **An animation goes on after its first picture was taken.** Until the page is looked at, a device without a card stands in for the real one. The end of its work was asked of the real one then, which is an error,
+  and the functions of `requestAnimationFrame` were lost with it: a page with WebGPU stood still from the first screenshot on. `tests/pages/goes-on.html`.
+
+Pictures a second have to be measured by a script that asks often: between two calls of a tool a page comes to rest when nothing in it is waited for, and it goes on with the next call. One that asks every 0.3 s sees a pause of 0.3 s.
+
+What is left lies mostly in the translator of shaders (naga 31): many functions cannot be computed while translating (`pack4x8unorm`, `transpose`, `modf` and others in a `const`), abstract numbers in results,
+no check of uniformity and of pointers to the same thing, no subgroups, no `texture_external`. Real pages do not meet the first: the WGSL of Babylon.js 9.40 and PlayCanvas 2.25 (all files) and three.js uses these
+functions only on values of the running shader, and there they work, also with plain numbers in a `let`. No newer naga than 31.0.1 was out on 28 December 2026, and nothing about them is among its unreleased changes.
+PlayCanvas has shaders with subgroups, but asks for the feature first. Also: 4 to 5 tests of each sample compute too long without the JIT.

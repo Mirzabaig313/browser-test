@@ -1,0 +1,134 @@
+/// Answers that are kept for a while, so that several pages of a website do not load the same script twice. Only in memory, only while
+/// the program runs, and separate for each website that asks. The rules are those of RFC 9111, as far as a private store needs them.
+namespace owl.keeper.cache
+
+/// Bytes in all and of one answer, as they came from the network. Packed they need a quarter of the room.
+const ALL: u64 = 8_388_608
+pub const ONE: u64 = 1_048_576
+const MOST: u64 = 600
+
+/// Who asks for what, and with which rules. Two that differ here never see each other's answers.
+@derive(Eq)
+pub struct Key { pub from: str, pub url: str, pub kind: str, pub cookies: bool }
+
+pub struct Kept {
+    key: Key
+    pub head: Vec<owl.keeper.rules.Line>
+    pub body: Vec<u8>
+    pub local: bool
+    /// Headers of the request that the answer depends on.
+    vary: Vec<owl.keeper.rules.Line>
+    /// When it came, and how long it is good, in nanoseconds.
+    at: u64
+    fresh: u64
+    ask_first: bool
+    used: u64
+}
+
+pub struct Cache { all: Vec<Kept> = [], bytes: u64 = 0, clock: u64 = 0 }
+
+/// What a page wants from the cache: `cache` of `fetch`. Reload: not from here, but into it. NoCache: ask always. Force: also when it is old.
+@derive(Copy, Eq)
+pub enum Mode { Default, NoStore, Reload, NoCache, Force, Only }
+
+pub fn mode(s: str) -> Mode {
+    match s { "no-store" => .NoStore, "reload" => .Reload, "no-cache" => .NoCache, "force-cache" => .Force, "only-if-cached" => .Only, _ => .Default }
+}
+
+/// `Good`: where it lies, until the cache changes. `Old`: ask with these headers, after a 304 it is good again.
+pub enum Found { Nothing, Good(u64), Old(Vec<owl.keeper.rules.Line>) }
+
+priv fn when(head: Vec<owl.keeper.rules.Line>, name: str) -> Option<i64> { if owl.keeper.rules.first(head, name) is .Some(t) { owl.keeper.cookie.date(t) } else { .None } }
+
+/// How long an answer is good, and whether to ask first even then.
+struct Life { fresh: u64, ask_first: bool }
+
+/// `.None`: it must not be kept.
+fn life(head: Vec<owl.keeper.rules.Line>) -> Option<Life> {
+    let ask_first = false
+    let age: Option<u64> = .None
+    for part in std.text.ascii_lower_str(owl.keeper.rules.joined(head, "cache-control")).split(",") {
+        let at = part.find("=") ?? part.len()
+        let name = part[0..at].trim()
+        if name == "no-store" { return .None }
+        if name == "no-cache" { ask_first = true }
+        if name == "max-age" && age is .None { age = .Some(if at < part.len() { std.num.parse_u64(part[at + 1..part.len()].trim().replace("\"", "")) ?? 0 } else { 0 }) }
+    }
+    let good: u64 = 0
+    // Without `date` the times of the server cannot be compared with anything.
+    if age is .Some(n) { good = n }
+    else if when(head, "date") is .Some(sent) {
+        if owl.keeper.rules.first(head, "expires") is .Some(_) { if when(head, "expires") is .Some(e) && e > sent { good = (e - sent).to_u64() } }
+        // A tenth of its age, as the standard proposes, and never more than an hour.
+        else if when(head, "last-modified") is .Some(m) && sent > m { good = std.num.min((sent - m).to_u64() / 10, 3600) }
+    }
+    let old = std.num.parse_u64((owl.keeper.rules.first(head, "age") ?? "").trim()) ?? 0
+    .Some(Life { fresh: if good > old { std.num.min(good - old, 2_592_000) * 1_000_000_000 } else { 0 }, ask_first })
+}
+
+/// May an answer with these headers be kept? Asked before its body is there, so that no body is copied for nothing.
+pub fn wants(head: Vec<owl.keeper.rules.Line>, mode: Mode) -> bool {
+    if mode == .NoStore || owl.keeper.rules.joined(head, "vary").contains("*") { return false }
+    let .Some(l) = life(head) else { return false }
+    if (l.fresh == 0 || l.ask_first) && owl.keeper.rules.first(head, "etag") is .None && owl.keeper.rules.first(head, "last-modified") is .None { return false }
+    (std.num.parse_u64(owl.keeper.rules.first(head, "content-length") ?? "") ?? 0) <= ONE
+}
+
+pub fn Cache.find(mut c: Cache, key: Key, sent: Vec<owl.keeper.rules.Line>, mode: Mode, now: u64) -> Found {
+    c.clock += 1
+    if mode == .NoStore || mode == .Reload { return .Nothing }
+    let .Some(i) = c.all.find_index({ k => k.key == key }) else { return .Nothing }
+    for v in c.all[i].vary { if owl.keeper.rules.joined(sent, v.name) != v.value { return .Nothing } }
+    c.all[i].used = c.clock
+    let is_good = now - c.all[i].at < c.all[i].fresh && !c.all[i].ask_first && mode != .NoCache
+    if is_good || mode == .Force || mode == .Only { return .Good(i) }
+    let ask: Vec<owl.keeper.rules.Line> = []
+    if owl.keeper.rules.first(c.all[i].head, "etag") is .Some(v) { ask.push(owl.keeper.rules.Line { name: "If-None-Match", value: v.clone() }) }
+    if owl.keeper.rules.first(c.all[i].head, "last-modified") is .Some(v) { ask.push(owl.keeper.rules.Line { name: "If-Modified-Since", value: v.clone() }) }
+    if ask.len() == 0 { .Nothing } else { .Old(ask) }
+}
+
+/// What `find` found.
+pub fn Cache.at(c: Cache, i: u64) -> Option<view Kept> { c.all.get_view(i) }
+
+/// The server says that nothing has changed: the kept answer, with what it said now.
+pub fn Cache.again(mut c: Cache, key: Key, new: Vec<owl.keeper.rules.Line>, now: u64) -> Option<Kept> {
+    let .Some(i) = c.all.find_index({ k => k.key == key }) else { return .None }
+    let more: Vec<owl.keeper.rules.Line> = []
+    for h in new { match h.name { "content-length" | "content-encoding" | "content-type" | "transfer-encoding" | "set-cookie" => (), _ => more.push(h.clone()) } }
+    c.all[i].head.retain({ h => !more.any({ n => n.name == h.name }) })
+    c.all[i].head.append_move(more)
+    let out = c.all[i].clone()
+    match life(out.head) {
+        .Some(l) => { c.all[i].at = now; c.all[i].fresh = l.fresh; c.all[i].ask_first = l.ask_first }
+        .None => c.forget(i)
+    }
+    .Some(out)
+}
+
+pub fn Cache.keep(mut c: Cache, key: Key, sent: Vec<owl.keeper.rules.Line>, head: Vec<owl.keeper.rules.Line>, move body: Vec<u8>, local: bool, now: u64) {
+    if c.all.find_index({ k => k.key == key }) is .Some(i) { c.forget(i) }
+    let .Some(l) = life(head) else { return }
+    if body.len() > ONE { return }
+    let vary: Vec<owl.keeper.rules.Line> = []
+    for n in owl.keeper.rules.joined(head, "vary").split(",") { let name = std.text.ascii_lower_str(n.trim()); if name.len() > 0 { let value = owl.keeper.rules.joined(sent, name); vary.push(owl.keeper.rules.Line { name, value }) } }
+    let own = head.clone()
+    own.retain({ h => h.name != "set-cookie" })
+    c.bytes += body.len()
+    c.clock += 1
+    c.all.push(Kept { key: key.clone(), head: own, body, local, vary, at: now, fresh: l.fresh, ask_first: l.ask_first, used: c.clock })
+    // What was not used for the longest time goes first.
+    while c.bytes > ALL || c.all.len() > MOST {
+        let old: u64 = 0
+        for i in 0..c.all.len() { if c.all[i].used < c.all[old].used { old = i } }
+        c.forget(old)
+    }
+}
+
+/// After a request that changes something, what is known of that address is old.
+pub fn Cache.changed(mut c: Cache, url: str) {
+    let i = c.all.len()
+    while i > 0 { i -= 1; if c.all[i].key.url == url { c.forget(i) } }
+}
+
+priv fn Cache.forget(mut c: Cache, i: u64) { if c.all.try_remove(i) is .Some(k) { c.bytes -= k.body.len() } }

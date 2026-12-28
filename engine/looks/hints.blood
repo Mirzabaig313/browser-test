@@ -1,0 +1,212 @@
+/// Old attributes such as `width` and `bgcolor` that count as styles.
+namespace looks.css
+
+pub fn trimmed(v: [u8]) -> [u8] {
+    let (a, b) = (0u64, v.len)
+    while a < b && looks.tree.is_space(v[a]) { a += 1 }
+    while b > a && looks.tree.is_space(v[b - 1]) { b -= 1 }
+    v[a..b]
+}
+
+/// The number at the beginning of an attribute, and whether `%` stands behind it.
+pub fn plain_size(v: [u8]) -> Option<(f32, bool)> {
+    let v = trimmed(v)
+    let (n, i, step) = (0.0f32, 0u64, 0.0f32)
+    if v.len > 0 && v[0] == '+' { i = 1 }
+    let first = i
+    while i < v.len {
+        if v[i] >= '0' && v[i] <= '9' {
+            let x = (v[i] - '0').to_f32()
+            if step > 0.0 { n += x * step; step /= 10.0 } else if n < 1.0e7 { n = n * 10.0 + x }
+        } else if v[i] == '.' && step == 0.0 { step = 0.1 } else { break }
+        i += 1
+    }
+    if i == first { .None } else { .Some((n, i < v.len && v[i] == '%')) }
+}
+
+const TYPES: str = "image/png image/jpeg image/jpg image/webp image/gif image/svg+xml image/apng"
+
+/// The `<source>` of a `<picture>` whose address the picture `n` shows, or 0.
+pub fn source_of(t: looks.tree.Tree, n: u32, screen: Screen) -> u32 {
+    let up = t.node(n).parent
+    if up == 0 || t.tag(up) != looks.word.PICTURE { return 0 }
+    let (c, left) = (t.node(up).first, t.steps())
+    while c != 0 && c != n {
+        left -= 1
+        let e = c
+        c = t.node(c).next
+        if t.tag(e) != looks.word.SOURCE { continue }
+        if t.value(e, looks.word.TYPE) is .Some(v) { if v.len > 0 && looks.atoms.pick(TYPES, trimmed(v)).is_none() { continue } }
+        if t.value(e, looks.word.MEDIA) is .Some(v) { if !media_fits(v, screen) { continue } }
+        if t.value(e, looks.word.SRCSET) is .Some(set) { if trimmed(set).len > 0 { return e } }
+    }
+    0
+}
+
+fn Tree_size(t: looks.tree.Tree, n: u32, word: u8) -> Option<Len> {
+    let .Some(v) = t.value(n, word) else { return .None }
+    let .Some(x) = plain_size(v) else { return .None }
+    .Some(if x.1 { Len { unit: .P, v: x.0 / 100.0 } } else { px(x.0) })
+}
+
+/// A colour of an old attribute: also without its sign.
+fn old_color(v: [u8]) -> Option<Ink> {
+    let v = trimmed(v)
+    if v.len > 0 && v[0] == '#' { return (try from_hex(v[1..v.len])).ok() }
+    if (try named(v)).ok() is .Some(c) { return .Some(c) }
+    if v.len == 6 { (try from_hex(v)).ok() } else { .None }
+}
+
+/// The nearest table above a cell or row.
+fn table_of(t: looks.tree.Tree, n: u32) -> u32 {
+    let at = t.shown_up(n)
+    let left = t.steps()
+    while at != 0 { left -= 1; if t.tag(at) == looks.word.TABLE { return at }; at = t.shown_up(at) }
+    0
+}
+
+fn Desk.len(mut d: Desk, p: Prop, l: Option<Len>) { if l is .Some(x) { d.say(p, .Len(x)) } }
+
+fn Desk.color(mut d: Desk, p: Prop, v: Option<[u8]>) { if v is .Some(x) { if old_color(x) is .Some(c) { d.say(p, .Ink(c)) } } }
+
+fn Desk.rim(mut d: Desk, w: f32, style: u8, c: Ink) { for i in 0u64..4 { d.say(WIDTHS[i], .Len(px(w))); d.say(STYLES[i], .Word(style)); d.say(INKS[i], .Ink(c)) } }
+
+/// The colour of the text, but not by the word `currentColor`, which counts differently for such lines.
+const OF_TEXT: Ink = Ink.Current(0.9999)
+
+/// Says what the attributes of an element mean, into `d.out`.
+pub fn Desk.hints(mut d: Desk, mut t: looks.tree.Tree, n: u32, screen: Screen) {
+    let e = t.node(n)
+    let g = t.tag(n)
+    if e.space == .Svg { d.svg_hints(mut t, n); return }
+    if g == 0 { return }
+    let is_cell = g == looks.word.TD || g == looks.word.TH
+    if e.len == 0 && !is_cell && g != looks.word.CANVAS && g != looks.word.TR && g != looks.word.TBODY && g != looks.word.THEAD && g != looks.word.TFOOT { return }
+    let is_picture = g == looks.word.IMG || g == looks.word.VIDEO
+    let is_table = g == looks.word.TABLE
+    let is_frame = g == looks.word.IFRAME
+    let is_hr = g == looks.word.HR
+    let in_table = g == looks.word.TR || g == looks.word.THEAD || g == looks.word.TBODY || g == looks.word.TFOOT
+    if g == looks.word.CANVAS {
+        let (w, h) = (300.0f32, 150.0f32)
+        if t.value(n, looks.word.WIDTH) is .Some(v) { if plain_size(v) is .Some(x) { w = x.0 } }
+        if t.value(n, looks.word.HEIGHT) is .Some(v) { if plain_size(v) is .Some(x) { h = x.0 } }
+        d.say(.Width, .Len(px(w)))
+        d.say(.AspectRatio, .Num(if w > 0.0 && h > 0.0 { w / h } else { 0.0 }))
+    } else if is_table || is_cell || is_picture || is_frame || is_hr || g == looks.word.TR || g == looks.word.COL || g == looks.word.OBJECT || g == looks.word.EMBED {
+        // A `<source>` that says a size says it for the picture.
+        let e = if g == looks.word.IMG { source_of(t, n, screen) } else { 0 }
+        if e == 0 || !t.said(e, looks.word.WIDTH) && !t.said(e, looks.word.HEIGHT) { e = n }
+        let (w, h) = (Tree_size(t, e, looks.word.WIDTH), Tree_size(t, e, looks.word.HEIGHT))
+        d.len(.Width, w)
+        d.len(.Height, h)
+        if is_picture { if w is .Some(x) { if h is .Some(y) { if x.unit == .Px && y.unit == .Px && x.v > 0.0 && y.v > 0.0 { d.say(.AspectRatio, .Num(-x.v / y.v)) } } } }
+    }
+    if g == looks.word.BODY || is_table || is_cell || in_table { d.color(.BackColor, t.value(n, looks.word.BGCOLOR)) }
+    if g == looks.word.BODY || is_table || is_cell {
+        if t.value(n, looks.word.BACKGROUND) is .Some(v) {
+            let own = trimmed(v).to_vec()
+            let x = Val.Text(t.atoms.add(own.view_of()))
+            let pic = Val.List(d.k.add([Val.Word(PIC_ADDRESS), x]))
+            let all = Val.List(d.k.add([pic]))
+            d.say(.BackImage, all)
+        }
+    }
+    if t.value(n, looks.word.ALIGN) is .Some(v) {
+        let w = looks.atoms.pick("left right center middle justify top bottom", v) ?? 9
+        if g == looks.word.IMG || is_table || is_frame {
+            if w < 2 { d.say(.Float, .Word(w + 1)) }
+            if is_table && w == 2 { d.say(.MarginLeft, .Len(AUTO)); d.say(.MarginRight, .Len(AUTO)) }
+            if is_picture && w == 3 { d.say(.VerticalAlign, .Word(5)) }
+        } else if !is_hr {
+            if w == 2 || w == 3 { d.say(.TextAlign, .Word(6)) } else if w == 1 { d.say(.TextAlign, .Word(7)) } else if w == 0 { d.say(.TextAlign, .Word(1)) } else if w == 4 { d.say(.TextAlign, .Word(5)) }
+        }
+    }
+    if is_cell || in_table {
+        if t.value(n, looks.word.VALIGN) is .Some(v) { if looks.atoms.pick(VALIGN, v) is .Some(w) { d.say(.VerticalAlign, .Word(w)) } }
+    }
+    if is_table {
+        if Tree_size(t, n, looks.word.CELLSPACING) is .Some(l) { d.say(.SpacingX, .Len(l)); d.say(.SpacingY, .Len(l)) }
+        if t.value(n, looks.word.BORDER) is .Some(v) { let w = (plain_size(v) ?? (1.0, false)).0; if w > 0.0 { d.rim(w, 8, OF_TEXT) } }
+        if t.value(n, looks.word.BORDERCOLOR) is .Some(v) { if old_color(v) is .Some(c) { for i in 0u64..4 { d.say(INKS[i], .Ink(c)); d.say(STYLES[i], .Word(1)) } } }
+    } else if is_cell {
+        if t.said(n, looks.word.NOWRAP) { d.say(.WrapMode, .Word(1)) }
+        let up = table_of(t, n)
+        if up != 0 {
+            if Tree_size(t, up, looks.word.CELLPADDING) is .Some(l) { for i in 0u64..4 { d.say(PADDINGS[i], .Len(l)) } }
+            if t.value(up, looks.word.BORDER) is .Some(v) { if (plain_size(v) ?? (1.0, false)).0 > 0.0 { d.rim(1.0, if t.said(up, looks.word.BORDERCOLOR) { 1 } else { 7 }, OF_TEXT); for i in 0u64..4 { d.say(INKS[i], .Inherit) } } }
+        }
+    } else if in_table {
+        // The lines of cells take the colour of their table, which comes to them through its parts.
+        let up = table_of(t, n)
+        if up != 0 && t.said(up, looks.word.BORDER) { for i in 0u64..4 { d.say(INKS[i], .Inherit) } }
+    } else if g == looks.word.FONT {
+        d.color(.Color, t.value(n, looks.word.COLOR))
+        if t.value(n, looks.word.FACE) is .Some(v) { d.r.start(v); if (try d.families(mut t.atoms)).ok() is .Some(x) { d.say(.FontFamily, x) } }
+        if t.value(n, looks.word.SIZE) is .Some(v) {
+            let v = trimmed(v)
+            let sign = v.len > 0 && (v[0] == '+' || v[0] == '-')
+            let x = (plain_size(if sign { v[1..v.len] } else { v }) ?? (3.0, false)).0
+            let k = if sign { if v[0] == '-' { 3.0 - x } else { 3.0 + x } } else { x }
+            d.say(.FontSize, .Num(SIZE_TIMES[std.f32.clamp(k, 1.0, 7.0).to_u64()]))
+        }
+    } else if g == looks.word.BODY {
+        d.color(.Color, t.value(n, looks.word.TEXT))
+        let side = if Tree_size(t, n, looks.word.MARGINWIDTH).is_some() { Tree_size(t, n, looks.word.MARGINWIDTH) } else { Tree_size(t, n, looks.word.LEFTMARGIN) }
+        let top = if Tree_size(t, n, looks.word.MARGINHEIGHT).is_some() { Tree_size(t, n, looks.word.MARGINHEIGHT) } else { Tree_size(t, n, looks.word.TOPMARGIN) }
+        d.len(.MarginLeft, side)
+        d.len(.MarginRight, side)
+        d.len(.MarginTop, top)
+        d.len(.MarginBottom, top)
+    } else if g == looks.word.IMG {
+        let (x, y) = (Tree_size(t, n, looks.word.HSPACE), Tree_size(t, n, looks.word.VSPACE))
+        d.len(.MarginLeft, x)
+        d.len(.MarginRight, x)
+        d.len(.MarginTop, y)
+        d.len(.MarginBottom, y)
+        if Tree_size(t, n, looks.word.BORDER) is .Some(l) { d.rim(l.v, 1, .Current(1.0)) }
+    } else if g == looks.word.OL || g == looks.word.UL || g == looks.word.LI {
+        if t.value(n, looks.word.TYPE) is .Some(v) {
+            let kind: [u8] = if v.len == 1 { match v[0] { '1' => b"decimal", 'a' => b"lower-alpha", 'A' => b"upper-alpha", 'i' => b"lower-roman", 'I' => b"upper-roman", _ => v } } else { v }
+            let own = kind.to_vec()
+            let x = Val.Text(t.atoms.add_small(own.view_of()))
+            d.say(.ListType, x)
+        }
+    } else if is_hr {
+        d.color(.Color, t.value(n, looks.word.COLOR))
+        if t.said(n, looks.word.NOSHADE) || t.said(n, looks.word.COLOR) { for i in 0u64..4 { d.say(STYLES[i], .Word(1)) } }
+        d.len(.Height, Tree_size(t, n, looks.word.SIZE))
+    } else if g == looks.word.BR {
+        if t.value(n, looks.word.CLEAR) is .Some(v) { if looks.atoms.pick("none left right both all", v) is .Some(w) { d.say(.Clear, .Word(std.num.min(w, 3))) } }
+    }
+}
+
+/// Attributes of SVG that are properties too. `width` and `height` of the outer element are not among them: they give its own size.
+fn Desk.svg_hints(mut d: Desk, mut t: looks.tree.Tree, n: u32) {
+    if t.svg_tag(n) == looks.word.SVG {
+        for x in [(looks.word.WIDTH, Prop.Width), (looks.word.HEIGHT, Prop.Height)] {
+            let .Some(v) = t.value(n, x.0) else { continue }
+            let own = v.to_vec()
+            let old = d.loose
+            d.loose = true
+            d.r.start(own.view_of())
+            let _ = d.declare(x.1, mut t.atoms)
+            d.loose = old
+        }
+    }
+    for i in 0u64..t.attr_count(n) {
+        let (name, v) = t.attr_at(n, i)
+        let .Some(p) = prop_of(name) else { continue }
+        match p {
+            .Fill | .Stroke | .StrokeWidth | .FillRule | .ClipRule | .FillOpacity | .StrokeOpacity | .LineCap | .LineJoin | .DashArray | .DashOffset | .MiterLimit | .Opacity | .StopColor | .StopOpacity | .Display | .Visibility | .Color | .FontSize | .FontFamily | .FontWeight | .FontStyle | .Overflow => {
+                if has_var(v) { let own = v.to_vec(); d.say(p, .Later(t.atoms.add(own.view_of()))); continue }
+                let old = d.loose
+                d.loose = true
+                d.r.start(v)
+                let _ = d.declare(p, mut t.atoms)
+                d.loose = old
+            }
+            _ => {}
+        }
+    }
+}

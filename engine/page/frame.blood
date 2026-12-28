@@ -1,0 +1,97 @@
+/// What the page process and the one that keeps it say to each other: a JSON text and some bytes, each with its length before it.
+namespace owl.world.frame
+
+/// Neither side takes a longer message: 16 MB of a page as text can be three times as long in JSON.
+const MOST: u64 = 100_663_296
+
+pub extern service Sys {
+    fn read(fd: i32, @ptr mut to: [u8], n: u64) -> i64 = "read"
+    fn read_at(fd: i32, to: u64, n: u64) -> i64 = "read"
+    fn write(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn write_at(fd: i32, from: u64, n: u64) -> i64 = "write"
+    fn poll(@ptr mut p: [i32], n: u32, ms: i32) -> i32 = "poll"
+    fn leave(code: i32) = "_exit"
+    fn nap(us: u32) -> i32 = "usleep"
+    fn pid() -> i32 = "getpid"
+    fn usage(pid: i32, flavor: i32, @ptr mut room: [u64]) -> i32 = "proc_pid_rusage"
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv"
+    fn getenv(name: std.ffi.CStr) -> Option<std.ffi.CStr> = "getenv"
+    fn random(@ptr mut to: [u8], n: u64) = "arc4random_buf"
+    fn open(name: std.ffi.CStr, how: i32) -> i32 = "open"
+    fn same(from: i32, to: i32) -> i32 = "dup2"
+    fn bundle() -> u64 = "CFBundleGetMainBundle"
+    fn sandbox(profile: std.ffi.CStr, flags: u64, @ptr mut e: [u64]) -> i32 = "sandbox_init"
+}
+
+/// The other side is gone: then nobody needs this page.
+fn over() needs { Sys } { Sys.leave(0) }
+
+fn put(b: [u8]) needs { Sys } {
+    let at: u64 = 0
+    while at < b.len {
+        let n = Sys.write(1, b[at..], b.len - at)
+        if n <= 0 { over() }
+        at += n.to_u64()
+    }
+}
+/// `at` and `len`: where the bytes lie.
+pub fn send(head: [u8], at: u64, len: u64) needs { Sys } {
+    if head.len > MOST || len > MOST { over() }
+    let first: Vec<u8> = Vec.with_capacity<u8>(head.len + 8)
+    first.push_u32_le(head.len.to_u32())
+    first.push_u32_le(len.to_u32())
+    first.push_bytes(head)
+    put(first)
+    let done: u64 = 0
+    while done < len {
+        let n = Sys.write_at(1, at + done, len - done)
+        if n <= 0 { over() }
+        done += n.to_u64()
+    }
+}
+
+fn fill(at: u64, len: u64) needs { Sys } {
+    let done: u64 = 0
+    while done < len {
+        let n = Sys.read_at(0, at + done, len - done)
+        if n <= 0 { over() }
+        done += n.to_u64()
+    }
+}
+fn take(n: u64) -> Vec<u8> needs { Sys } {
+    let part = Vec.zeroed_u8(std.num.min(n, 65_536u64))
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    while out.len() < n {
+        let most = std.num.min(n - out.len(), part.len())
+        let got = Sys.read(0, mut part, most)
+        if got <= 0 { over() }
+        out.push_bytes(part.view_of()[0..got.to_u64()])
+    }
+    out
+}
+
+/// A message that came. Its bytes lie in memory from `malloc`, which whoever takes them frees.
+pub struct Message { pub head: Vec<u8>, pub at: u64, pub len: u64 }
+/// Waits for the next one. A length alone takes no memory: only what really comes is written to.
+pub fn receive() -> Message needs { Sys, owl.world.jsc.Js } {
+    let size = take(8)
+    let head = size[0].to_u64() | size[1].to_u64() << 8 | size[2].to_u64() << 16 | size[3].to_u64() << 24
+    let len = size[4].to_u64() | size[5].to_u64() << 8 | size[6].to_u64() << 16 | size[7].to_u64() << 24
+    if head > MOST || len > MOST { over() }
+    let m = Message { head: take(head), at: owl.world.jsc.Js.malloc(std.num.max(len, 1u64)), len }
+    if m.at == 0 { over() }
+    fill(m.at, len)
+    m
+}
+/// Has something come? Waits for up to `ms`, and below 0 for ever.
+pub fn wait(ms: i32) -> bool needs { Sys } {
+    let p: [i32; 2] = [0, 1]
+    Sys.poll(mut p, 1, ms) > 0
+}
+
+/// Memory of this process as macOS counts it, in MB with one digit.
+pub fn memory() -> f64 needs { Sys } {
+    let room: [u64; 64] = [0; 64]
+    let _ = Sys.usage(Sys.pid(), 4, mut room)
+    ((room[9].to_f64() / 104_857.6) + 0.5).floor() / 10.0
+}

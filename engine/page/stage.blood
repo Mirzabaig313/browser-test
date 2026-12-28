@@ -1,0 +1,58 @@
+/// The library that draws canvases, `../stage` in Rust. It is loaded when a page first asks for a canvas; a page without one pays nothing.
+///
+/// Blood cannot call an address. It need not: the library has one function in the form that JavaScriptCore calls, so it becomes a function
+/// for our own scripts (`world/js/draw.js`). No address, no length and no thing of Rust comes here. Pages never see it.
+namespace owl.world.stage
+
+pub extern service Load {
+    fn open(path: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn path(pid: i32, @ptr mut room: [u8], n: u32) -> i32 = "proc_pidpath"
+    fn suffix(name: std.ffi.CStr) -> bool = "_set_user_dir_suffix"
+    fn folder(which: i32, @ptr mut room: [u8], n: u64) -> u64 = "confstr"
+}
+
+/// The library lies beside this program. Empty: not known.
+pub fn place() -> str needs { Load, owl.world.frame.Sys } { let p = program(); if p.is_empty() { "" } else { "${p[0..p.rfind("/") ?? 0]}/libowl_stage.dylib" } }
+/// Where this program is. Empty: not known, or its name could change the rules of the sandbox.
+pub fn program() -> str needs { Load, owl.world.frame.Sys } {
+    let room = Vec.zeroed_u8(4096)
+    let n = Load.path(owl.world.frame.Sys.pid(), mut room, 4096)
+    if n <= 0 { return "" }
+    let p = room.view_of()[0..std.num.min(n.to_u64(), 4096u64)].to_vec().into_str() catch { _ => return "" }
+    if p.contains("\"") || p.contains("\\") { return "" }
+    p
+}
+
+/// The folder where Metal keeps the shaders that it compiled, for this name alone: without it each start compiles them again, which takes seconds.
+/// The keeper gives each website a name of its own. Empty: there is none.
+pub fn shaders(name: str) -> str needs { Load } {
+    if name.is_empty() || name.len() > 64 { return "" }
+    for b in std.bytes.of_str(name) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || b == '-') { return "" } }
+    provide { std.mem.Arena } {
+        let s = std.ffi.CStr.from_str("owl-page-$name") catch { _ => return "" }
+        if !Load.suffix(s) { return "" }
+        let room = Vec.zeroed_u8(1024)
+        // 65538: the folder for caches of this person. It is made when it is not there.
+        let n = Load.folder(65538, mut room, 1024)
+        if n < 2 || n > 1024 { return "" }
+        let p = room.view_of()[0..n - 1].to_vec().into_str() catch { _ => return "" }
+        if p.contains("\"") || p.contains("\\") || !p.contains("owl-page-") { return "" }
+        // `/var` is `/private/var`, and the rules want the real one.
+        let real = if p.starts_with("/var/") { "/private$p" } else { p }
+        if real.ends_with("/") { real[0..real.len() - 1].clone() } else { real }
+    }
+}
+
+/// The function of the library for our scripts, or `null` when it is not there.
+pub fn load(c: owl.world.jsc.Ctx) -> owl.world.jsc.Val needs { Load, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(place()) catch { _ => return owl.world.jsc.Js.null(c) }
+        // 6: everything is looked up at once, and its names are for nobody else.
+        let library = Load.open(p, 6)
+        if library == 0 { return owl.world.jsc.Js.null(c) }
+        let at = Load.find(library, c"owl_stage")
+        if at == 0 { return owl.world.jsc.Js.null(c) }
+        owl.world.jsc.make_function(c, std.ffi.CFn.from_raw<fn(owl.world.jsc.Ctx, owl.world.jsc.Val, u64, u64, u64, u64) -> owl.world.jsc.Val>(at), 0)
+    }
+}

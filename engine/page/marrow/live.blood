@@ -1,0 +1,73 @@
+/// owl: a parser that stops at the end of each script, and takes text that scripts write.
+/// https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incdata
+namespace marrow
+
+pub struct Live {
+    priv t: Tree
+    /// Where `document.write` puts its text: one place for each script that runs now, the innermost last.
+    priv places: Vec<u64> = []
+}
+
+/// `html` is the whole page as text. Nothing is read yet.
+pub fn Live.new(html: [u8], opts: Options) -> Live {
+    let t = Tree { d: Document.new() }
+    tb_configure(mut t, opts)
+    tb_reserve(mut t, html.len)
+    let decoder = Decoder {}
+    dc_push_lines(mut decoder, html, mut t.d.src)
+    Live { t }
+}
+
+/// Reads on until a script has ended, whose node this gives, or `to`: then it gives 0. What is cut off there waits for the rest.
+priv fn Live.read(mut l: Live, to: u64) -> u32 {
+    l.t.script = 0
+    loop {
+        let k = tk_next(mut l.t.tok, l.t.d.src.view_of()[0..to], mut l.t.d.st)
+        if k == .More || k == .Eof { return 0 }
+        tb_process(mut l.t, k)
+        if l.t.script != 0 { return l.t.script }
+    }
+}
+
+/// Goes on with the page. 0: it is read to its end.
+pub fn Live.run(mut l: Live) -> u32 {
+    l.t.tok.eof = true
+    let to = l.t.d.src.len()
+    let s = l.read(to)
+    if s == 0 {
+        tb_process(mut l.t, .Eof)
+        tb_apply_merged(mut l.t)
+    }
+    s
+}
+
+/// Before and after a script of the page runs.
+pub fn Live.enter(mut l: Live) { l.places.push(l.t.tok.pos) }
+pub fn Live.leave(mut l: Live) { let _ = l.places.pop() ?? 0 }
+
+/// `document.write` of the innermost script. The text is read at once, up to its end or to that of a script in it, which has to run now;
+/// then `write` with no text goes on.
+pub fn Live.write(mut l: Live, text: [u8]) -> u32 {
+    let n = l.places.len()
+    if n == 0 { return 0 }
+    let at = l.places[n - 1]
+    if text.len > 0 {
+        let rest = l.t.d.src.view_of()[at..].to_vec()
+        l.t.d.src.truncate(at)
+        let decoder = Decoder {}
+        dc_push_lines(mut decoder, text, mut l.t.d.src)
+        let more = l.t.d.src.len() - at
+        l.t.d.src.push_bytes(rest)
+        for p in mut l.places { p += more }
+        at += more
+    }
+    l.t.tok.eof = false
+    l.read(at)
+}
+
+pub fn Live.finish(move l: Live) -> Document {
+    let Live { t, .. } = move l
+    let Tree { d, .. } = move t
+    if d.has_selectedcontent { dm_fill_selectedcontent(mut d) }
+    d
+}

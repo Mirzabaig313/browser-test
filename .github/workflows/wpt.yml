@@ -1,36 +1,97 @@
-# Runs web-platform-tests on runners of GitHub, which are free for public repositories: every browser in four parts at the same time.
-# It changes nothing in the repository and needs no secrets. The table is in the summary of the run, all results in its artifacts.
+# Runs web-platform-tests on computers of GitHub, which are free for public repositories: every browser in parts at the same time, all on the
+# same kind of computer. The engine in engine/ runs only on Macs with Apple chips, so that is the usual choice. It changes nothing in the
+# repository and needs no secrets. The table is in the summary of the run, all results in its artifacts.
 name: web-platform-tests
 
 on:
   workflow_dispatch:
     inputs:
+      browsers:
+        description: "Names with spaces between; empty for all: owl-engine blood lightpanda moli obscura playwright-shell"
+        default: ''
+        type: string
       folders:
         description: Folders of WPT, with commas between. Empty means those of wpt/run.mjs
         default: ''
         type: string
+      system:
+        description: Kind of computer
+        default: mac
+        type: choice
+        options: [mac, linux]
+      note:
+        description: What this run is for
+        default: ''
+        type: string
+      patch:
+        description: A change to engine/ that is only tried here (git diff, gzip, base64)
+        default: ''
+        type: string
+
+run-name: "web-platform-tests: ${{ inputs.note || inputs.browsers || 'all browsers' }}"
 
 permissions:
   contents: read
   actions: read
 
-concurrency: wpt
-
 jobs:
-  run:
+  plan:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      engine: ${{ steps.plan.outputs.engine }}
+    steps:
+      - name: Stop unless the repository is public
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - id: plan
+        env:
+          BROWSERS: ${{ inputs.browsers }}
+          SYSTEM: ${{ inputs.system }}
+          FOLDERS: ${{ inputs.folders }}
+        run: |
+          case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
+          python3 - <<'P' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          known = ["owl-engine", "playwright-shell", "lightpanda", "blood", "moli", "obscura"]; mac = os.environ["SYSTEM"] == "mac"
+          take = os.environ["BROWSERS"].split() or [b for b in known if mac or b != "owl-engine"]
+          if set(take) - set(known) or not mac and "owl-engine" in take: sys.exit("browsers: only " + " ".join(known) + "; owl-engine only on a mac")
+          parts = 3 if mac else 4
+          print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts} for p in range(1, parts + 1) for b in take]))
+          print("engine=" + ("yes" if "owl-engine" in take else "no"))
+          P
+
+  engine:
+    needs: plan
+    if: ${{ needs.plan.outputs.engine == 'yes' }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/engine
+        with:
+          patch: ${{ inputs.patch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: engine.tar.gz
+          retention-days: 3
+
+  run:
+    needs: [plan, engine]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.engine.result != 'failure' }}
+    runs-on: ${{ inputs.system == 'linux' && 'ubuntu-24.04' || 'macos-26' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        browser: [blood, lightpanda, moli, obscura, playwright-shell]
-        part: [1, 2, 3, 4]
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
       FOLDERS: ${{ inputs.folders }}
     steps:
-      - name: Stop unless the repository is public
-        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -38,17 +99,24 @@ jobs:
         with:
           node-version: 24
       - name: Fetch the browser and what drives it, in exact versions with checksums
+        if: ${{ matrix.browser != 'owl-engine' }}
         run: |
           node fetch.mjs playwright ${{ matrix.browser == 'playwright-shell' && 'chromium-shell' || matrix.browser }}
-          node .cache/playwright-*/cli.js install-deps chromium > /dev/null
+          if [ "$(uname)" = Linux ]; then node .cache/playwright-*/cli.js install-deps chromium > /dev/null; fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ matrix.browser == 'owl-engine' }}
+        with:
+          name: engine
+      - name: The engine
+        if: ${{ matrix.browser == 'owl-engine' }}
+        run: tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
       - name: Fetch web-platform-tests at one fixed commit, and make its list of tests
         run: |
-          case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
           node wpt/fetch.mjs ../wpt "$FOLDERS"
           cd ../wpt
           python3 wpt make-hosts-file | sudo tee -a /etc/hosts > /dev/null
       - name: Run
-        run: node wpt/run.mjs --wpt ../wpt --browser ${{ matrix.browser }} --part ${{ matrix.part }}/4 --out "results/${{ matrix.browser }}-${{ matrix.part }}.jsonl" --folders "$FOLDERS" --stop-after 3300
+        run: node wpt/run.mjs --wpt ../wpt --browser ${{ matrix.browser }} --part ${{ matrix.part }}/${{ matrix.parts }} --out "results/${{ matrix.browser }}-${{ matrix.part }}.jsonl" --folders "$FOLDERS" --at-once ${{ inputs.system == 'linux' && 6 || 4 }} --stop-after 3300
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -58,7 +126,7 @@ jobs:
 
   table:
     needs: run
-    if: ${{ !cancelled() && !github.event.repository.private }}
+    if: ${{ !cancelled() && needs.run.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

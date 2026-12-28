@@ -1,0 +1,364 @@
+/// Styles and places of small pages, and random ones.
+namespace looks.page_tests
+
+/// A page from lines `depth tag|attributes|text`: enough for tests, without a parser of HTML.
+fn page(sheet: str, parts: [(u32, str, str, str)]) -> looks.lay.Page {
+    let t = looks.tree.Tree.new()
+    let html = t.element(.Html, "html")
+    let _ = t.put(looks.tree.PAGE, html, 0)
+    let body = t.element(.Html, "body")
+    let _ = t.put(html, body, 0)
+    let last: Vec<u32> = [body]
+    for x in parts {
+        let n = t.element(.Html, x.1)
+        if x.2.len > 0 { t.set_attr(n, "class", x.2) }
+        if x.3.len > 0 { let w = t.text(x.3); let _ = t.put(n, w, 0) }
+        last.truncate(x.0.to_u64() + 1)
+        let _ = t.put(last[x.0.to_u64()], n, 0)
+        last.push(n)
+    }
+    let s = looks.css.Styles.new(looks.css.Screen { w: 800.0, h: 600.0 }, mut t)
+    s.sheets.add("body{margin:0}", 0, 1, 0, mut t.atoms)
+    s.sheets.add(sheet, 0, 2, 0, mut t.atoms)
+    looks.lay.Page.new(move t, move s)
+}
+
+/// The place of the element that comes at `i`, in whole points, as text.
+fn place(mut p: looks.lay.Page, i: u64) -> str needs { looks.letters.Letters } {
+    let (n, k) = (p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first, i)
+    let top = p.t.node(n).parent
+    while n != 0 { if p.t.is_element(n) { if k == 0 { break }; k -= 1 }; n = p.t.after(n, top) }
+    match p.rect(n) { .Some(r) => "${r.x0.to_i32()} ${r.y0.to_i32()} ${(r.x1 - r.x0).to_i32()} ${(r.y1 - r.y0).to_i32()}", .None => "none" }
+}
+
+test "margins fall together" {
+    provide { looks.letters.Letters } {
+        let p = page("div{height:10px;margin:20px 0}.a{margin-bottom:-5px}p{margin:30px 0 0;height:5px}", [(0, "div", "", ""), (0, "div", "a", ""), (0, "p", "", "")])
+        assert place(mut p, 0) == "0 20 800 10"
+        assert place(mut p, 1) == "0 50 800 10"
+        assert place(mut p, 2) == "0 85 800 5"
+    }
+}
+
+test "rules are chosen by weight, then by order" {
+    provide { looks.letters.Letters } {
+        let p = page(".a.b{width:1px}div.a{width:2px}.a{width:3px!important}@layer x{.b{width:4px!important}}div:not(.c){height:7px}:where(.a){height:9px}", [(0, "div", "a b", ""), (0, "div", "c", "")])
+        assert place(mut p, 0) == "0 0 4 7"
+        assert place(mut p, 1) == "0 7 800 0"
+    }
+}
+
+test "variables" {
+    provide { looks.letters.Letters } {
+        let p = page("body{--w:30px;--x:var(--y);--y:var(--x)}div{width:calc(var(--w)*2);height:var(--no,8px)}.a{--w:5px;height:var(--x)}", [(0, "div", "", ""), (0, "div", "a", "")])
+        assert place(mut p, 0) == "0 0 60 8"
+        assert place(mut p, 1) == "0 8 10 0"
+    }
+}
+
+test "flex" {
+    provide { looks.letters.Letters } {
+        let p = page(".f{display:flex;width:300px;gap:10px;align-items:center;height:50px}.f>*{flex:1;height:20px}.a{flex:0 0 90px!important}.b{flex-grow:3!important}", [(0, "div", "f", ""), (1, "div", "a", ""), (1, "div", "", ""), (1, "div", "b", "")])
+        assert place(mut p, 1) == "0 15 90 20"
+        assert place(mut p, 2) == "100 15 47 20"
+        assert place(mut p, 3) == "157 15 142 20"
+    }
+}
+
+test "grid" {
+    provide { looks.letters.Letters } {
+        let p = page(".g{display:grid;width:300px;grid-template:\"a a b\" 40px \"c d b\" 1fr/50px 1fr 100px;height:100px;gap:10px}.a{grid-area:a}.b{grid-area:b}.d{grid-area:d;place-self:end;width:10px;height:10px}", [(0, "div", "g", ""), (1, "div", "a", ""), (1, "div", "b", ""), (1, "div", "d", "")])
+        assert place(mut p, 1) == "0 0 190 40"
+        assert place(mut p, 2) == "200 0 100 100"
+        assert place(mut p, 3) == "180 90 10 10"
+    }
+}
+
+test "tables" {
+    provide { looks.letters.Letters } {
+        let p = page("table{border-spacing:2px;width:200px}td{padding:0;height:10px}.a{width:50px}", [(0, "table", "", ""), (1, "tbody", "", ""), (2, "tr", "", ""), (3, "td", "a", ""), (3, "td", "", ""), (2, "tr", "", ""), (3, "td", "", "")])
+        assert place(mut p, 3) == "2 2 50 10"
+        assert place(mut p, 4) == "54 2 144 10"
+        assert place(mut p, 6) == "2 14 50 10"
+    }
+}
+
+test "after a change only what is touched moves, and places are right at once" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{height:10px}.b{height:30px}.c{display:none}.c+div{width:5px}", [(0, "div", "a", ""), (0, "div", "a", ""), (1, "div", "", ""), (0, "div", "b", "")])
+        assert place(mut p, 3) == "0 20 800 30"
+        let first = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        p.set_attr(first, "class", "b")
+        assert place(mut p, 1) == "0 30 800 10"
+        p.set_attr(first, "class", "c")
+        assert place(mut p, 0) == "none"
+        assert place(mut p, 1) == "0 0 5 10"
+        p.set_attr(p.t.node(first).next, "class", "c")
+        assert place(mut p, 2) == "none"
+        assert place(mut p, 3) == "0 0 5 30"
+        p.take_out(first)
+        assert place(mut p, 2) == "0 0 5 30"
+    }
+}
+
+
+test "a variable that does not fit falls back, and a layer can be taken back" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{--x:7px;width:var(--x);height:var(--none,9px)}@layer one{.b{width:20px;height:5px}}@layer two{.b{width:30px;width:revert-layer}}", [(0, "div", "a", ""), (0, "div", "b", "")])
+        assert place(mut p, 0) == "0 0 7 9"
+        assert place(mut p, 1) == "0 9 20 5"
+    }
+}
+
+test "a line clamp holds a box to its lines" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:60px;font-size:10px;line-height:12px}", [(0, "div", "a", "one two three four five six seven eight nine ten eleven twelve")])
+        assert place(mut p, 0) == "0 0 60 24"
+    }
+}
+
+test "spaces that are kept hang at the end of a line, and a soft hyphen parts a word" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{white-space:pre-wrap;width:min-content;font-size:10px;line-height:12px}.b{width:1px;font-size:10px;line-height:12px}.c{hyphens:none}", [(0, "div", "a", "x    y"), (0, "div", "b", "aa\u{AD}bb"), (0, "div", "b c", "aa\u{AD}bb")])
+        assert place(mut p, 0).ends_with(" 24")
+        assert place(mut p, 1) == "0 24 1 24"
+        assert place(mut p, 2) == "0 48 1 12"
+    }
+}
+
+test "pictures and columns of a flex box" {
+    provide { looks.letters.Letters } {
+        let p = page(".r{display:flex;height:40px;width:200px;align-content:safe center}.i{flex:0 0 30px}.w{display:inline-flex;flex-flow:column wrap;height:50px}.k{width:20px;height:30px}.n{flex-basis:-5px;width:11px}", [(0, "div", "r", ""), (1, "div", "i", ""), (1, "div", "n", ""), (0, "div", "w", ""), (1, "div", "k", ""), (1, "div", "k", "")])
+        assert place(mut p, 1) == "0 0 30 40"
+        assert place(mut p, 2) == "30 0 11 40"
+        assert place(mut p, 3) == "0 40 40 50"
+        assert place(mut p, 5) == "20 40 20 30"
+    }
+}
+
+test "attributes that say the same of different properties do not share a style" {
+    provide { looks.letters.Letters } {
+        let p = page("tr{color:red}", [(0, "table", "", ""), (1, "tbody", "", ""), (2, "tr", "", ""), (3, "td", "", "")])
+        let table = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        p.set_attr(table, "bgcolor", "#00ff00")
+        p.set_attr(table, "border", "1")
+        p.set_attr(table, "bordercolor", "#0000ff")
+        assert place(mut p, 0).len > 0
+        let k = p.s.looks[p.s.any_look(mut p.t, mut p.f, table).to_u64()].own.to_u64()
+        assert p.s.owns[k].back == looks.css.Ink.Is(0xFF00FF00)
+        assert p.s.owns[k].border_ink[0] == looks.css.Ink.Is(0xFFFF0000)
+    }
+}
+
+test "a positioned box with a relation takes its height from its width" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{position:absolute;inset:0;margin:auto;aspect-ratio:2;max-width:90px}.b{position:absolute;top:0;bottom:0;aspect-ratio:1}.c{--b:blur(3px);filter:var(--b, )}", [(0, "div", "a", ""), (0, "div", "b", ""), (0, "div", "c", "")])
+        assert place(mut p, 0).ends_with(" 90 45")
+        assert place(mut p, 1).starts_with("0 0 ")
+        let n = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).last
+        let k = p.s.looks[p.s.any_look(mut p.t, mut p.f, n).to_u64()].own.to_u64()
+        assert p.s.owns[k].blur == 3.0
+    }
+}
+
+test "a scope has a root and a limit" {
+    provide { looks.letters.Letters } {
+        let p = page("@scope(.k) to (.stop){:scope{width:90px}.a{height:5px}>.b{height:7px}}", [(0, "div", "k", ""), (1, "div", "a", ""), (1, "div", "b", ""), (1, "div", "stop", ""), (2, "div", "a", ""), (0, "div", "a", "")])
+        assert place(mut p, 0) == "0 0 90 12"
+        assert place(mut p, 1) == "0 0 90 5"
+        assert place(mut p, 2) == "0 5 90 7"
+        assert place(mut p, 4) == "0 12 90 0"
+        assert place(mut p, 5) == "0 12 800 0"
+    }
+}
+
+test "an empty item is as tall as its sign, but only outside" {
+    provide { looks.letters.Letters } {
+        let p = page(".l{display:list-item;font-size:10px;line-height:20px;list-style-type:disc}.n{list-style-type:none}.t{height:30px}", [(0, "div", "l", ""), (0, "div", "l n", ""), (0, "div", "l", ""), (1, "div", "t", "")])
+        assert place(mut p, 0) == "0 0 800 20"
+        assert place(mut p, 1) == "0 20 800 0"
+        assert place(mut p, 2) == "0 20 800 30"
+    }
+}
+
+test "an item with a ratio takes the width of its column" {
+    provide { looks.letters.Letters } {
+        let p = page(".g{display:grid;grid-template-columns:100px 100px}.r{aspect-ratio:2}.h{height:90px}.s{justify-self:start;height:40px}", [(0, "div", "g", ""), (1, "div", "r", ""), (1, "div", "h", ""), (0, "div", "g", ""), (1, "div", "r s", "")])
+        assert place(mut p, 1) == "0 0 100 50"
+        assert place(mut p, 2) == "100 0 100 90"
+        assert place(mut p, 4) == "0 90 80 40"
+    }
+}
+
+test "what is inside of a box with a ratio knows its height" {
+    provide { looks.letters.Letters } {
+        let p = page(".r{width:200px;aspect-ratio:2}.f{height:50%}", [(0, "div", "r", ""), (1, "div", "f", "")])
+        assert place(mut p, 0) == "0 0 200 100"
+        assert place(mut p, 1) == "0 0 200 50"
+    }
+}
+
+test "two line ends at the end of an element leave a line empty" {
+    provide { looks.letters.Letters } {
+        let p = page(".p{white-space:pre;font-size:10px;line-height:20px}", [(0, "div", "p", ""), (1, "b", "", "a\n\n"), (1, "b", "", "c")])
+        assert place(mut p, 0) == "0 0 800 60"
+    }
+}
+
+test "rows and columns are lent to a grid inside" {
+    provide { looks.letters.Letters } {
+        let p = page(".g{display:grid;grid-template-columns:50px 70px;grid-template-rows:20px 30px}.s{display:grid;grid-column:1/3;grid-row:1/3;grid-template-columns:subgrid;grid-template-rows:subgrid}.b{grid-column:2;grid-row:2}", [(0, "div", "g", ""), (1, "div", "s", ""), (2, "div", "a", ""), (2, "div", "b", "")])
+        assert place(mut p, 2) == "0 0 50 20"
+        assert place(mut p, 3) == "50 20 70 30"
+    }
+}
+
+test "a property can say that it is not passed on" {
+    provide { looks.letters.Letters } {
+        let p = page("@property --w{syntax:'*';inherits:false;initial-value:7px}.a{--w:30px}.a,.b{height:var(--w)}", [(0, "div", "a", ""), (1, "div", "b", "")])
+        assert place(mut p, 0) == "0 0 800 30"
+        assert place(mut p, 1) == "0 0 800 7"
+    }
+}
+
+test "boxes flow into columns" {
+    provide { looks.letters.Letters } {
+        let p = page(".c{columns:2;column-gap:0;width:200px}.i{height:20px;break-inside:avoid}", [(0, "div", "c", ""), (1, "div", "i", ""), (1, "div", "i", ""), (1, "div", "i", ""), (1, "div", "i", "")])
+        assert place(mut p, 0) == "0 0 200 40"
+        assert place(mut p, 2) == "0 20 100 20"
+        assert place(mut p, 3) == "100 0 100 20"
+    }
+}
+
+test "places are cut to 64ths" {
+    provide { looks.letters.Letters } {
+        let p = page(".a{width:33.333%;height:10.01px}.f{display:flex}.g{flex:1;height:3px}", [(0, "div", "a", ""), (0, "div", "f", ""), (1, "div", "g", ""), (1, "div", "g", ""), (1, "div", "g", "")])
+        assert place(mut p, 0) == "0 0 266 10"
+        assert place(mut p, 3) == "266 10 266 3"
+    }
+}
+
+test "random pages are laid out, changed and drawn" {
+    provide { looks.letters.Letters } {
+        let b = looks.band.Brush {}
+        for seed in 1u64..150 {
+            let d = looks.wild.Dice { x: seed }
+            let t = looks.tree.Tree.new()
+            let html = t.element(.Html, "html")
+            let _ = t.put(looks.tree.PAGE, html, 0)
+            let body = t.element(.Html, "body")
+            let _ = t.put(html, body, 0)
+            d.fill(mut t, body, 0, false)
+            let s = looks.css.Styles.new(looks.css.Screen { w: 300.0, h: 200.0 }, mut t)
+            s.sheets.add(d.sheet(), 0, 1, 0, mut t.atoms)
+            let p = looks.lay.Page.new(move t, move s)
+            p.refresh()
+            let l = looks.lay.Draw {}
+            p.draw(mut l, 300, 200, 0.0, 0.0)
+            let points: Vec<u32> = Vec.filled(60000, 0)
+            let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+            p.f.close()
+        }
+    }
+}
+
+fn some_class(i: u64) -> str { match i { 0 => "a", 1 => "b", 2 => "c", 3 => "d", 4 => "n", 5 => "f", 6 => "a c", 7 => "b d", _ => "" } }
+
+test "a changed page is as if it were made anew" {
+    // What stands around, beside and in an element asks for the others in every way that is noted by name.
+    let css = ".a:has(.b){width:91px}.c:has(> .d + .a){height:23px}#x:has(:first-child .b) .d{width:33px}.d:not(:has(.a)){padding-left:3px}:is(.b:has(.c) .d){height:9px}.a:has(~ .c){margin-left:7px}.a:has(.d) ~ .b{width:55px}[title]:has([lang]){margin-top:5px}.c:has(i:empty){width:44px}.n{counter-increment:k}.n:before{content:counter(k);display:block;width:4px}.f::first-letter{font-size:40px}div{min-height:4px}"
+    provide { looks.letters.Letters } {
+        for seed in 1u64..60 {
+            let d = looks.wild.Dice { x: seed }
+            let list: Vec<(u32, str, str, str)> = []
+            let deep: u32 = 0
+            for i in 0u32..14 { deep = if i == 0 { 0 } else { std.num.min(d.next(4).to_u32(), deep + 1) }; list.push((deep, if d.next(5) == 0 { "i" } else { "div" }, some_class(d.next(9)), if d.next(3) == 0 { "word" } else { "" })) }
+            let p = page(css, list.view_of())
+            let all: Vec<u32> = []
+            let n = p.t.node(1).first
+            while n != 0 { if p.t.is_element(n) && p.t.tag(n) != looks.word.HTML && p.t.tag(n) != looks.word.BODY { all.push(n) }; n = p.t.after(n, 1) }
+            p.refresh()
+            for _ in 0u64..12 {
+                let e = all[d.next(all.len())]
+                let other = all[d.next(all.len())]
+                match d.next(6) {
+                    0 | 1 => p.set_attr(e, "class", some_class(d.next(9)))
+                    2 => p.set_attr(e, (["id", "title", "lang"])[d.next(3)], "x")
+                    3 => p.drop_attr(e, (["id", "title", "lang"])[d.next(3)])
+                    4 => if p.t.node(e).parent != 0 { p.take_out(e) }
+                    _ => { let _ = p.put(other, e, p.t.node(other).first) }
+                }
+                p.refresh()
+                let now = p.rects()
+                p.renew_all()
+                p.refresh()
+                let anew = p.rects()
+                for k in 0u64..now.len() {
+                    let same = match (now[k], anew[k]) { (.None, .None) => true, (.Some(u), .Some(v)) => u == v, _ => false }
+                    assert same
+                }
+            }
+            p.f.close()
+        }
+    }
+}
+
+fn old_page(sheet: str, parts: [(u32, str, str, str)]) -> looks.lay.Page {
+    let p = page(sheet, parts)
+    p.t.set_quirks(looks.tree.PAGE, true)
+    p.t.set_low_lines(looks.tree.PAGE, true)
+    let s = looks.css.Styles.new(looks.css.Screen { w: 800.0, h: 600.0 }, mut p.t)
+    s.sheets.add("body{margin:0}", 0, 1, 0, mut p.t.atoms)
+    s.sheets.add(sheet, 0, 2, 0, mut p.t.atoms)
+    p.s = s
+    p
+}
+
+test "old pages drop the margins of the browser at the edge of the page and of cells, but not those of the page" {
+    provide { looks.letters.Letters } {
+        let p = old_page("p{height:10px;font-size:20px}.m{margin-top:7px}td{padding:0}table{border-spacing:0}", [(0, "p", "", ""), (0, "p", "", ""), (0, "table", "", ""), (1, "tr", "", ""), (2, "td", "", ""), (3, "p", "", ""), (1, "tr", "", ""), (2, "td", "", ""), (3, "p", "m", "")])
+        assert place(mut p, 0) == "0 0 800 10"
+        assert place(mut p, 1) == "0 30 800 10"
+        assert place(mut p, 5) == "0 60 0 10"
+        assert place(mut p, 8) == "0 77 0 10"
+    }
+}
+
+test "in old pages the height of a cell holds its borders" {
+    provide { looks.letters.Letters } {
+        let p = old_page("td{padding:5px;height:50px}table{border-spacing:0}", [(0, "table", "", ""), (1, "tr", "", ""), (2, "td", "", "")])
+        assert place(mut p, 2) == "0 0 10 50"
+    }
+}
+
+test "`:is` inside of a nested rule is not bound to the rule around it" {
+    provide { looks.letters.Letters } {
+        let p = page("div{height:1px;&:is(.a,.b){height:5px} & :is(p){height:3px}}p{margin:0}", [(0, "div", "b", ""), (0, "div", "", ""), (1, "p", "", "")])
+        assert place(mut p, 0) == "0 0 800 5"
+        assert place(mut p, 2) == "0 5 800 3"
+    }
+}
+
+test "`zoom` makes all lengths larger" {
+    provide { looks.letters.Letters } {
+        let p = page(".z{zoom:2}div{height:10px}.i{width:30px;padding-left:1px}", [(0, "div", "z", ""), (1, "div", "i", "")])
+        assert place(mut p, 0) == "0 0 800 20"
+        assert place(mut p, 1) == "0 0 62 20"
+    }
+}
+
+test "`@container style()` asks the element around" {
+    provide { looks.letters.Letters } {
+        let p = page(".o{--k:on}i{display:block;height:2px}@container style(--k: on){i{height:9px}}", [(0, "div", "o", ""), (1, "i", "", ""), (0, "div", "", ""), (1, "i", "", "")])
+        assert place(mut p, 1) == "0 0 800 9"
+        assert place(mut p, 3) == "0 9 800 2"
+    }
+}
+
+test "an empty element in a line has a place, and margins meet through it" {
+    provide { looks.letters.Letters } {
+        let p = page("p{margin:10px 0;height:5px}", [(0, "p", "", ""), (0, "b", "", ""), (0, "p", "", "")])
+        assert place(mut p, 1) == "0 25 0 0"
+        assert place(mut p, 2) == "0 25 800 5"
+    }
+}

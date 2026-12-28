@@ -1,0 +1,202 @@
+/// What the policies of a document (`Content-Security-Policy`) let it ask for: https://w3c.github.io/webappsec-csp/
+///
+/// Read from what the network gave, not from what the page process says. Requests are held against it before they are sent, and once more on
+/// each address that they are led to. What does not come by the network, such as scripts in the page itself, cannot be seen from here.
+namespace owl.keeper.policy
+
+/// Rules in one policy, policies of a page, and the sources in all of them. No real page has so many, and each request is held against all.
+const RULES: u64 = 60
+const POLICIES: u64 = 50
+const SOURCES: u64 = 1000
+
+/// Script: also what a script or a worker takes in. Ask: `fetch` and all that a script can read or talk to. The last three are asked for when a
+/// picture of the page is made, and only then.
+@derive(Copy, Eq)
+pub enum What { Script, Worker, Ask, Frame, Image, Style, Font }
+
+/// One policy. `.None`: anything. `above`: which pages may have it in a frame. `alone`: it belongs to no website (`sandbox`). `before`: scripts that
+/// stand in the document before the `meta` with this policy, which does not count for them.
+pub struct Csp { scripts: Option<Vec<str>>, workers: Option<Vec<str>>, asks: Option<Vec<str>>, frames: Option<Vec<str>>, images: Option<Vec<str>>, styles: Option<Vec<str>>, fonts: Option<Vec<str>>, above: Option<Vec<str>>, alone: bool, count: u64, pub before: Vec<str> = [] }
+
+pub fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+priv fn has_odd(s: str) -> bool { let b: [u8] = s; for x in b { if x < 33 || x > 126 { return true } }; false }
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let from: u64 = 0
+    for i in 0..b.len() + 1 {
+        if i == b.len() || is_space(b[i]) { if i > from { out.push(s[from..i].clone()) }; from = i + 1 }
+    }
+    out
+}
+
+priv fn pick(all: Vec<(str, Vec<str>)>, names: Vec<str>) -> Option<Vec<str>> {
+    for n in names { for a in all { if a.0 == n { return .Some(a.1.clone()) } } }
+    .None
+}
+priv fn nothing() -> Csp { Csp { scripts: .Some([]), workers: .Some([]), asks: .Some([]), frames: .Some([]), images: .Some([]), styles: .Some([]), fonts: .Some([]), above: .Some([]), alone: true, count: 0 } }
+
+/// Several policies may stand in one header, with commas between them. What is too much to read must not allow anything.
+/// `page`: it stands in the page and not in a header, where two of the rules do not count.
+pub fn read(text: str, page: bool, mut out: Vec<Csp>) {
+    if out.len() > POLICIES { return }
+    let sum: u64 = 0
+    for c in out { sum += c.count }
+    for one in text.split(",") {
+        let all: Vec<(str, Vec<str>)> = []
+        let count: u64 = 0
+        for d in one.split(";") {
+            let w = words(d)
+            if w.len() == 0 { continue }
+            let name = std.text.ascii_lower_str(w[0])
+            // The first one of a name counts.
+            if all.any({ a => a.0 == name }) { continue }
+            if all.len() == RULES { out.push(nothing()); return }
+            w.drop_front(1)
+            // A value with letters that no source can have does not count at all.
+            if w.any({ x => has_odd(x) }) { continue }
+            match name { "default-src" | "script-src" | "script-src-elem" | "worker-src" | "child-src" | "connect-src" | "frame-src" | "frame-ancestors" | "img-src" | "style-src" | "style-src-elem" | "font-src" => count += w.len(), _ => () }
+            all.push((name, w))
+        }
+        sum += count
+        if out.len() == POLICIES || sum > SOURCES { out.push(nothing()); return }
+        // In a header only.
+        let sandbox = pick(all, if page { [] } else { ["sandbox"] })
+        let above = pick(all, if page { [] } else { ["frame-ancestors"] })
+        out.push(Csp {
+            scripts: pick(all, ["script-src-elem", "script-src", "default-src"]), workers: pick(all, ["worker-src", "child-src", "script-src", "default-src"])
+            asks: pick(all, ["connect-src", "default-src"]), frames: pick(all, ["frame-src", "child-src", "default-src"]), above
+            images: pick(all, ["img-src", "default-src"]), styles: pick(all, ["style-src-elem", "style-src", "default-src"]), fonts: pick(all, ["font-src", "default-src"])
+            alone: is_alone(sandbox), count
+        })
+    }
+}
+/// `sandbox` of a frame or of a policy, in words.
+pub fn is_alone(sandbox: Option<Vec<str>>) -> bool { if sandbox is .Some(w) { !w.any({ x => owl.keeper.rules.same_word(x, "allow-same-origin") }) } else { false } }
+
+/// Is this the scheme that a source names, or the same with encryption?
+priv fn is_scheme(s: str, at: str) -> bool {
+    let a = std.text.ascii_lower_str(s)
+    a == at || (a == "http" && at == "https") || (a == "ws" && (at == "wss" || at == "http" || at == "https")) || (a == "wss" && at == "https")
+}
+/// The same for the scheme of the page itself, where that of a WebSocket counts like the one beside it.
+priv fn is_own_scheme(s: str, at: str) -> bool { is_scheme(s, match at { "ws" => "http", "wss" => "https", _ => at }) }
+priv fn usual(scheme: str) -> u16 { if scheme == "https" || scheme == "wss" { 443 } else { 80 } }
+
+/// Letters that are written as `%41`, as they are.
+priv fn plain(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && digit(b[i + 1]) is .Some(x) && digit(b[i + 2]) is .Some(y) { out.push(x * 16 + y); i += 3 } else { out.push(b[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn digit(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None } }
+
+/// Does a source of a policy cover this address? `again`: the request was led there. Then the path is not looked at, as the page could learn
+/// from it where another website leads.
+pub fn covers(s: str, at: owl.keeper.place.Place, page: owl.keeper.place.Place, again: bool) -> bool {
+    let to = at.u.port ?? usual(at.u.scheme)
+    if owl.keeper.rules.same_word(s, "'self'") {
+        let from = page.u.port ?? usual(page.u.scheme)
+        return at.u.host == page.u.host && is_own_scheme(page.u.scheme, at.u.scheme) && (to == from || (to == usual(at.u.scheme) && from == usual(page.u.scheme)))
+    }
+    if s == "*" { return true }
+    if s.starts_with("'") { return false }
+    if s.ends_with(":") { return is_scheme(s[0..s.len() - 1], at.u.scheme) }
+    let rest = s.clone()
+    let same_scheme = false
+    if (try s.find("://")).ok() is .Some(i) { same_scheme = is_scheme(s[0..i], at.u.scheme); rest = s[i + 3..s.len()].clone() } else { same_scheme = is_own_scheme(page.u.scheme, at.u.scheme) }
+    let slash = rest.find("/") ?? rest.len()
+    let path = plain(rest[slash..rest.len()].clone())
+    let host = std.text.ascii_lower_str(rest[0..slash].clone())
+    let port = ""
+    if (try host.rfind(":")).ok() is .Some(i) { port = host[i + 1..host.len()].clone(); host = host[0..i].clone() }
+    let is = at.u.host.clone()
+    let same_host = host == "*" || (if host.starts_with("*.") { is.len() > host.len() - 1 && is.ends_with(host[1..host.len()]) } else { host == is })
+    let same_port = if port.len() == 0 { to == usual(at.u.scheme) } else { port == "*" || port == "$to" || (port == "80" && to == 443 && usual(at.u.scheme) == 443) }
+    let p = plain(at.path())
+    same_scheme && same_host && same_port && (again || path.len() == 0 || p == path || (path.ends_with("/") && p.starts_with(path)))
+}
+
+/// What a request is held against. Without lists it is let through.
+pub struct Gate {
+    lists: Vec<Vec<str>> = []
+    page: Option<owl.keeper.place.Place> = .None
+    /// Of the script: its mark (`nonce`), the sums that it has to have (`integrity`), and whether a script put it into the page.
+    pub nonce: str = ""
+    pub sums: Vec<str> = []
+    pub free: bool = false
+}
+
+priv fn list(c: Csp, what: What) -> Option<Vec<str>> { match what { .Script => c.scripts.clone(), .Worker => c.workers.clone(), .Ask => c.asks.clone(), .Frame => c.frames.clone(), .Image => c.images.clone(), .Style => c.styles.clone(), .Font => c.fonts.clone() } }
+
+pub fn gate(all: Vec<Csp>, what: What, page: owl.keeper.place.Place) -> Gate {
+    let g = Gate { page: .Some(page.clone()) }
+    for c in all { if list(c, what) is .Some(l) { g.lists.push(l.clone()) } }
+    g
+}
+
+/// The same for one script of the document itself.
+pub fn gate_of_script(all: Vec<Csp>, page: owl.keeper.place.Place, at: owl.keeper.place.Place) -> Gate {
+    let url = at.whole()
+    let count: Vec<Csp> = []
+    for c in all { if !c.before.contains(url) { count.push(c.clone()) } }
+    gate(count, .Script, page)
+}
+
+/// May `o` have what came for this one? It has to be held against the same policies, and every mark that this one had must be one of `o`: marks only
+/// allow more. Without a policy they do not matter.
+pub fn Gate.serves(g: Gate, o: Gate) -> bool {
+    g.lists == o.lists && (g.lists.len() == 0 || ((g.nonce.len() == 0 || g.nonce == o.nonce) && (!g.free || o.free) && (g.sums.len() == 0 || g.sums == o.sums)))
+}
+
+pub fn Gate.refuses(g: Gate, at: owl.keeper.place.Place, again: bool) -> bool {
+    let .Some(page) = g.page else { return false }
+    for l in g.lists { if !allows(l, at, page, g, again) { return true } }
+    false
+}
+
+priv fn allows(all: Vec<str>, at: owl.keeper.place.Place, page: owl.keeper.place.Place, g: Gate, again: bool) -> bool {
+    if g.nonce.len() > 0 { for s in all { if s.ends_with("-${g.nonce}'") && s.len() == g.nonce.len() + 8 && owl.keeper.rules.same_word(s[0..7], "'nonce-") { return true } } }
+    if g.sums.len() > 0 && !g.sums.any({ x => !all.any({ s => s == "'$x'" }) }) { return true }
+    // Then only marks count, not addresses.
+    for s in all { if owl.keeper.rules.same_word(s, "'strict-dynamic'") { return g.free } }
+    for s in all { if covers(s, at, page, again) { return true } }
+    false
+}
+
+/// Which addresses without a network the page has to refuse itself: `blob:` and `data:`, for each kind. With marks in the list only the page can
+/// say, so it is not told.
+pub fn refused_here(all: Vec<Csp>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (what, name) in [(What.Script, "script"), (What.Worker, "worker"), (What.Ask, "connect"), (What.Frame, "frame")] {
+        for scheme in ["blob:", "data:"] {
+            for c in all {
+                let .Some(l) = list(c, what) else { continue }
+                if l.any({ s => owl.keeper.rules.same_word(s, scheme) || ((what == .Script || what == .Worker) && (owl.keeper.rules.same_word(s, "'strict-dynamic'") || s.starts_with("'nonce-") || s.starts_with("'sha"))) }) { continue }
+                out.push("$name $scheme")
+                break
+            }
+        }
+    }
+    out
+}
+
+/// May a page of the website `top` have this document in a frame? All pages above it are of that website. `at`: the document itself.
+pub fn may_be_framed(head: Vec<owl.keeper.rules.Line>, all: Vec<Csp>, at: owl.keeper.place.Place, top: owl.keeper.place.Place) -> bool {
+    let said = false
+    for c in all {
+        if c.alone { return false }
+        if c.above is .Some(l) { said = true; if !l.any({ s => covers(s, top, at, true) }) { return false } }
+    }
+    // The newer rule takes the place of the older one.
+    if said { return true }
+    let words_: Vec<str> = []
+    for v in owl.keeper.rules.all(head, "x-frame-options") { for w in v.split(",") { let x = std.text.ascii_lower_str(w.trim()); if !words_.contains(x) { words_.push(x) } } }
+    if words_.contains("deny") { return false }
+    !(words_.len() > 1 && (words_.contains("sameorigin") || words_.contains("allowall")))
+}

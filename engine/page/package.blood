@@ -1,0 +1,16 @@
+Package {
+    name: "owl_page"
+    version: "0.1.0"
+    entry: "owl.world.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        macos: Link { frameworks: ["JavaScriptCore", "Foundation"], libs: ["icucore"] }
+    }
+    deps: [
+        // In this folder, with changes: see marrow/README.md. It gets no access to anything outside the program.
+        Dep { name: "marrow", source: .Path { path: "marrow" }, caps: [] }
+        // Style, layout and the tree of nodes.
+        Dep { name: "looks", source: .Path { path: "../looks" }, caps: [], allow_ffi: true }
+    ]
+}

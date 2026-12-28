@@ -1,0 +1,18 @@
+Package {
+    name: "owl"
+    version: "0.1.0"
+    entry: "owl.main"
+    caps: [.Clock, .Env, .Random, .Stdio]
+    // The network part, in Rust: see build.sh.
+    ffi: Ffi {
+        symbols: ["owl_wire_*"]
+        common: Link { lib_dirs: ["wire/lib"], libs: ["owl_wire"] }
+        macos: Link { frameworks: ["CoreFoundation", "Security"] }
+    }
+    deps: [
+        Dep { name: "brotli", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        // In this folder, with changes: see page/marrow/README.md. The page process uses the same one. It gets no access to anything outside the program.
+        Dep { name: "marrow", source: .Path { path: "page/marrow" }, caps: [] }
+    ]
+}

@@ -1,0 +1,20 @@
+// For the keeper alone. With a file like this in the folder, the light engine above does not take in what is here, and needs no more rights
+// for it. `build.sh` lays both together.
+Package {
+    name: "owl"
+    version: "0.1.0"
+    entry: "owl.keeper.program.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    // The network part, in Rust: see build.sh.
+    ffi: Ffi {
+        symbols: ["owl_wire_*", "read", "write", "poll", "fcntl", "close", "getpid", "pipe", "waitpid", "kill", "execve", "posix_spawnp", "posix_spawn_file_actions_*", "posix_spawnattr_*", "proc_pid_rusage", "proc_pidpath", "proc_pidinfo", "mach_timebase_info", "confstr", "removefile"]
+        common: Link { lib_dirs: ["wire/lib"], libs: ["owl_wire"] }
+        macos: Link { frameworks: ["CoreFoundation", "Security"] }
+    }
+    deps: [
+        Dep { name: "brotli", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        // Read before use; see page/marrow/README.md. It gets no access to anything outside the program.
+        Dep { name: "marrow", source: .Path { path: "page/marrow" }, caps: [] }
+    ]
+}

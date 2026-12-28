@@ -1,0 +1,171 @@
+/// From a document that the parser made to nodes in the one tree of the process, step by step: scripts run in between.
+///
+/// Most nodes are made here and JavaScript never hears of them. It is told of the few that it has to know: elements whose kind does
+/// something when it comes into a page (scripts, pictures, templates), custom elements, and all of them while somebody watches.
+namespace owl.world.grow
+
+/// What `run` stops for. The number of the node comes with it.
+pub const OVER: u32 = 0
+/// A node is made and hangs nowhere. JavaScript hangs it in, and says where its children belong.
+pub const MADE: u32 = 1
+/// An element is over that JavaScript wants to know of.
+pub const ENDED: u32 = 2
+/// Now comes what is in a template. JavaScript says into which node.
+pub const INTO: u32 = 3
+
+enum Step { Open, Into, Kids, Close, Next, End }
+
+pub struct Grower {
+    d: marrow.Document
+    /// The node of the parser where it goes on, and what is to be done with it.
+    at: u32
+    step: Step
+    /// The numbers of the open elements in our tree, the innermost last. The first is the node that all of this goes into.
+    up: Vec<u32>
+    /// Their children go into the node that JavaScript names next.
+    asks: bool = false
+    /// Ids that came without JavaScript, for the names on the window.
+    pub ids: Vec<u32> = []
+    /// Our atom for each name of the parser.
+    names: Vec<u32> = []
+    pub quirks: bool
+}
+
+pub fn begin(move d: marrow.Document, top: u32, to: u32) -> Grower {
+    let first = d.look(top).first
+    let quirks = d.quirks() == .Yes
+    Grower { d, at: first, step: if first == 0 { .End } else { .Open }, up: [to], quirks }
+}
+
+/// The node that new ones go into.
+pub fn Grower.top(g: Grower) -> u32 { g.up[g.up.len() - 1] }
+pub fn Grower.is_over(g: Grower) -> bool { g.step is .End }
+/// Does it still need this node?
+pub fn Grower.uses(g: Grower, n: u32) -> bool { for x in g.up { if x == n { return true } }; false }
+
+priv fn Grower.name(mut g: Grower, mut t: looks.tree.Tree, name: u32) -> u32 {
+    let i = name.to_u64()
+    while g.names.len() <= i { g.names.push(0) }
+    if g.names[i] == 0 {
+        let b: Vec<u8> = []
+        g.d.push_name(name, mut b)
+        g.names[i] = t.atoms.add(b)
+    }
+    g.names[i]
+}
+
+/// Goes on until JavaScript is needed. `to`: its answer to `MADE` and `INTO`. `what`: 1 to hear of all
+/// that can be custom elements, 2 of every node; and 4 to remember ids.
+pub fn run(mut g: Grower, mut k: owl.world.nodes.Desk, to: u32, what: u32) -> (u32, u32) {
+    let all = what & 2 != 0
+    let some = what & 1 != 0
+    let ids = what & 4 != 0
+    if g.asks { g.up.push(to); g.asks = false }
+    loop {
+        let x = g.d.look(g.at)
+        match g.step {
+            .Open => {
+                let up = g.top()
+                g.step = .Next
+                match x.kind {
+                    .Element => {
+                        let name = g.name(mut k.t, x.name)
+                        let n = k.element(match x.ns { .Html => looks.tree.Space.Html, .Svg => .Svg, .MathMl => .Math }, name)
+                        if n == 0 { g.step = .End; return (OVER, 0) }
+                        for i in x.from..x.from + x.count {
+                            let (a, v) = g.d.attr_of(i)
+                            let a = g.name(mut k.t, a)
+                            k.t.put_attr(n, a, v)
+                        }
+                        k.describe(n)
+                        g.step = if x.extra != 0 { .Into } else if x.first != 0 { .Kids } else { .Close }
+                        if all || k.is_loud(n) || (some && k.can_be_custom(n)) { g.asks = true; return (MADE, n) }
+                        k.t.add(up, n)
+                        if ids && k.t.nodes[n.to_u64()].id != 0 { g.ids.push(k.t.nodes[n.to_u64()].id) }
+                        g.up.push(n)
+                    }
+                    .Text => {
+                        let last = k.t.last[up.to_u64()]
+                        if !all && last != 0 && k.t.nodes[last.to_u64()].kind == .Text && !k.is_held(last) {
+                            let b = k.t.letters(last).to_vec()
+                            b.push_bytes(g.d.data(g.at))
+                            k.t.set_text(last, b)
+                        } else {
+                            let n = k.text(g.d.data(g.at))
+                            if n == 0 { g.step = .End; return (OVER, 0) }
+                            // A text in front of it that JavaScript has: it puts the two together.
+                            if all || (last != 0 && k.t.nodes[last.to_u64()].kind == .Text) { return (MADE, n) }
+                            k.t.add(up, n)
+                        }
+                    }
+                    .Comment => {
+                        let n = k.comment(g.d.data(g.at))
+                        if n == 0 { g.step = .End; return (OVER, 0) }
+                        if all { return (MADE, n) }
+                        k.t.add(up, n)
+                    }
+                    // Rare: what they say goes along with the answer to `rare`.
+                    .Doctype | .Pi => return (MADE, 0)
+                    _ => {}
+                }
+            }
+            .Into => {
+                let inner = g.d.look(x.extra).first
+                if inner == 0 { g.step = if x.first != 0 { .Kids } else { .Close }; continue }
+                g.at = inner
+                g.step = .Open
+                g.asks = true
+                return (INTO, g.top())
+            }
+            .Kids => { g.at = x.first; g.step = .Open }
+            .Close => {
+                let n = g.up.pop() ?? 0
+                g.step = .Next
+                if all || k.is_loud(n) || (some && k.can_be_custom(n)) { return (ENDED, n) }
+            }
+            .Next => {
+                if x.next != 0 { g.at = x.next; g.step = .Open; continue }
+                let up = x.parent
+                if g.up.len() == 1 || up == 0 { g.step = .End; continue }
+                let y = g.d.look(up)
+                if y.kind == .Fragment {
+                    // The content of a template is over; now what is in the element itself, which is nearly always nothing.
+                    let _ = g.up.pop() ?? 0
+                    g.at = y.extra
+                    g.step = if g.d.look(y.extra).first != 0 { .Kids } else { .Close }
+                } else {
+                    g.at = up
+                    g.step = .Close
+                }
+            }
+            .End => return (OVER, 0)
+        }
+    }
+}
+
+/// The doctype or instruction that `MADE` without a number was about: its kind as in JavaScript, and its texts.
+pub fn Grower.rare(g: Grower) -> (u32, Vec<u8>, Vec<u8>, Vec<u8>) {
+    if g.d.kind(g.at) == .Pi { return (7, std.bytes.of_str(g.d.name(g.at)), g.d.data(g.at).to_vec(), []) }
+    (10, std.bytes.of_str(g.d.name(g.at)), std.bytes.of_str(g.d.doctype_public_id(g.at)), std.bytes.of_str(g.d.doctype_system_id(g.at)))
+}
+
+/// The attributes of all scripts of HTML from here on, so that they can be asked for early: their count, then name and value of each.
+pub fn Grower.ahead(g: Grower) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for n in g.at.to_u64()..g.d.node_count() {
+        let x = g.d.look(n.to_u32())
+        if x.kind != .Element || x.ns != .Html { continue }
+        let name: Vec<u8> = []
+        g.d.push_name(x.name, mut name)
+        if !looks.atoms.equal(name, std.bytes.of_str("script")) { continue }
+        out.push(std.bytes.of_str("${x.count}"))
+        for i in x.from..x.from + x.count {
+            let (a, v) = g.d.attr_of(i)
+            let name: Vec<u8> = []
+            g.d.push_name(a, mut name)
+            out.push(name)
+            out.push(v.to_vec())
+        }
+    }
+    out
+}

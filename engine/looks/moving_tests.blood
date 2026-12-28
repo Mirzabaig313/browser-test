@@ -1,0 +1,132 @@
+/// Animations and transitions, with and without a clock.
+namespace looks.lay
+
+/// A page with one box and these rules.
+fn with_box(rules: str) -> (Page, u32) needs { looks.letters.Letters } {
+    let t = looks.tree.Tree.new()
+    let html = t.element(.Html, "html")
+    let _ = t.put(looks.tree.PAGE, html, 0)
+    let body = t.element(.Html, "body")
+    let _ = t.put(html, body, 0)
+    let n = t.element(.Html, "div")
+    let _ = t.put(body, n, 0)
+    let s = looks.css.Styles.new(looks.css.Screen { w: 800.0, h: 600.0 }, mut t)
+    let p = Page.new(move t, move s)
+    p.add_sheet(1, "body{margin:0}div{height:10px;width:100px} @keyframes w{from{width:0}to{width:200px}} @keyframes o{from{opacity:0}to{opacity:1}} $rules", "", 0)
+    (p, n)
+}
+
+fn wide(mut p: Page, n: u32) -> f32 needs { looks.letters.Letters } { match p.rect(n) { .Some(r) => std.f32.floor(r.w() * 10.0 + 0.5) / 10.0, .None => -1.0 } }
+
+/// How wide it is at a time, and whether something still moves.
+fn at(mut p: Page, n: u32, now: f64) -> f32 needs { looks.letters.Letters } { let _ = p.tick(now); wide(mut p, n) }
+
+test "without a clock everything stands at its end" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:w 1s linear}")
+        assert wide(mut p, n) == 100.0
+        let (p, n) = with_box("div{animation:w 1s linear forwards}")
+        assert wide(mut p, n) == 200.0
+        let (p, n) = with_box("div{animation:w 1s linear infinite}")
+        assert wide(mut p, n) == 0.0
+        let (p, n) = with_box("div{transition:width 1s}.a{width:300px}")
+        assert wide(mut p, n) == 100.0
+        p.set_attr(n, "class", "a")
+        assert wide(mut p, n) == 300.0
+    }
+}
+
+test "an animation goes on with the clock and comes to rest" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:w 1s linear .5s}")
+        assert at(mut p, n, 1000.0) == 100.0
+        assert at(mut p, n, 1400.0) == 100.0
+        assert at(mut p, n, 1750.0) == 50.0
+        assert at(mut p, n, 2000.0) == 100.0
+        assert p.tick(2250.0)
+        assert wide(mut p, n) == 150.0
+        assert at(mut p, n, 2600.0) == 100.0
+        assert !p.tick(2700.0)
+        assert wide(mut p, n) == 100.0
+        // The time does not go back.
+        assert at(mut p, n, 1750.0) == 100.0
+    }
+}
+
+test "an animation can be held and goes on from there" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:w 1s linear}.a{animation-play-state:paused}")
+        assert at(mut p, n, 0.0) == 0.0
+        assert at(mut p, n, 250.0) == 50.0
+        p.set_attr(n, "class", "a")
+        assert at(mut p, n, 250.0) == 50.0
+        assert at(mut p, n, 9000.0) == 50.0
+        p.drop_attr(n, "class")
+        assert at(mut p, n, 9000.0) == 50.0
+        assert at(mut p, n, 9250.0) == 100.0
+        // Everything worked out anew: it does not begin again.
+        p.renew_all()
+        assert at(mut p, n, 9500.0) == 150.0
+    }
+}
+
+test "a transition leads from the old value to the new one, and back from where it is" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{transition:width 1s linear}.a{width:300px}")
+        assert at(mut p, n, 0.0) == 100.0
+        p.set_attr(n, "class", "a")
+        assert at(mut p, n, 100.0) == 100.0
+        assert at(mut p, n, 600.0) == 200.0
+        p.drop_attr(n, "class")
+        assert at(mut p, n, 600.0) == 200.0
+        assert at(mut p, n, 1100.0) == 150.0
+        assert at(mut p, n, 1700.0) == 100.0
+        assert !p.tick(1800.0)
+        assert wide(mut p, n) == 100.0
+    }
+}
+
+test "what is gone no longer moves" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:w 1s linear infinite}.a{display:none}")
+        assert at(mut p, n, 0.0) == 0.0
+        assert p.tick(100.0)
+        p.set_attr(n, "class", "a")
+        p.refresh()
+        assert !p.tick(200.0)
+        p.drop_attr(n, "class")
+        // It begins again.
+        assert at(mut p, n, 5000.0) == 0.0
+        assert at(mut p, n, 5500.0) == 100.0
+        p.take_out(n)
+        p.refresh()
+        assert !p.tick(6000.0)
+    }
+}
+
+test "only what is drawn changes: nothing is laid out again" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:o 1s linear}")
+        p.refresh()
+        let _ = p.tick(0.0)
+        p.refresh()
+        p.laid = 0
+        let _ = p.tick(500.0)
+        p.refresh()
+        assert p.laid == 0
+        assert p.s.style(p.s.look_of(n)).o.opacity == 0.5
+    }
+}
+
+test "a sheet that begins with an animation has its place in an order too" {
+    provide { looks.letters.Letters } {
+        let (p, n) = with_box("div{animation:late 1s linear}")
+        p.add_sheet(8, "p{color:red}", "", 0)
+        p.add_sheet(9, "@keyframes late{from{width:0}to{width:100px}}", "", 0)
+        p.s.sheets.set_order(looks.tree.PAGE, [1, 8, 9])
+        p.renew_all()
+        p.refresh()
+        assert at(mut p, n, 0.0) == 0.0
+        assert at(mut p, n, 500.0) == 50.0
+    }
+}

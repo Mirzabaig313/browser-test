@@ -1,0 +1,1606 @@
+/// The properties by name, and how the text of each one is read.
+namespace looks.css
+
+/// One line of a rule, ready to be used.
+@derive(Copy)
+pub struct Decl { pub prop: Prop, pub val: Val }
+
+const NAMES: str = "direction font-size font-family font-weight font-style font-variant-alternates font-variant-caps font-variant font-feature-settings font-variation-settings font-stretch font-width font-variant-numeric font-variant-ligatures font-kerning line-height color letter-spacing word-spacing text-align text-align-last text-justify hyphens text-autospace -webkit-font-smoothing text-indent text-transform white-space-collapse text-wrap-mode text-wrap-style word-break overflow-wrap word-wrap line-break tab-size -moz-tab-size list-style-type list-style-image list-style-position visibility border-collapse -webkit-border-horizontal-spacing -webkit-border-vertical-spacing border-spacing caption-side quotes cursor pointer-events text-underline-offset text-shadow fill stroke stroke-width fill-rule clip-rule fill-opacity stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit display position float clear box-sizing -webkit-box-sizing -moz-box-sizing overflow-x -webkit-box-orient overflow-clip-margin overflow-y overflow-inline overflow-block z-index opacity zoom filter -webkit-filter backdrop-filter -webkit-backdrop-filter mix-blend-mode isolation contain background-attachment top right bottom left inset-block-start inset-block-end inset-inline-start inset-inline-end margin-top margin-right margin-bottom margin-left margin-block-start margin-block-end margin-inline-start margin-inline-end -webkit-margin-start -webkit-margin-end padding-top padding-right padding-bottom padding-left padding-block-start padding-block-end padding-inline-start padding-inline-end -webkit-padding-start -webkit-padding-end width height inline-size block-size min-width min-height min-inline-size min-block-size max-width max-height max-inline-size max-block-size aspect-ratio border-top-width border-right-width border-bottom-width border-left-width border-block-start-width border-block-end-width border-inline-start-width border-inline-end-width border-top-style border-right-style border-bottom-style border-left-style border-block-start-style border-block-end-style border-inline-start-style border-inline-end-style border-top-color border-right-color border-bottom-color border-left-color border-block-start-color border-block-end-color border-inline-start-color border-inline-end-color border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius border-start-start-radius border-start-end-radius border-end-end-radius border-end-start-radius outline-width outline-style outline-color outline-offset box-shadow -webkit-box-shadow background-color background-image background-position-x background-position-y background-size -webkit-background-size background-repeat background-origin background-clip -webkit-background-clip mask-image -webkit-mask-image mask-size -webkit-mask-size mask-repeat -webkit-mask-repeat text-overflow text-box-trim text-box-edge text-box -webkit-line-clamp line-clamp vertical-align text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness content counter-reset counter-increment counter-set table-layout unicode-bidi object-fit object-position transform -webkit-transform -ms-transform transform-origin -webkit-transform-origin translate scale rotate clip-path -webkit-clip-path clip appearance -webkit-appearance -moz-appearance column-count -webkit-column-count column-width break-after break-before break-inside page-break-inside -webkit-column-width align-items -webkit-align-items justify-items align-self -webkit-align-self justify-self align-content justify-content -webkit-justify-content row-gap grid-row-gap column-gap grid-column-gap -webkit-column-gap order -webkit-order flex-direction -webkit-flex-direction flex-wrap -webkit-flex-wrap flex-grow -webkit-flex-grow flex-shrink -webkit-flex-shrink flex-basis -webkit-flex-basis grid-template-columns grid-template-rows grid-auto-columns grid-auto-rows grid-auto-flow grid-template-areas grid-row-start grid-row-end grid-column-start grid-column-end container-type container-name stop-color stop-opacity all margin margin-block margin-inline padding padding-block padding-inline inset inset-block inset-inline border border-top border-right border-bottom border-left border-inline-start border-inline-end border-block-start border-block-end border-block border-inline border-width border-style border-color border-radius -webkit-border-radius -moz-border-radius outline background background-position mask -webkit-mask mask-position -webkit-mask-position font flex -webkit-flex -ms-flex flex-flow -webkit-flex-flow gap grid-gap place-items place-self place-content grid-template grid grid-row grid-column grid-area list-style overflow text-decoration -webkit-text-decoration columns -webkit-columns white-space text-wrap container animation-name animation-duration animation-delay animation-iteration-count animation-direction animation-fill-mode animation-timing-function animation-play-state transition-property transition-duration transition-delay transition-timing-function animation transition -webkit-animation-name -webkit-animation-duration -webkit-animation-delay -webkit-animation-iteration-count -webkit-animation-direction -webkit-animation-fill-mode -webkit-animation-timing-function -webkit-animation-play-state -webkit-transition-property -webkit-transition-duration -webkit-transition-delay -webkit-transition-timing-function -webkit-animation -webkit-transition content-visibility contain-intrinsic-width contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-block-size contain-intrinsic-size animation-range-start animation-range-end view-timeline-name view-timeline scroll-timeline-name scroll-timeline view-timeline-inset timeline-scope animation-range animation-timeline"
+/// The property of each name. These are two lists because an index into a list with texts in it counts all of them up and down.
+const PROPS: [Prop; 365] = [
+    .Direction, .FontSize, .FontFamily, .FontWeight, .FontStyle, .FontAlternates, .FontCaps, .FontVariant, .FontFeatures, .FontAxes, .FontStretch, .FontStretch, .FontNumeric, .FontLigatures, .FontKerning, .LineHeight, .Color, .LetterSpacing
+    .WordSpacing, .TextAlign, .TextAlignLast, .TextJustify, .Hyphens, .AutoSpace, .Smoothing, .TextIndent, .TextTransform, .WhiteCollapse, .WrapMode, .WrapStyle, .WordBreak, .OverflowWrap, .OverflowWrap, .LineBreak, .TabSize, .TabSize, .ListType, .ListImage
+    .ListPosition, .Visibility, .BorderCollapse, .SpacingX, .SpacingY, .BorderSpacing, .CaptionSide, .Quotes, .Cursor, .PointerEvents, .UnderlineOffset, .TextShadow, .Fill, .Stroke, .StrokeWidth, .FillRule
+    .ClipRule, .FillOpacity, .StrokeOpacity, .LineCap, .LineJoin, .DashArray, .DashOffset, .MiterLimit, .Display, .Position, .Float, .Clear, .BoxSizing, .BoxSizing, .BoxSizing, .OverflowX, .BoxOrient, .ClipMargin, .OverflowY
+    .OverflowX, .OverflowY, .ZIndex, .Opacity, .Zoom, .Filter, .Filter, .BackdropFilter, .BackdropFilter, .MixBlend, .Isolation, .Contain, .BackFixed, .Top, .Right, .Bottom, .Left, .Top, .Bottom, .InsetStart, .InsetEnd
+    .MarginTop, .MarginRight, .MarginBottom, .MarginLeft, .MarginTop, .MarginBottom, .MarginStart, .MarginEnd, .MarginStart, .MarginEnd, .PaddingTop, .PaddingRight, .PaddingBottom, .PaddingLeft, .PaddingTop
+    .PaddingBottom, .PaddingStart, .PaddingEnd, .PaddingStart, .PaddingEnd, .Width, .Height, .Width, .Height, .MinWidth, .MinHeight, .MinWidth, .MinHeight, .MaxWidth, .MaxHeight, .MaxWidth, .MaxHeight
+    .AspectRatio, .BorderTopWidth, .BorderRightWidth, .BorderBottomWidth, .BorderLeftWidth, .BorderTopWidth, .BorderBottomWidth, .BorderStartWidth, .BorderEndWidth, .BorderTopStyle, .BorderRightStyle
+    .BorderBottomStyle, .BorderLeftStyle, .BorderTopStyle, .BorderBottomStyle, .BorderStartStyle, .BorderEndStyle, .BorderTopColor, .BorderRightColor, .BorderBottomColor, .BorderLeftColor, .BorderTopColor
+    .BorderBottomColor, .BorderStartColor, .BorderEndColor, .RadiusTopLeft, .RadiusTopRight, .RadiusBottomRight, .RadiusBottomLeft, .RadiusTopLeft, .RadiusTopRight, .RadiusBottomRight, .RadiusBottomLeft
+    .OutlineWidth, .OutlineStyle, .OutlineColor, .OutlineOffset, .BoxShadow, .BoxShadow, .BackColor, .BackImage, .BackX, .BackY, .BackSize, .BackSize, .BackRepeat, .BackOrigin, .BackClip, .BackClip
+    .MaskImage, .MaskImage, .MaskSize, .MaskSize, .MaskRepeat, .MaskRepeat, .TextOverflow, .TextBoxTrim, .TextBoxEdge, .TextBox, .LineClamp, .BlockClamp, .VerticalAlign, .DecoLine, .DecoColor, .DecoStyle
+    .DecoThickness, .Content, .CounterReset, .CounterIncrement, .CounterSet, .TableLayout, .Bidi, .ObjectFit, .ObjectPosition, .Transform, .Transform, .Transform, .TransformOrigin, .TransformOrigin, .Translate
+    .Scale, .Rotate, .ClipPath, .ClipPath, .Clip, .Appearance, .Appearance, .Appearance, .ColumnCount, .ColumnCount, .ColumnWidth, .BreakAfter, .BreakBefore, .BreakInside, .BreakInside, .ColumnWidth, .AlignItems, .AlignItems, .JustifyItems, .AlignSelf
+    .AlignSelf, .JustifySelf, .AlignContent, .JustifyContent, .JustifyContent, .RowGap, .RowGap, .ColumnGap, .ColumnGap, .ColumnGap, .Order, .Order, .FlexDirection, .FlexDirection, .FlexWrap, .FlexWrap
+    .FlexGrow, .FlexGrow, .FlexShrink, .FlexShrink, .FlexBasis, .FlexBasis, .GridColumns, .GridRows, .GridAutoColumns, .GridAutoRows, .GridAutoFlow, .GridAreas, .GridRowStart, .GridRowEnd, .GridColumnStart
+    .GridColumnEnd, .ContainerType, .ContainerName, .StopColor, .StopOpacity, .All, .Margin, .MarginBlock, .MarginInline, .Padding, .PaddingBlock, .PaddingInline, .Inset, .InsetBlock, .InsetInline, .Border
+    .BorderTop, .BorderRight, .BorderBottom, .BorderLeft, .BorderStart, .BorderEnd, .BorderTop, .BorderBottom, .BorderBlock, .BorderInline, .BorderWidth, .BorderStyle, .BorderColor, .BorderRadius
+    .BorderRadius, .BorderRadius, .Outline, .Background, .BackPosition, .Mask, .Mask, .MaskPosition, .MaskPosition, .Font, .Flex, .Flex, .Flex, .FlexFlow, .FlexFlow, .Gap, .Gap, .PlaceItems, .PlaceSelf
+    .PlaceContent, .GridTemplate, .GridWhole, .GridRow, .GridColumn, .GridArea, .ListStyle, .Overflow, .TextDecoration, .TextDecoration, .Columns, .Columns, .WhiteSpace, .TextWrap, .Container
+    .AnimName, .AnimTime, .AnimDelay, .AnimTimes, .AnimWay, .AnimFill, .AnimEase, .AnimState, .TransProp, .TransTime, .TransDelay, .TransEase, .Animation, .Transition
+    .AnimName, .AnimTime, .AnimDelay, .AnimTimes, .AnimWay, .AnimFill, .AnimEase, .AnimState, .TransProp, .TransTime, .TransDelay, .TransEase, .Animation, .Transition
+    .ContentShown, .GuessWidth, .GuessHeight, .GuessWidth, .GuessHeight, .GuessSize, .RangeFrom, .RangeTo, .ViewLine, .ViewLine, .ScrollLine, .ScrollLine, .LineInset, .LineScope, .AnimRange, .AnimLine
+]
+
+/// The atoms from 1 on are the names of the properties in this order; other known names follow.
+pub fn known_atoms() -> looks.atoms.Atoms {
+    let a = looks.atoms.Atoms.new()
+    let names: [u8] = NAMES
+    let at: u64 = 0
+    for i in 0u64..PROPS.len {
+        let from = at
+        while at < names.len && names[at] != ' ' { at += 1 }
+        let _ = a.add(names[from..at])
+        at += 1
+    }
+    a
+}
+
+/// The property with this name in small letters, if it is one.
+pub fn prop_of(name: u32) -> Option<Prop> {
+    let n = name.to_u64()
+    if n == 0 || n > PROPS.len { .None } else { .Some(PROPS[n - 1]) }
+}
+
+/// A number for each property, for keys: its first place in `NAMES`.
+fn prop_number(p: Prop) -> u32 { for i in 0u64..PROPS.len { if PROPS[i] == p { return i.to_u32() } }; 511 }
+
+const MARGINS: [Prop; 4] = [.MarginTop, .MarginRight, .MarginBottom, .MarginLeft]
+const PADDINGS: [Prop; 4] = [.PaddingTop, .PaddingRight, .PaddingBottom, .PaddingLeft]
+const INSETS: [Prop; 4] = [.Top, .Right, .Bottom, .Left]
+const WIDTHS: [Prop; 6] = [.BorderTopWidth, .BorderRightWidth, .BorderBottomWidth, .BorderLeftWidth, .BorderStartWidth, .BorderEndWidth]
+const STYLES: [Prop; 6] = [.BorderTopStyle, .BorderRightStyle, .BorderBottomStyle, .BorderLeftStyle, .BorderStartStyle, .BorderEndStyle]
+const INKS: [Prop; 6] = [.BorderTopColor, .BorderRightColor, .BorderBottomColor, .BorderLeftColor, .BorderStartColor, .BorderEndColor]
+const RADII: [Prop; 4] = [.RadiusTopLeft, .RadiusTopRight, .RadiusBottomRight, .RadiusBottomLeft]
+const BORDERS: [Prop; 12] = [
+    .BorderTopWidth, .BorderRightWidth, .BorderBottomWidth, .BorderLeftWidth, .BorderTopStyle, .BorderRightStyle, .BorderBottomStyle, .BorderLeftStyle
+    .BorderTopColor, .BorderRightColor, .BorderBottomColor, .BorderLeftColor
+]
+const BACKS: [Prop; 9] = [.BackColor, .BackImage, .BackX, .BackY, .BackSize, .BackRepeat, .BackOrigin, .BackClip, .BackFixed]
+const MASKS: [Prop; 5] = [.MaskImage, .MaskX, .MaskY, .MaskSize, .MaskRepeat]
+const FONTS: [Prop; 13] = [.FontSize, .FontFamily, .FontWeight, .FontStyle, .FontCaps, .LineHeight, .FontNumeric, .FontLigatures, .FontFeatures, .FontKerning, .FontAlternates, .FontAxes, .FontStretch]
+const TRIMS: [Prop; 2] = [.TextBoxTrim, .TextBoxEdge]
+const VARIANTS: [Prop; 3] = [.FontCaps, .FontNumeric, .FontLigatures]
+const GRIDS: [Prop; 6] = [.GridColumns, .GridRows, .GridAutoColumns, .GridAutoRows, .GridAutoFlow, .GridAreas]
+const PLACES: [Prop; 4] = [.GridRowStart, .GridRowEnd, .GridColumnStart, .GridColumnEnd]
+const CLAMP: [Prop; 1] = [.LineClamp]
+const LONE: [[Prop; 3]; 14] = [
+    [.BorderTopWidth, .BorderTopStyle, .BorderTopColor], [.BorderRightWidth, .BorderRightStyle, .BorderRightColor]
+    [.BorderBottomWidth, .BorderBottomStyle, .BorderBottomColor], [.BorderLeftWidth, .BorderLeftStyle, .BorderLeftColor]
+    [.BorderStartWidth, .BorderStartStyle, .BorderStartColor], [.BorderEndWidth, .BorderEndStyle, .BorderEndColor]
+    [.OutlineWidth, .OutlineStyle, .OutlineColor], [.FlexGrow, .FlexShrink, .FlexBasis], [.ListType, .ListImage, .ListPosition]
+    [.WhiteCollapse, .WrapMode, .WrapStyle], [.DecoLine, .DecoColor, .DecoStyle], [.OverflowX, .OverflowY, .OverflowY], [.ColumnCount, .ColumnWidth, .ColumnWidth], [.ContainerType, .ContainerName, .ContainerName]
+]
+const DUO: [[Prop; 2]; 15] = [
+    [.MarginTop, .MarginBottom], [.MarginStart, .MarginEnd], [.PaddingTop, .PaddingBottom], [.PaddingStart, .PaddingEnd], [.Top, .Bottom], [.InsetStart, .InsetEnd]
+    [.BackX, .BackY], [.FlexDirection, .FlexWrap], [.RowGap, .ColumnGap], [.AlignItems, .JustifyItems], [.AlignSelf, .JustifySelf], [.AlignContent, .JustifyContent], [.SpacingX, .SpacingY], [.GuessWidth, .GuessHeight], [.RangeFrom, .RangeTo]
+]
+const ANIMS: [Prop; 8] = [.AnimName, .AnimTime, .AnimDelay, .AnimTimes, .AnimWay, .AnimFill, .AnimEase, .AnimState]
+const TRANSITS: [Prop; 4] = [.TransProp, .TransTime, .TransDelay, .TransEase]
+const MASK_AT: [Prop; 2] = [.MaskX, .MaskY]
+
+/// A few properties.
+@derive(Copy)
+pub struct Group { pub all: [Prop; 13] = [.All; 13], pub len: u64 = 0 }
+
+fn group(p: [Prop]) -> Group { let g = Group { len: p.len }; for i in 0u64..p.len { g.all[i] = p[i] }; g }
+
+/// The properties that one for several stands for; nothing for the others.
+pub fn covers(p: Prop) -> Group {
+    match p {
+        .Margin => group(MARGINS[0..4]), .Padding => group(PADDINGS[0..4]), .Inset => group(INSETS[0..4])
+        .MarginBlock => group(DUO[0][0..2]), .MarginInline => group(DUO[1][0..2]), .PaddingBlock => group(DUO[2][0..2]), .PaddingInline => group(DUO[3][0..2]), .InsetBlock => group(DUO[4][0..2]), .InsetInline => group(DUO[5][0..2])
+        .BorderWidth => group(WIDTHS[0..4]), .BorderStyle => group(STYLES[0..4]), .BorderColor => group(INKS[0..4]), .Border | .BorderBlock | .BorderInline => group(BORDERS[0..12]), .BorderRadius => group(RADII[0..4])
+        .BorderTop => group(LONE[0][0..3]), .BorderRight => group(LONE[1][0..3]), .BorderBottom => group(LONE[2][0..3]), .BorderLeft => group(LONE[3][0..3]), .BorderStart => group(LONE[4][0..3]), .BorderEnd => group(LONE[5][0..3])
+        .BlockClamp => group(CLAMP[0..1]), .Outline => group(LONE[6][0..3]), .Flex => group(LONE[7][0..3]), .ListStyle => group(LONE[8][0..3]), .WhiteSpace => group(LONE[9][0..3]), .TextWrap => group(LONE[9][1..3]), .TextDecoration => group(LONE[10][0..3])
+        .Overflow => group(LONE[11][0..2]), .Columns => group(LONE[12][0..2]), .Container => group(LONE[13][0..2])
+        .BackPosition => group(DUO[6][0..2]), .FlexFlow => group(DUO[7][0..2]), .Gap => group(DUO[8][0..2]), .GuessSize => group(DUO[13][0..2]), .AnimRange => group(DUO[14][0..2]), .PlaceItems => group(DUO[9][0..2]), .PlaceSelf => group(DUO[10][0..2]), .PlaceContent => group(DUO[11][0..2]), .BorderSpacing => group(DUO[12][0..2])
+        .Animation => group(ANIMS[0..8]), .Transition => group(TRANSITS[0..4])
+        .Background => group(BACKS[0..9]), .Mask => group(MASKS[0..5]), .MaskPosition => group(MASK_AT[0..2]), .Font => group(FONTS[0..13]), .FontVariant => group(VARIANTS[0..3]), .TextBox => group(TRIMS[0..2]), .GridTemplate | .GridWhole => group(GRIDS[0..6]), .GridArea => group(PLACES[0..4]), .GridRow => group(PLACES[0..2]), .GridColumn => group(PLACES[2..4])
+        _ => group(MARGINS[0..0])
+    }
+}
+
+/// What declarations are read with, and where they go.
+pub struct Desk {
+    pub r: Reader
+    pub k: Store
+    pub out: Vec<Decl> = []
+    /// Where addresses in this text begin, as an atom; 0: at the page.
+    pub base: u32 = 0
+    /// Old pages: lengths need no unit.
+    pub loose: bool = false
+    /// Somebody said `zoom` with more than its usual value.
+    pub zooms: bool = false
+}
+
+pub fn Desk.new() -> Desk { Desk { r: Reader.of([]), k: Store {} } }
+
+const WIDE: str = "inherit initial unset revert revert-layer"
+
+/// Reads the value of `p` from the reader to its end, or to a bracket that closes. False: it is wrong and counts for nothing.
+pub fn Desk.declare(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) -> bool {
+    let before = d.out.len()
+    let place = d.r.place()
+    d.r.depth = 0
+    if d.r.pick(WIDE) is .Some(w) {
+        if !d.r.is_done() { return false }
+        let val: Val = match w { 0 => .Inherit, 1 => .Initial, 2 => .Unset, 3 => .Revert, _ => .RevertLayer }
+        let all = covers(p)
+        if all.len == 0 { d.out.push(Decl { prop: p, val }) }
+        for i in 0u64..all.len { d.out.push(Decl { prop: all.all[i], val }) }
+        return true
+    }
+    let good = (try d.read(p, mut a)).ok().is_some() && d.r.is_done()
+    if !good { d.out.truncate(before); d.r.back(place) }
+    good
+}
+
+fn Desk.say(mut d: Desk, prop: Prop, val: Val) { d.out.push(Decl { prop, val }) }
+
+fn Desk.word(mut d: Desk, p: Prop, words: str) fails { Wrong } { let w = picked(d.r.pick(words))?; d.say(p, .Word(w)) }
+
+fn Desk.length(mut d: Desk) -> Len fails { Wrong } { length(mut d.r, mut d.k, d.loose)? }
+
+/// A length that cannot be less than nothing.
+fn Desk.size(mut d: Desk) -> Len fails { Wrong } { let l = d.length()?; if l.v < 0.0 { fail Wrong {} }; l }
+
+fn Desk.size_auto(mut d: Desk) -> Len fails { Wrong } { let l = d.length_auto()?; if l.v < 0.0 { fail Wrong {} }; l }
+
+fn Desk.length_auto(mut d: Desk) -> Len fails { Wrong } { length_auto(mut d.r, mut d.k, d.loose)? }
+
+fn Desk.number(mut d: Desk) -> f32 fails { Wrong } { number(mut d.r, mut d.k)? }
+
+fn Desk.ink(mut d: Desk) -> Ink fails { Wrong } { ink(mut d.r, mut d.k)? }
+
+fn Desk.maybe(mut d: Desk) -> Option<Len> { maybe_length(mut d.r, mut d.k) }
+
+/// One to four values for top, right, bottom and left.
+fn Desk.four(mut d: Desk, p: [Prop], kind: u8) fails { Wrong } {
+    let v: [Val; 4] = [Val.Unset, Val.Unset, Val.Unset, Val.Unset]
+    let n: u64 = 0
+    while n < 4 && !d.r.is_done() { v[n] = d.kind(kind)?; n += 1 }
+    if n == 0 { fail Wrong {} }
+    if n < 2 { v[1] = v[0] }
+    if n < 3 { v[2] = v[0] }
+    if n < 4 { v[3] = v[1] }
+    for i in 0u64..4 { d.say(p[i], v[i]) }
+}
+
+fn Desk.two(mut d: Desk, p: Prop, q: Prop, kind: u8) fails { Wrong } {
+    let a = d.kind(kind)?
+    let b = if d.r.is_done() { a } else { d.kind(kind)? }
+    d.say(p, a)
+    d.say(q, b)
+}
+
+/// One value of a simple kind.
+fn Desk.kind(mut d: Desk, kind: u8) -> Val fails { Wrong } {
+    match kind {
+        0 => .Len(d.size()?)
+        1 => .Len(d.length_auto()?)
+        2 => .Len(d.line_width()?)
+        3 => .Word(d.line_style()?)
+        4 => .Ink(d.ink()?)
+        5 => .Word(d.items(2)?)
+        6 => .Word(d.items(3)?)
+        7 => .Word(d.spread()?)
+        _ => .Word(d.overflow()?)
+    }
+}
+
+fn Desk.line_width(mut d: Desk) -> Len fails { Wrong } {
+    if d.r.pick("thin medium thick") is .Some(w) { return px(if w == 0 { 1.0 } else if w == 1 { 3.0 } else { 5.0 }) }
+    d.size()?
+}
+
+fn Desk.line_style(mut d: Desk) -> u8 fails { Wrong } { picked(d.r.pick(LINES))? }
+
+fn Desk.overflow(mut d: Desk) -> u8 fails { Wrong } { let w = picked(d.r.pick("visible hidden clip scroll auto overlay"))?; if w > 3 { SCROLL } else { w } }
+
+/// A word for the place of an item. `kind`: 1 it may be `auto`, 2 `left` and `right` have a meaning.
+fn Desk.items(mut d: Desk, kind: u8) -> u8 fails { Wrong } {
+    let safe = d.r.pick("safe unsafe") ?? 9
+    let line = d.r.pick("first last") ?? 9
+    let _ = d.r.word("legacy")
+    if d.r.is_done() { return 0 }
+    let w = picked(d.r.pick("normal stretch start end self-start self-end flex-start flex-end center baseline auto left right anchor-center"))?
+    if line < 9 && w != 9 || safe < 9 && (w < 2 || w == 9 || w == 10) || w == 10 && kind & 1 == 0 || (w == 11 || w == 12) && kind & 2 == 0 { fail Wrong {} }
+    let _ = d.r.word("legacy")
+    (match w { 9 if line == 1 => 11, 11 => 12, 12 => 13, 13 => 8, _ => w }) | (if safe == 0 { SAFE } else { 0 })
+}
+
+fn Desk.spread(mut d: Desk) -> u8 fails { Wrong } {
+    let safe = d.r.pick("safe unsafe") ?? 9
+    let line = d.r.pick("first last") ?? 9
+    let w = picked(d.r.pick("normal stretch start end flex-start flex-end center space-between space-around space-evenly left right baseline"))?
+    if line < 9 && w != 12 { fail Wrong {} }
+    if w == 12 { return if line == 1 { 3 | SAFE } else { 0 } }
+    w | (if safe == 0 { SAFE } else { 0 })
+}
+
+/// Width, style and colour of a line, in any order.
+fn Desk.border(mut d: Desk) -> (Val, Val, Val) fails { Wrong } {
+    let (w, s, c): (Val, Val, Val) = (.Unset, .Unset, .Unset)
+    if d.r.is_done() { fail Wrong {} }
+    while !d.r.is_done() {
+        if s == Val.Unset { if (try d.line_style()).ok() is .Some(x) { s = .Word(x); continue } }
+        if w == Val.Unset { if (try d.line_width()).ok() is .Some(x) { w = .Len(x); continue } }
+        if c != Val.Unset { fail Wrong {} }
+        c = .Ink(d.ink()?)
+    }
+    (if w == Val.Unset { .Len(px(3.0)) } else { w }, if s == Val.Unset { .Word(0) } else { s }, if c == Val.Unset { .Ink(.Current(1.0)) } else { c })
+}
+
+fn Desk.sides(mut d: Desk, sides: [u64]) fails { Wrong } {
+    let b = d.border()?
+    for i in sides { d.say(WIDTHS[i], b.0); d.say(STYLES[i], b.1); d.say(INKS[i], b.2) }
+}
+
+/// So far from the right or lower end.
+fn Desk.from_end(mut d: Desk, l: Len) -> Len {
+    let less = joined([Val.Word(SUM_TIMES), Val.Num(-1.0), Val.Len(l)], mut d.k)
+    match joined([Val.Word(SUM_ADD), Val.Len(Len { unit: .P, v: 1.0 }), less], mut d.k) { .Len(x) => x, _ => l }
+}
+
+/// A position such as `right 10px top` or `50% 0`.
+fn Desk.position(mut d: Desk) -> (Len, Len) fails { Wrong } {
+    // For each part: which word it is, or 9 and the length.
+    let words: [u8; 4] = [9, 9, 9, 9]
+    let lens: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+    let n: u64 = 0
+    while n < 4 {
+        if d.r.pick("left right top bottom center inline-start inline-end block-start block-end") is .Some(w) { words[n] = if w == 5 { 0 } else if w == 6 { 1 } else if w == 7 { 2 } else if w == 8 { 3 } else { w } } else if d.maybe() is .Some(l) { lens[n] = l } else { break }
+        n += 1
+    }
+    if n == 0 { fail Wrong {} }
+    let (x, y): (Option<Len>, Option<Len>) = (.None, .None)
+    let i: u64 = 0
+    while i < n {
+        let w = words[i]
+        if w == 9 {
+            if i == 0 { x = .Some(lens[0]) } else { y = .Some(lens[i]) }
+            i += 1
+            continue
+        }
+        let at = Len { unit: .P, v: if w == 1 || w == 3 { 1.0 } else if w == 4 { 0.5 } else { 0.0 } }
+        if n > 2 && w != 4 && i + 1 < n && words[i + 1] == 9 {
+            at = if w == 1 || w == 3 { d.from_end(lens[i + 1]) } else { lens[i + 1] }
+            i += 1
+        }
+        if w < 2 { x = .Some(at) } else if w < 4 { y = .Some(at) }
+        i += 1
+    }
+    let half = Len { unit: .P, v: 0.5 }
+    (x ?? half, y ?? half)
+}
+
+// Pictures. A list begins with what it is.
+pub const PIC_ADDRESS: u8 = 1
+/// [2, repeats, angle or corner, stops ..]: the corner is a word, 3 across and 3 down.
+pub const PIC_LINE: u8 = 2
+/// [3, repeats, is a circle, how far, size, size, x, y, stops ..]
+pub const PIC_ROUND: u8 = 3
+/// [4, repeats, angle, x, y, stops ..]
+pub const PIC_AROUND: u8 = 4
+
+/// An address is kept as `sheet\naddress`, as it counts from the sheet it stands in: these are its two parts.
+pub fn address_of(text: [u8]) -> [u8] { let i = text.len; while i > 0 && text[i - 1] != '\n' { i -= 1 }; text[i..text.len] }
+pub fn sheet_of(text: [u8]) -> [u8] { let i = address_of(text).len; if i == text.len { text[0..0] } else { text[0..text.len - i - 1] } }
+
+/// An address as an atom: what it is counted from, a line break and the address, or only that.
+fn Desk.address(d: Desk, text: [u8], mut a: looks.atoms.Atoms) -> u32 {
+    if d.base == 0 { return a.add(text) }
+    let whole: Vec<u8> = []
+    whole.push_bytes(a.text(d.base))
+    whole.push('\n')
+    whole.push_bytes(text)
+    a.add(whole.view_of())
+}
+
+const IMAGES: str = "url src image-set -webkit-image-set linear-gradient -webkit-linear-gradient x-moz-linear-gradient repeating-linear-gradient -webkit-repeating-linear-gradient radial-gradient -webkit-radial-gradient x-moz-radial-gradient repeating-radial-gradient -webkit-repeating-radial-gradient conic-gradient repeating-conic-gradient"
+
+/// A picture: `Word(0)` for none, or a list.
+fn Desk.image(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    if d.r.tok.kind == .Url {
+        let n = d.address(d.r.text(), mut a)
+        d.r.next()
+        return .List(d.k.add([Val.Word(PIC_ADDRESS), Val.Text(n)]))
+    }
+    if d.r.tok.kind != .Func { fail Wrong {} }
+    let n = picked(looks.atoms.pick(IMAGES, d.r.text()))?
+    d.r.next()
+    d.r.depth += 1
+    if d.r.depth > MOST_DEPTH { fail Wrong {} }
+    let old = n == 5 || n == 6 || n == 8 || n == 10 || n == 11 || n == 13
+    let again = flag(n == 7 || n == 8 || n == 12 || n == 13 || n == 15)
+    let v: Val = if n < 2 {
+        if d.r.tok.kind != .Text { fail Wrong {} }
+        let x = d.address(d.r.text(), mut a)
+        d.r.next()
+        .List(d.k.add([Val.Word(PIC_ADDRESS), Val.Text(x)]))
+    } else if n < 4 {
+        // The first one counts; sharper ones for other screens are left out.
+        let found: Val = .Unset
+        loop {
+            let one: Val = .Unset
+            if d.r.tok.kind == .Text {
+                let x = d.address(d.r.text(), mut a)
+                d.r.next()
+                one = .List(d.k.add([Val.Word(PIC_ADDRESS), Val.Text(x)]))
+            } else { one = d.image(mut a)? }
+            if found == Val.Unset { found = one }
+            while !d.r.is_done() && !d.r.is_sign(',') { d.r.skip() }
+            if !d.r.sign(',') { break }
+        }
+        found
+    } else if n < 9 { d.line_gradient(again, old)? } else if n < 14 { d.round_gradient(again)? } else { d.turned_gradient(again)? }
+    d.r.depth -= 1
+    if !d.r.close() { fail Wrong {} }
+    v
+}
+
+fn Desk.line_gradient(mut d: Desk, again: Val, old: bool) -> Val fails { Wrong } {
+    let way: Val = .Num(180.0)
+    if (try angle(mut d.r, mut d.k)).ok() is .Some(deg) {
+        way = .Num(if old { 90.0 - deg } else { deg })
+        if !d.r.sign(',') { fail Wrong {} }
+    } else if d.r.is_word("to") || (old && looks.atoms.pick("left right top bottom", d.r.text()).is_some() && d.r.tok.kind == .Ident) {
+        let _ = d.r.word("to")
+        let (x, y) = (1u8, 1u8)
+        while d.r.pick("left right top bottom") is .Some(w) { if w == 0 { x = 0 } else if w == 1 { x = 2 } else if w == 2 { y = 0 } else { y = 2 } }
+        if old { x = 2 - x; y = 2 - y }
+        if !d.r.sign(',') { fail Wrong {} }
+        way = if x == 1 { .Num(if y == 0 { 0.0 } else { 180.0 }) } else if y == 1 { .Num(if x == 0 { 270.0 } else { 90.0 }) } else { .Word(x * 3 + y) }
+    }
+    let all: Vec<Val> = [Val.Word(PIC_LINE), again, way]
+    d.stops(mut all, false)?
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.round_gradient(mut d: Desk, again: Val) -> Val fails { Wrong } {
+    let half = Len { unit: .P, v: 0.5 }
+    let (circle, far, sizes, at, said) = (false, 3u8, (Val.Unset, Val.Unset), (half, half), false)
+    loop {
+        if d.r.pick("circle ellipse at closest-side farthest-side closest-corner farthest-corner cover contain") is .Some(w) {
+            match w { 0 => circle = true, 1 => {}, 2 => at = d.position()?, 3 | 8 => far = 0, 4 => far = 1, 5 => far = 2, _ => far = 3 }
+        } else if d.maybe() is .Some(x) {
+            if d.maybe() is .Some(y) { sizes = (Val.Len(x), Val.Len(y)) } else { circle = true; sizes = (Val.Len(x), Val.Len(x)) }
+        } else { break }
+        said = true
+    }
+    if said && !d.r.sign(',') { fail Wrong {} }
+    let all: Vec<Val> = [Val.Word(PIC_ROUND), again, flag(circle), Val.Word(far), sizes.0, sizes.1, Val.Len(at.0), Val.Len(at.1)]
+    d.stops(mut all, false)?
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.turned_gradient(mut d: Desk, again: Val) -> Val fails { Wrong } {
+    let half = Len { unit: .P, v: 0.5 }
+    let (from, at, said) = (0.0f32, (half, half), false)
+    if d.r.word("from") { from = angle(mut d.r, mut d.k)?; said = true }
+    if d.r.word("at") { at = d.position()?; said = true }
+    if d.r.word("in") { while d.r.tok.kind == .Ident { d.r.next() }; said = true }
+    if said && !d.r.sign(',') { fail Wrong {} }
+    let all: Vec<Val> = [Val.Word(PIC_AROUND), again, Val.Num(from), Val.Len(at.0), Val.Len(at.1)]
+    d.stops(mut all, true)?
+    .List(d.k.add(all.view_of()))
+}
+
+/// Where a colour of a gradient stands: `Unset` if that is not said.
+fn Desk.stop_at(mut d: Desk, turn: bool) -> Val {
+    if turn { if (try angle(mut d.r, mut d.k)).ok() is .Some(deg) { return .Len(Len { unit: .P, v: deg / 360.0 }) } }
+    if d.maybe() is .Some(l) { .Len(l) } else { .Unset }
+}
+
+fn Desk.stops(mut d: Desk, mut all: Vec<Val>, turn: bool) fails { Wrong } {
+    let first = all.len()
+    loop {
+        let before = d.stop_at(turn)
+        // A place alone only says where the middle between two colours lies: left out.
+        if !d.r.is_sign(',') {
+            let c = Val.Ink(d.ink()?)
+            let at = if before == Val.Unset { d.stop_at(turn) } else { before }
+            all.push(c)
+            all.push(at)
+            let end = d.stop_at(turn)
+            if end != Val.Unset { all.push(c); all.push(end) }
+        } else if before == Val.Unset { fail Wrong {} }
+        if all.len() > first + 1024 { fail Wrong {} }
+        if !d.r.sign(',') { break }
+    }
+    if all.len() == first || !d.r.is_done() { fail Wrong {} }
+}
+
+// Backgrounds.
+
+/// A size: `Word` 0 auto, 1 cover, 2 contain, or a list of two.
+fn Desk.back_size(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.word("cover") { return .Word(1) }
+    if d.r.word("contain") { return .Word(2) }
+    let x = d.length_auto()?
+    let y = (try d.length_auto()).ok() ?? AUTO
+    if x == AUTO && y == AUTO { return .Word(0) }
+    .List(d.k.add([Val.Len(x), Val.Len(y)]))
+}
+
+/// How it is repeated: across * 4 + down, each 0 yes, 1 no, 2 with space, 3 rounded.
+fn Desk.repeat(mut d: Desk) -> Val fails { Wrong } {
+    let w = picked(d.r.pick("repeat no-repeat space round repeat-x repeat-y"))?
+    if w == 4 { return .Word(1) }
+    if w == 5 { return .Word(4) }
+    .Word(w * 4 + (d.r.pick("repeat no-repeat space round") ?? w))
+}
+
+const AREAS: str = "border-box padding-box content-box text no-clip fill-box stroke-box view-box"
+
+fn Desk.layers(mut d: Desk, p: Prop, kind: u8, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let all: Vec<Val> = []
+    let more: Vec<Val> = []
+    loop {
+        match kind {
+            0 => all.push(d.image(mut a)?)
+            1 => { let at = d.position()?; all.push(Val.Len(at.0)); more.push(Val.Len(at.1)) }
+            2 => all.push(d.back_size()?)
+            3 => all.push(d.repeat()?)
+            4 => all.push(Val.Word(std.num.min(picked(d.r.pick(AREAS))?, 3)))
+            5 => {
+                let (x, y) = d.one_place()?
+                all.push(Val.Len(x))
+                more.push(Val.Len(y))
+            }
+            _ => fail Wrong {}
+        }
+        if all.len() > 100 { fail Wrong {} }
+        if !d.r.sign(',') { break }
+    }
+    let list = Val.List(d.k.add(all.view_of()))
+    match p {
+        .BackPosition => { d.say(.BackX, list); let y = Val.List(d.k.add(more.view_of())); d.say(.BackY, y) }
+        .MaskPosition => { d.say(.MaskX, list); let y = Val.List(d.k.add(more.view_of())); d.say(.MaskY, y) }
+        .BackY => { let y = Val.List(d.k.add(more.view_of())); d.say(.BackY, y) }
+        _ => d.say(p, list)
+    }
+}
+
+/// `background-position-x` or `-y`: the same for both, whoever asks takes his part.
+fn Desk.one_place(mut d: Desk) -> (Len, Len) fails { Wrong } {
+    if d.maybe() is .Some(l) { return (l, l) }
+    d.position()?
+}
+
+fn Desk.background(mut d: Desk, mut a: looks.atoms.Atoms, mask: bool) fails { Wrong } {
+    let lists: [Vec<Val>; 7] = [[], [], [], [], [], [], []]
+    let color: Val = .Ink(CLEAR)
+    let still = false
+    loop {
+        let v: [Val; 7] = [Val.Word(0), Val.Len(Len { unit: .P }), Val.Len(Len { unit: .P }), Val.Word(0), Val.Word(0), Val.Word(1), Val.Word(0)]
+        let (areas, any) = (0u32, false)
+        color = .Ink(CLEAR)
+        while !d.r.is_done() && !d.r.is_sign(',') {
+            any = true
+            if (try d.position()).ok() is .Some(at) {
+                v[1] = .Len(at.0)
+                v[2] = .Len(at.1)
+                if d.r.sign('/') { v[3] = d.back_size()? }
+                continue
+            }
+            if (try d.repeat()).ok() is .Some(x) { v[4] = x; continue }
+            if d.r.pick(AREAS) is .Some(x) {
+                let x = std.num.min(x, 3)
+                if areas == 0 { v[5] = .Word(x) }
+                v[6] = .Word(x)
+                areas += 1
+                continue
+            }
+            if d.r.word("fixed") { still = true; continue }
+            if d.r.pick("scroll local alpha luminance match-source add subtract intersect exclude").is_some() { continue }
+            let is_color = d.r.tok.kind != .Func || looks.atoms.pick(IMAGES, d.r.text()).is_none()
+            if is_color && !d.r.is_word("none") && d.r.tok.kind != .Url && !mask { color = .Ink(d.ink()?); continue }
+            v[0] = d.image(mut a)?
+        }
+        if !any || lists[0].len() > 100 { fail Wrong {} }
+        for i in 0u64..7 { lists[i].push(v[i]) }
+        if !d.r.sign(',') { break }
+        if color != Val.Ink(CLEAR) { fail Wrong {} }
+    }
+    if mask {
+        for i in 0u64..5 { let x = Val.List(d.k.add(lists[i].view_of())); d.say(MASKS[i], x) }
+        return
+    }
+    d.say(.BackColor, color)
+    d.say(.BackFixed, flag(still))
+    for i in 0u64..7 { let x = Val.List(d.k.add(lists[i].view_of())); d.say(BACKS[i + 1], x) }
+}
+
+/// Shadows: x, y, blur, growth, colour and whether it lies inside, for each.
+fn Desk.shadow(mut d: Desk, p: Prop) fails { Wrong } {
+    if d.r.word("none") { d.say(p, .Word(0)); return }
+    let all: Vec<Val> = []
+    loop {
+        let (inside, color, l, any) = (false, Val.Unset, [Len {}, Len {}, Len {}, Len {}], false)
+        while !d.r.is_done() && !d.r.is_sign(',') {
+            if d.r.word("inset") { inside = true; continue }
+            if !any {
+                if d.maybe() is .Some(x) {
+                    any = true
+                    l[0] = x
+                    l[1] = d.length()?
+                    l[2] = d.maybe() ?? Len {}
+                    l[3] = d.maybe() ?? Len {}
+                    continue
+                }
+            }
+            if color != Val.Unset { fail Wrong {} }
+            color = .Ink(d.ink()?)
+        }
+        if !any { fail Wrong {} }
+        for x in l { all.push(Val.Len(x)) }
+        all.push(if color == Val.Unset { .Ink(.Current(1.0)) } else { color })
+        all.push(flag(inside))
+        if all.len() > 6 * 64 { fail Wrong {} }
+        if !d.r.sign(',') { break }
+    }
+    let x = Val.List(d.k.add(all.view_of()))
+    d.say(p, x)
+}
+
+// Letters.
+
+/// The names of fonts in small letters with commas between them, as one atom.
+fn Desk.families(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    let all: Vec<u8> = []
+    loop {
+        if all.len() != 0 { all.push(',') }
+        if d.r.tok.kind == .Text {
+            for c in d.r.text() { if c != ',' { all.push(looks.atoms.low(c)) } }
+            d.r.next()
+        } else {
+            if d.r.tok.kind != .Ident { fail Wrong {} }
+            let first = true
+            while d.r.tok.kind == .Ident {
+                if !first { all.push(' ') }
+                first = false
+                for c in d.r.text() { all.push(looks.atoms.low(c)) }
+                d.r.next()
+            }
+        }
+        if all.len() > 4000 { fail Wrong {} }
+        if !d.r.sign(',') { break }
+    }
+    .Text(a.add(all.view_of()))
+}
+
+const SIZE_WORDS: str = "xx-small x-small small medium large x-large xx-large xxx-large smaller larger math"
+const SIZE_TIMES: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0]
+
+/// A length, `Num` for a word of the system, or `Word` 0 smaller, 1 larger.
+fn Desk.font_size(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.pick(SIZE_WORDS) is .Some(w) { return if w < 8 { .Num(SIZE_TIMES[w.to_u64()]) } else if w == 8 { .Word(0) } else if w == 9 { .Word(1) } else { fail Wrong {} } }
+    .Len(d.length()?)
+}
+
+/// A number, or `Word` 0 bolder, 1 lighter.
+fn Desk.font_weight(mut d: Desk) -> Val fails { Wrong } {
+    if maybe_number(mut d.r, mut d.k) is .Some(n) { return .Num(std.f32.clamp(n, 1.0, 1000.0)) }
+    match picked(d.r.pick("bolder lighter normal bold"))? { 0 => .Word(0), 1 => .Word(1), 2 => .Num(400.0), _ => .Num(700.0) }
+}
+
+/// `Auto`, `Num` for so many times the size, or a length.
+fn Desk.line_height(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.word("normal") { return .Len(AUTO) }
+    let place = d.r.place()
+    if d.r.tok.kind == .Num || d.r.tok.kind == .Func {
+        if (try sum_one(mut d.r, mut d.k)).ok() is .Some(v) { if v is .Num(n) { return .Num(std.f32.max(n, 0.0)) } }
+        d.r.back(place)
+        d.r.depth = 0
+    }
+    .Len(d.length()?)
+}
+
+/// `font-feature-settings`: for each its four letters and a letter that counts from `0`.
+fn Desk.features(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("normal") { return .Word(0) }
+    let all: Vec<u8> = []
+    loop {
+        if d.r.tok.kind != .Text || d.r.text().len != 4 || all.len() > 500 { fail Wrong {} }
+        all.push_bytes(d.r.text())
+        d.r.next()
+        let v = 1.0f32
+        if d.r.pick("off on") is .Some(w) { v = w.to_f32() } else if d.r.tok.kind == .Num { v = std.f32.clamp(d.r.tok.num, 0.0, 70.0); d.r.next() }
+        all.push('0' + v.to_u8())
+        if !d.r.sign(',') { break }
+    }
+    .Text(a.add(all.view_of()))
+}
+
+/// `font-variation-settings`: for each its four letters and the bits of its value as eight signs from `0` on.
+fn Desk.axes(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("normal") { return .Word(0) }
+    let all: Vec<u8> = []
+    loop {
+        if d.r.tok.kind != .Text || d.r.text().len != 4 || all.len() >= 16 * 12 { fail Wrong {} }
+        all.push_bytes(d.r.text())
+        d.r.next()
+        let .Some(v) = d.r.plain_number() else { fail Wrong {} }
+        let bits = std.f32.to_bits(v)
+        for k in 0u32..8 { all.push('0' + (bits >> (28 - k * 4) & 15).to_u8()) }
+        if !d.r.sign(',') { break }
+    }
+    .Text(a.add(all.view_of()))
+}
+
+/// The names of other shapes of letters: each as the number of its kind, the name and a comma. What they mean is said by the page.
+fn Desk.alternates(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("normal") { return .Word(0) }
+    let all: Vec<u8> = []
+    while !d.r.is_done() {
+        if d.r.word("historical-forms") { all.push_bytes("6,"); continue }
+        if d.r.tok.kind != .Func { fail Wrong {} }
+        let .Some(k) = looks.atoms.pick(looks.css.ALTERNATES, d.r.text()) else { fail Wrong {} }
+        d.r.next()
+        loop {
+            if d.r.tok.kind != .Ident || all.len() > 500 { fail Wrong {} }
+            all.push('0' + k)
+            all.push_bytes(d.r.text())
+            all.push(',')
+            d.r.next()
+            if !d.r.sign(',') { break }
+        }
+        if !d.r.close() { fail Wrong {} }
+    }
+    .Text(a.add(all.view_of()))
+}
+
+fn Desk.text_edge(mut d: Desk) -> u8 fails { Wrong } {
+    let w = picked(d.r.pick("auto text cap ex"))?
+    if w == 0 { return 0 }
+    let below = d.r.pick("text alphabetic") ?? 0
+    (w - 1) + (if below == 1 { 4 } else { 0 })
+}
+
+/// The words of `font-variant`: small capitals, kinds of digits, and joined letters.
+fn Desk.variants(mut d: Desk, mut a: looks.atoms.Atoms) -> [Val; 3] fails { Wrong } {
+    let (small, digits, joined): (bool, Vec<u8>, Vec<u8>) = (false, [], [])
+    while !d.r.is_done() {
+        if d.r.pick("lining-nums oldstyle-nums proportional-nums tabular-nums diagonal-fractions stacked-fractions ordinal slashed-zero") is .Some(w) { digits.push_bytes((["lnum1", "onum1", "pnum1", "tnum1", "frac1", "afrc1", "ordn1", "zero1"])[w.to_u64()]); continue }
+        if d.r.pick("none no-common-ligatures no-contextual common-ligatures contextual discretionary-ligatures no-discretionary-ligatures historical-ligatures no-historical-ligatures") is .Some(w) { joined.push_bytes((["liga0clig0dlig0hlig0calt0", "liga0clig0", "calt0", "liga1clig1", "calt1", "dlig1", "dlig0", "hlig1", "hlig0"])[w.to_u64()]); continue }
+        if d.r.tok.kind != .Ident && d.r.tok.kind != .Func { fail Wrong {} }
+        if d.r.is_word("small-caps") { small = true }
+        d.r.skip()
+    }
+    [flag(small), if digits.len() == 0 { .Word(0) } else { .Text(a.add(digits.view_of())) }, if joined.len() == 0 { .Word(0) } else { .Text(a.add(joined.view_of())) }]
+}
+
+/// `contain-intrinsic-width`: how large a box counts whose content does not. `none` is 0.
+fn Desk.guess(mut d: Desk) -> Len fails { Wrong } {
+    let _ = d.r.word("auto")
+    if d.r.word("none") { return px(0.0) }
+    let l = d.length_auto()?
+    if l.unit == .Auto || l.unit == .P || l.unit != .Calc && l.v < 0.0 { fail Wrong {} }
+    l
+}
+
+fn Desk.font(mut d: Desk, mut a: looks.atoms.Atoms) fails { Wrong } {
+    if d.r.pick("caption icon menu message-box small-caption status-bar") is .Some(w) {
+        if d.r.is_done() {
+            d.say(.FontStyle, .Word(0))
+            d.say(.FontWeight, .Num(400.0))
+            d.say(.FontCaps, .Word(0))
+            for x in FONTS[6..13] { d.say(x, .Word(0)) }
+            d.say(.LineHeight, .Len(AUTO))
+            d.say(.FontSize, .Num(if w == 4 { 11.0 } else { 13.0 }))
+            let n = Val.Text(a.add("system-ui"))
+            d.say(.FontFamily, n)
+            return
+        }
+    }
+    let (italic, caps, weight, size): (bool, bool, Val, Val) = (false, false, .Num(400.0), .Unset)
+    loop {
+        if d.r.is_done() { fail Wrong {} }
+        if d.r.pick("normal italic oblique small-caps condensed semi-condensed extra-condensed ultra-condensed expanded semi-expanded extra-expanded ultra-expanded") is .Some(w) {
+            if w == 1 || w == 2 { italic = true; let _ = (try angle(mut d.r, mut d.k)).ok() }
+            if w == 3 { caps = true }
+            continue
+        }
+        if (try d.font_size()).ok() is .Some(v) {
+            // A bare number is a weight, also where lengths need no unit.
+            size = v
+            break
+        }
+        weight = d.font_weight()?
+    }
+    let tall: Val = if d.r.sign('/') { d.line_height()? } else { .Len(AUTO) }
+    let names = d.families(mut a)?
+    d.say(.FontStyle, flag(italic))
+    d.say(.FontWeight, weight)
+    d.say(.FontCaps, flag(caps))
+    for x in FONTS[6..13] { d.say(x, .Word(0)) }
+    d.say(.FontSize, size)
+    d.say(.FontFamily, names)
+    d.say(.LineHeight, tall)
+}
+
+/// `Text`: a name, or a sign of its own behind a quotation mark.
+fn Desk.list_type(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.tok.kind != .Text && d.r.tok.kind != .Ident { fail Wrong {} }
+    let all: Vec<u8> = []
+    if d.r.tok.kind == .Text { all.push('"'); all.push_bytes(d.r.text()) } else { for c in d.r.text() { all.push(looks.atoms.low(c)) } }
+    d.r.next()
+    .Text(a.add(all.view_of()))
+}
+
+/// Pieces of `content`: a `Text`; `Word` 0 and 1 open and close a quotation; or a list: [0, name] an attribute, [1, name, kind] a counter,
+/// [2, name, between, kind] all counters of that name, [3, picture].
+fn Desk.content(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    if d.r.word("normal") { return .Word(1) }
+    let all: Vec<Val> = []
+    if d.r.is_done() { fail Wrong {} }
+    while !d.r.is_done() {
+        if all.len() > 200 { fail Wrong {} }
+        // Behind the stroke: words for screen readers.
+        if d.r.sign('/') { while !d.r.is_done() { d.r.skip() }; break }
+        if d.r.tok.kind == .Text { all.push(Val.Text(a.add(d.r.text()))); d.r.next(); continue }
+        if d.r.pick("open-quote close-quote no-open-quote no-close-quote") is .Some(w) { all.push(Val.Word(w)); continue }
+        if d.r.tok.kind == .Func {
+            if looks.atoms.pick("attr counter counters", d.r.text()) is .Some(w) {
+                d.r.next()
+                let one: Vec<Val> = [Val.Word(w)]
+                while !d.r.is_done() {
+                    if d.r.tok.kind == .Ident || d.r.tok.kind == .Text { one.push(Val.Text(if w == 0 { a.add_small(d.r.text()) } else { a.add(d.r.text()) })); d.r.next() } else if !d.r.sign(',') { fail Wrong {} }
+                }
+                let _ = d.r.close()
+                if one.len() < 2 { fail Wrong {} }
+                all.push(Val.List(d.k.add(one.view_of())))
+                continue
+            }
+        }
+        let pic = d.image(mut a)?
+        all.push(Val.List(d.k.add([Val.Word(3), pic])))
+    }
+    .List(d.k.add(all.view_of()))
+}
+
+/// Names and numbers of counters, one after the other.
+fn Desk.counters(mut d: Desk, mut a: looks.atoms.Atoms, first: f32) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    let all: Vec<Val> = []
+    while d.r.tok.kind == .Ident {
+        all.push(Val.Text(a.add(d.r.text())))
+        d.r.next()
+        all.push(Val.Num(d.r.plain_number() ?? first))
+        if all.len() > 200 { fail Wrong {} }
+    }
+    .List(d.k.add(all.view_of()))
+}
+
+/// Bits: 1 under, 2 over, 4 through.
+fn Desk.decoration(mut d: Desk, whole: bool) fails { Wrong } {
+    let (lines, color, style, thick) = (0u8, Val.Ink(.Current(1.0)), 1u8, AUTO)
+    if d.r.is_done() { fail Wrong {} }
+    while !d.r.is_done() {
+        if d.r.pick("none underline overline line-through blink auto from-font spelling-error grammar-error") is .Some(w) { if w == 1 { lines |= 1 } else if w == 2 { lines |= 2 } else if w == 3 { lines |= 4 }; continue }
+        if !whole { fail Wrong {} }
+        if d.r.word("wavy") { style = 9; continue }
+        if d.r.pick(LINES) is .Some(w) { style = w; continue }
+        if d.maybe() is .Some(l) { thick = l; continue }
+        color = .Ink(d.ink()?)
+    }
+    d.say(.DecoLine, .Word(lines))
+    if whole { d.say(.DecoColor, color); d.say(.DecoStyle, .Word(style)); d.say(.DecoThickness, .Len(thick)) }
+}
+
+// Shapes and moves.
+
+/// Moves: `Word` 0 by two lengths, 1 larger by two numbers, 2 turned by an angle, 3 slanted by two angles, 4 six numbers of a matrix.
+pub fn move_size(kind: u8) -> u64 { if kind == 4 { 6 } else if kind == 2 { 1 } else { 2 } }
+
+/// What is `z` nearer to an eye that is so far away.
+fn nearer(eye: f32, z: f32) -> [Val; 3] { let s = eye / (eye - z); [Val.Word(1), Val.Num(s), Val.Num(s)] }
+
+fn Desk.moves(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    let all: Vec<Val> = []
+    if d.r.is_done() { fail Wrong {} }
+    // How far the eye is away, once `perspective()` was said: what comes nearer then looks larger.
+    let eye: f32 = 0.0
+    while !d.r.is_done() {
+        if d.r.tok.kind != .Func || all.len() > 700 { fail Wrong {} }
+        let w = picked(looks.atoms.pick("translate translate3d translatex translatey translatez scale scale3d scalex scaley rotate rotatez skew skewx skewy matrix matrix3d scalez rotatex rotatey rotate3d perspective", d.r.text()))?
+        d.r.next()
+        match w {
+            0 | 1 => {
+                let x = d.length()?
+                let y = if d.r.sign(',') { d.length()? } else { Len {} }
+                let z = if d.r.sign(',') { d.length()? } else { Len {} }
+                if eye > 0.0 && z.unit == .Px && z.v != 0.0 && z.v < eye { for v in nearer(eye, z.v) { all.push(v) } }
+                all.push(Val.Word(0)); all.push(Val.Len(x)); all.push(Val.Len(y))
+            }
+            2 => { let x = d.length()?; all.push(Val.Word(0)); all.push(Val.Len(x)); all.push(Val.Len(Len {})) }
+            3 => { let y = d.length()?; all.push(Val.Word(0)); all.push(Val.Len(Len {})); all.push(Val.Len(y)) }
+            5 | 6 => {
+                let x = d.number()?
+                let y = if d.r.sign(',') { d.number()? } else { x }
+                if d.r.sign(',') { let _ = d.number()? }
+                all.push(Val.Word(1)); all.push(Val.Num(x)); all.push(Val.Num(y))
+            }
+            7 => { let x = d.number()?; all.push(Val.Word(1)); all.push(Val.Num(x)); all.push(Val.Num(1.0)) }
+            8 => { let y = d.number()?; all.push(Val.Word(1)); all.push(Val.Num(1.0)); all.push(Val.Num(y)) }
+            9 | 10 => { let v = angle(mut d.r, mut d.k)?; all.push(Val.Word(2)); all.push(Val.Num(v)) }
+            11 => {
+                let x = angle(mut d.r, mut d.k)?
+                let y = if d.r.sign(',') { angle(mut d.r, mut d.k)? } else { 0.0 }
+                all.push(Val.Word(3)); all.push(Val.Num(x)); all.push(Val.Num(y))
+            }
+            12 => { let x = angle(mut d.r, mut d.k)?; all.push(Val.Word(3)); all.push(Val.Num(x)); all.push(Val.Num(0.0)) }
+            13 => { let y = angle(mut d.r, mut d.k)?; all.push(Val.Word(3)); all.push(Val.Num(0.0)); all.push(Val.Num(y)) }
+            14 | 15 => {
+                let v: Vec<f32> = []
+                loop { v.push(d.number()?); if !d.r.sign(',') || v.len() > 16 { break } }
+                if v.len() != (if w == 14 { 6u64 } else { 16u64 }) { fail Wrong {} }
+                all.push(Val.Word(4))
+                let flat: [u64; 6] = if w == 14 { [0, 1, 2, 3, 4, 5] } else { [0, 1, 4, 5, 12, 13] }
+                // Without a turn out of the plane the last number makes everything smaller.
+                let by: f32 = if w == 15 && v[3] == 0.0 && v[7] == 0.0 && v[15] > 0.0 { 1.0 / v[15] } else { 1.0 }
+                for i in flat { all.push(Val.Num(v[i] * by)) }
+            }
+            4 => {
+                let z = d.length()?
+                if eye > 0.0 && z.unit == .Px && z.v < eye { for v in nearer(eye, z.v) { all.push(v) } } else { for v in nearer(1.0, 0.0) { all.push(v) } }
+            }
+            20 => {
+                if !d.r.word("none") { let v = d.length()?; if v.unit == .Px { eye = std.f32.max(v.v, 1.0) } }
+                for v in nearer(1.0, 0.0) { all.push(v) }
+            }
+            // Turns out of the plane and the like: seen from the front, nothing moves.
+            _ => { while !d.r.is_done() { d.r.skip() }; all.push(Val.Word(1)); all.push(Val.Num(1.0)); all.push(Val.Num(1.0)) }
+        }
+        if !d.r.close() { fail Wrong {} }
+    }
+    .List(d.k.add(all.view_of()))
+}
+
+/// A shape that cuts: a list [0, top, right, bottom, left] a box, [1, half, x, y] a circle, [2, half, half, x, y] an ellipse,
+/// [3, x, y ..] a polygon; `Word(1)` leaves nothing to see, `Word(0)` everything.
+fn Desk.clip(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.word("none") || d.r.word("auto") { return .Word(0) }
+    let half = Val.Len(Len { unit: .P, v: 0.5 })
+    let found: Val = .Word(0)
+    while !d.r.is_done() {
+        if d.r.pick(AREAS).is_some() { continue }
+        if d.r.tok.kind == .Url { d.r.next(); continue }
+        if d.r.tok.kind != .Func { fail Wrong {} }
+        let n = picked(looks.atoms.pick("inset circle ellipse polygon rect path url xywh shape", d.r.text()))?
+        d.r.next()
+        let all: Vec<Val> = [Val.Word(n)]
+        match n {
+            0 => {
+                let l: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+                let c: u64 = 0
+                while c < 4 { if d.maybe() is .Some(x) { l[c] = x; c += 1 } else { break } }
+                if c == 0 { fail Wrong {} }
+                if c < 2 { l[1] = l[0] }
+                if c < 3 { l[2] = l[0] }
+                if c < 4 { l[3] = l[1] }
+                if l[0].unit == .P && l[2].unit == .P && l[0].v + l[2].v >= 1.0 { found = .Word(1) }
+                if l[1].unit == .P && l[3].unit == .P && l[1].v + l[3].v >= 1.0 { found = .Word(1) }
+                for x in l { all.push(Val.Len(x)) }
+                while !d.r.is_done() { d.r.skip() }
+            }
+            1 | 2 => {
+                let sizes = if n == 1 { 1u64 } else { 2u64 }
+                for i in 0u64..sizes {
+                    if d.maybe() is .Some(x) { all.push(Val.Len(x)); if x.is_zero() { found = .Word(1) } } else { all.push(Val.Word(if d.r.pick("closest-side farthest-side") == .Some(1u8) { 1 } else { 0 })) }
+                }
+                if d.r.word("at") { let at = d.position()?; all.push(Val.Len(at.0)); all.push(Val.Len(at.1)) } else { all.push(half); all.push(half) }
+            }
+            3 => {
+                if d.r.pick("nonzero evenodd").is_some() { let _ = d.r.sign(',') }
+                loop {
+                    all.push(Val.Len(d.length()?))
+                    all.push(Val.Len(d.length()?))
+                    if all.len() > 4000 { fail Wrong {} }
+                    if !d.r.sign(',') { break }
+                }
+            }
+            4 => {
+                // `auto` is the edge of the box.
+                while !d.r.is_done() { if !d.r.sign(',') { let l = d.length_auto()?; all.push(Val.Len(l)) } }
+                if all.len() != 5 { fail Wrong {} }
+            }
+            _ => while !d.r.is_done() { d.r.skip() }
+        }
+        if !d.r.close() { fail Wrong {} }
+        if found != Val.Word(1) && n < 5 { found = .List(d.k.add(all.view_of())) }
+    }
+    found
+}
+
+// Grids.
+
+/// A grid may ask for so many tracks at most: each one costs memory.
+pub const MOST_TRACKS: u64 = 1000
+
+/// The size of a track: a length, `Num` for a share of what is left, a list [0, least, most], or [1, length] for `fit-content()`.
+fn Desk.track(mut d: Desk) -> Val fails { Wrong } {
+    if d.r.tok.kind == .Dim { if looks.atoms.alike(d.r.text(), "fr") { let v = std.f32.max(d.r.tok.num, 0.0); d.r.next(); return .Num(v) } }
+    if d.r.is_func("minmax") {
+        d.r.next()
+        d.r.depth += 1
+        if d.r.depth > 3 { fail Wrong {} }
+        let a = d.track()?
+        if !d.r.sign(',') { fail Wrong {} }
+        let b = d.track()?
+        d.r.depth -= 1
+        if !d.r.close() { fail Wrong {} }
+        return .List(d.k.add([Val.Word(0), a, b]))
+    }
+    if d.r.is_func("fit-content") {
+        d.r.next()
+        let l = d.length()?
+        if !d.r.close() { fail Wrong {} }
+        return .List(d.k.add([Val.Word(1), Val.Len(l)]))
+    }
+    .Len(d.length_auto()?)
+}
+
+/// Names of a line in square brackets: a list [2, name ..].
+fn Desk.line_names(mut d: Desk, mut all: Vec<Val>, mut a: looks.atoms.Atoms) {
+    while d.r.tok.kind == .Open && d.r.tok.c == '[' {
+        d.r.next()
+        let names: Vec<Val> = [Val.Word(2)]
+        while d.r.tok.kind == .Ident && names.len() < 100 { names.push(Val.Text(a.add(d.r.text()))); d.r.next() }
+        d.r.leave()
+        all.push(Val.List(d.k.add(names.view_of())))
+    }
+}
+
+/// Tracks: sizes, names of lines, and lists [3, how often, tracks ..], where `Word` 0 fills the room and 1 also drops empty ones.
+fn Desk.tracks(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") || d.r.word("masonry") { return .Word(0) }
+    // The tracks of the grid around it: `Word` 9, then names of lines.
+    if d.r.word("subgrid") { let all: Vec<Val> = [Val.Word(9)]; d.line_names(mut all, mut a); return .List(d.k.add(all.view_of())) }
+    let all: Vec<Val> = []
+    let count: u64 = 0
+    loop {
+        d.line_names(mut all, mut a)
+        if d.r.is_done() || d.r.is_sign('/') || d.r.tok.kind == .Text { break }
+        count += 1
+        if count > MOST_TRACKS { fail Wrong {} }
+        if !d.r.is_func("repeat") { all.push(d.track()?); continue }
+        d.r.next()
+        let times: Val = .Word(0)
+        if d.r.tok.kind == .Num {
+            if !(d.r.tok.num >= 1.0) { fail Wrong {} }
+            times = .Num(std.f32.min(d.r.tok.num, MOST_TRACKS.to_f32()))
+            d.r.next()
+        } else { times = .Word(picked(d.r.pick("auto-fill auto-fit"))?) }
+        if !d.r.sign(',') { fail Wrong {} }
+        let inner: Vec<Val> = [Val.Word(3), times]
+        loop {
+            d.line_names(mut inner, mut a)
+            if d.r.is_done() { break }
+            inner.push(d.track()?)
+            if inner.len() > MOST_TRACKS { fail Wrong {} }
+        }
+        if inner.len() == 2 || !d.r.close() { fail Wrong {} }
+        all.push(Val.List(d.k.add(inner.view_of())))
+    }
+    if count == 0 { fail Wrong {} }
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.track_sizes(mut d: Desk) -> Val fails { Wrong } {
+    let all: Vec<Val> = [d.track()?]
+    while !d.r.is_done() && !d.r.is_sign('/') && all.len() < 1000 { all.push(d.track()?) }
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.grid_flow(mut d: Desk) -> u8 fails { Wrong } {
+    let (v, any) = (0u8, false)
+    while d.r.pick("row column dense") is .Some(w) { if w == 1 { v |= 1 } else if w == 2 { v |= 2 }; any = true }
+    if !any { fail Wrong {} }
+    v
+}
+
+/// The names in one line of `grid-template-areas`, behind those before; a dot is 0.
+fn area_row(text: [u8], mut all: Vec<Val>, mut a: looks.atoms.Atoms) -> u64 {
+    let (i, n) = (0u64, 0u64)
+    while i < text.len {
+        while i < text.len && looks.tree.is_space(text[i]) { i += 1 }
+        let start = i
+        // Points are a name of their own, also without a space around them.
+        while i < text.len && !looks.tree.is_space(text[i]) && (text[i] == '.') == (text[start] == '.') { i += 1 }
+        if i > start { all.push(Val.Text(if text[start] == '.' { 0 } else { a.add(text[start..i]) })); n += 1 }
+    }
+    n
+}
+
+/// Areas: how many across, then their names line by line.
+fn Desk.areas(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    let all: Vec<Val> = [Val.Num(0.0)]
+    while d.r.tok.kind == .Text { d.one_area(mut all, mut a)? }
+    if all.len() == 1 { fail Wrong {} }
+    .List(d.k.add(all.view_of()))
+}
+
+fn Desk.one_area(mut d: Desk, mut all: Vec<Val>, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let n = area_row(d.r.text(), mut all, mut a)
+    d.r.next()
+    if n == 0 || n > 100 || all.len() > 20_000 || (all[0] != Val.Num(0.0) && all[0] != Val.Num(n.to_f32())) { fail Wrong {} }
+    all[0] = .Num(n.to_f32())
+}
+
+/// `grid-template` and `grid`.
+fn Desk.grid(mut d: Desk, mut a: looks.atoms.Atoms) fails { Wrong } {
+    let v: [Val; 6] = [Val.Word(0), Val.Word(0), Val.Word(0), Val.Word(0), Val.Word(0), Val.Word(0)]
+    let place = d.r.place()
+    let rows: Vec<Val> = []
+    d.line_names(mut rows, mut a)
+    if d.r.tok.kind == .Text {
+        let all: Vec<Val> = [Val.Num(0.0)]
+        while d.r.tok.kind == .Text {
+            d.one_area(mut all, mut a)?
+            let size: Val = if d.r.is_done() || d.r.is_sign('/') || d.r.tok.kind == .Text || d.r.tok.kind == .Open { .Len(AUTO) } else { d.track()? }
+            rows.push(size)
+            d.line_names(mut rows, mut a)
+        }
+        v[5] = .List(d.k.add(all.view_of()))
+        v[1] = .List(d.k.add(rows.view_of()))
+        if d.r.sign('/') { v[0] = d.tracks(mut a)? }
+    } else {
+        d.r.back(place)
+        if d.r.word("auto-flow") {
+            v[4] = .Word(if d.r.word("dense") { 2 } else { 0 })
+            if !d.r.is_sign('/') { v[3] = d.track_sizes()? }
+            if !d.r.sign('/') { fail Wrong {} }
+            v[0] = d.tracks(mut a)?
+        } else {
+            v[1] = d.tracks(mut a)?
+            if d.r.sign('/') {
+                if d.r.word("auto-flow") {
+                    v[4] = .Word(if d.r.word("dense") { 3 } else { 1 })
+                    if !d.r.is_done() { v[2] = d.track_sizes()? }
+                } else { v[0] = d.tracks(mut a)? }
+            }
+        }
+    }
+    for i in 0u64..6 { d.say(GRIDS[i], v[i]) }
+}
+
+/// Where an item begins or ends: `Word(0)` anywhere, `Num` a line, or a list [is a span, number or 0, name or 0].
+fn Desk.grid_place(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("auto") { return .Word(0) }
+    let (span, n, name) = (false, 0.0f32, 0u32)
+    loop {
+        if d.r.word("span") { span = true } else if d.r.tok.kind == .Num && d.r.tok.whole { n = std.f32.clamp(d.r.tok.num, -1000.0, 1000.0); d.r.next() } else if d.r.tok.kind == .Ident { name = a.add(d.r.text()); d.r.next() } else { break }
+    }
+    if !span && name == 0 { if n == 0.0 { fail Wrong {} }; return .Num(n) }
+    if span { n = std.f32.max(n, 1.0) }
+    .List(d.k.add([flag(span), Val.Num(n), Val.Text(name)]))
+}
+
+/// What the end is when only the start is said: a name counts for both.
+fn Desk.place_end(d: Desk, start: Val) -> Val {
+    if start is .List(n) { if d.k.item(n, 0) == Val.Word(0) && d.k.item(n, 1) == Val.Num(0.0) { return start } }
+    .Word(0)
+}
+
+fn Desk.flex(mut d: Desk) fails { Wrong } {
+    let (grow, shrink, base): (Option<f32>, f32, Val) = (.None, 1.0, .Unset)
+    if d.r.word("none") {
+        grow = .Some(0.0)
+        shrink = 0.0
+        base = .Len(AUTO)
+    }
+    while !d.r.is_done() {
+        if grow.is_none() {
+            if maybe_number(mut d.r, mut d.k) is .Some(v) {
+                grow = .Some(std.f32.max(v, 0.0))
+                if maybe_number(mut d.r, mut d.k) is .Some(v) { shrink = std.f32.max(v, 0.0) }
+                continue
+            }
+        }
+        if base != Val.Unset { fail Wrong {} }
+        base = d.basis()?
+    }
+    if base == Val.Unset { if grow.is_none() { fail Wrong {} }; base = .Len(Len { unit: .P }) }
+    d.say(.FlexGrow, .Num(grow ?? 1.0))
+    d.say(.FlexShrink, .Num(shrink))
+    d.say(.FlexBasis, base)
+}
+
+fn Desk.basis(mut d: Desk) -> Val fails { Wrong } { if d.r.word("content") { .Word(1) } else { .Len(d.size_auto()?) } }
+
+/// One paint of SVG: `Word(0)` none, a colour, or the address of something else.
+fn Desk.paint(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    if d.r.word("none") { return .Word(0) }
+    if d.r.pick("context-fill context-stroke").is_some() { return .Ink(.Current(1.0)) }
+    if d.r.tok.kind == .Url {
+        let n = a.add(d.r.text())
+        d.r.next()
+        while !d.r.is_done() { d.r.skip() }
+        return .Text(n)
+    }
+    .Ink(d.ink()?)
+}
+
+const DISPLAYS: str = "none contents block inline flow-root inline-block flex inline-flex grid inline-grid table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group table-caption list-item flow -webkit-box -webkit-inline-box -webkit-flex -webkit-inline-flex -ms-flexbox ruby ruby-text ruby-base ruby-text-container math -ms-grid"
+const CURSORS: str = "auto default pointer text move wait help crosshair not-allowed grab grabbing none progress cell copy alias no-drop all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize context-menu vertical-text zoom-in zoom-out -webkit-grab -webkit-grabbing -webkit-zoom-in hand"
+
+/// Reads the value of one property and says what it means, property by property.
+fn Desk.read(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) fails { Wrong } {
+    match p {
+        .Direction => d.word(p, "ltr rtl")?
+        .FontSize => { let v = d.font_size()?; d.say(p, v) }
+        .FontFamily => { let v = d.families(mut a)?; d.say(p, v) }
+        .FontWeight => { let v = d.font_weight()?; d.say(p, v) }
+        .FontStyle => { let w = picked(d.r.pick("normal italic oblique"))?; let _ = (try angle(mut d.r, mut d.k)).ok(); d.say(p, flag(w != 0)) }
+        .FontCaps | .FontNumeric | .FontLigatures | .FontVariant => {
+            let all = d.variants(mut a)?
+            if p == .FontCaps || p == .FontVariant { d.say(.FontCaps, all[0]) }
+            if p == .FontNumeric || p == .FontVariant { d.say(.FontNumeric, all[1]) }
+            if p == .FontLigatures || p == .FontVariant { d.say(.FontLigatures, all[2]) }
+        }
+        .FontFeatures => { let v = d.features(mut a)?; d.say(p, v) }
+        .FontStretch => {
+            let v = Val.Num(100.0)
+            if d.r.pick("ultra-condensed extra-condensed condensed semi-condensed normal semi-expanded expanded extra-expanded ultra-expanded") is .Some(w) { v = Val.Num([50.0f32, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0][w.to_u64()]) } else if d.r.tok.kind == .Percent && d.r.tok.num >= 0.0 { v = Val.Num(std.f32.min(d.r.tok.num, 1000.0)); d.r.next() } else { fail Wrong {} }
+            d.say(p, v)
+        }
+        .FontAxes => { let v = d.axes(mut a)?; d.say(p, v) }
+        .FontAlternates => { let v = d.alternates(mut a)?; d.say(p, v) }
+        .FontKerning => { let w = picked(d.r.pick("auto normal none"))?; let v: Val = if w == 2 { .Text(a.add("kern0")) } else { .Word(0) }; d.say(p, v) }
+        .LineHeight => { let v = d.line_height()?; d.say(p, v) }
+        .Color | .BorderTopColor | .BorderRightColor | .BorderBottomColor | .BorderLeftColor | .BorderStartColor | .BorderEndColor | .OutlineColor | .BackColor | .DecoColor | .StopColor => { let v = d.ink()?; d.say(p, .Ink(v)) }
+        .LetterSpacing | .WordSpacing => { let l = d.length_auto()?; d.say(p, .Len(if l.unit == .Auto { px(0.0) } else { l })) }
+        .TextAlign => {
+            let w = picked(d.r.pick("start left right end center justify -webkit-center -webkit-right -webkit-left -moz-center match-parent -moz-right -moz-left"))?
+            d.say(p, .Word(match w { 9 => 6, 10 => 0, 11 => 7, 12 => 8, _ => w }))
+        }
+        .TextAlignLast => d.word(p, "auto start left right end center justify")?
+        .TextJustify => { let w = picked(d.r.pick("auto none inter-word inter-character distribute"))?; d.say(p, .Word(w)) }
+        .Hyphens => d.word(p, "none manual auto")?
+        .AutoSpace => {
+            let bits: u8 = 0
+            loop {
+                match picked(d.r.pick("normal auto no-autospace ideograph-alpha ideograph-numeric insert"))? { 0 | 1 => bits = bits | 3, 3 => bits = bits | 1, 4 => bits = bits | 2, _ => {} }
+                if d.r.is_done() { break }
+            }
+            d.say(p, .Word(bits))
+        }
+        .TextIndent => { let l = d.length()?; while d.r.pick("hanging each-line").is_some() {}; d.say(p, .Len(l)) }
+        .TextTransform => { 
+            // Two bits beside the word: wide letters, and large ones for small Japanese ones.
+            let w: u8 = 0
+            loop {
+                match picked(d.r.pick("none uppercase lowercase capitalize full-width full-size-kana"))? { 0 => {}, 4 => w = w | 4, 5 => w = w | 8, k => { if w & 3 != 0 { fail Wrong {} }; w = w | k } }
+                if d.r.is_done() { break }
+            }
+            d.say(p, .Word(w))
+        }
+        .WhiteCollapse => { let w = picked(d.r.pick("collapse preserve-spaces preserve-breaks preserve break-spaces"))?; d.say(p, .Word(w)) }
+        .WrapMode => d.word(p, "wrap nowrap")?
+        .WrapStyle => { let w = picked(d.r.pick("auto balance pretty stable"))?; d.say(p, .Word(if w == 3 { 0 } else { w })) }
+        .TextWrap => {
+            let (off, style) = (false, 0u8)
+            while d.r.pick("wrap nowrap auto balance pretty stable") is .Some(w) { if w == 1 { off = true } else if w == 3 || w == 4 { style = w - 2 } }
+            d.say(.WrapMode, flag(off))
+            d.say(.WrapStyle, .Word(style))
+        }
+        .WhiteSpace => {
+            let w = picked(d.r.pick("normal nowrap pre pre-wrap pre-line break-spaces -moz-pre-wrap -moz-nowrap"))?
+            d.say(.WhiteCollapse, .Word(match w { 2 | 3 | 6 => 3, 4 => 2, 5 => 4, _ => 0 }))
+            d.say(.WrapMode, flag(w == 1 || w == 2 || w == 7))
+        }
+        .WordBreak => { let w = picked(d.r.pick("normal break-all keep-all break-word auto-phrase"))?; d.say(p, .Word(if w == 4 { 0 } else { w })) }
+        .OverflowWrap => { let w = picked(d.r.pick("normal break-word anywhere"))?; d.say(p, .Word(w)) }
+        .LineBreak => { let w = picked(d.r.pick("auto anywhere loose normal strict"))?; d.say(p, .Word(w)) }
+        .TabSize => if d.r.tok.kind == .Num { let v = d.number()?; d.say(p, .Num(std.f32.max(v, 0.0))) } else { let l = d.length()?; d.say(p, .Len(l)) }
+        .ListType => { let v = d.list_type(mut a)?; d.say(p, v) }
+        .ListImage => { let v = d.list_image(mut a)?; d.say(p, v) }
+        .ListPosition => d.word(p, "outside inside")?
+        .ListStyle => {
+            let (kind, image, inside, nones): (Val, Val, bool, u32) = (.Unset, .Word(0), false, 0)
+            if d.r.is_done() { fail Wrong {} }
+            while !d.r.is_done() {
+                if d.r.word("none") { nones += 1; continue }
+                if d.r.pick("outside inside") is .Some(w) { inside = w == 1; continue }
+                if d.r.tok.kind == .Text || d.r.tok.kind == .Ident { kind = d.list_type(mut a)?; continue }
+                image = d.list_image(mut a)?
+            }
+            if kind == Val.Unset { kind = .Text(a.add(if nones > 0 { "none" } else { "disc" })) }
+            d.say(.ListType, kind)
+            d.say(.ListImage, image)
+            d.say(.ListPosition, flag(inside))
+        }
+        .Visibility => d.word(p, "visible hidden collapse")?
+        .BorderCollapse => d.word(p, "separate collapse")?
+        .SpacingX | .SpacingY => { let l = d.length()?; d.say(p, .Len(l)) }
+        .BorderSpacing => d.two(.SpacingX, .SpacingY, 0)?
+        .CaptionSide => d.word(p, "top bottom")?
+        .Quotes => {
+            if d.r.word("none") { let n = Val.List(d.k.add([Val.Text(0), Val.Text(0)])); d.say(p, n); return }
+            if d.r.word("auto") { d.say(p, .Word(0)); return }
+            let all: Vec<Val> = []
+            while d.r.tok.kind == .Text && all.len() < 100 { all.push(Val.Text(a.add(d.r.text()))); d.r.next() }
+            if all.len() < 2 || all.len() % 2 != 0 { fail Wrong {} }
+            let v = Val.List(d.k.add(all.view_of()))
+            d.say(p, v)
+        }
+        .Cursor => {
+            while d.r.tok.kind == .Url || d.r.tok.kind == .Func { d.r.skip(); while d.r.tok.kind == .Num { d.r.next() }; if !d.r.sign(',') { fail Wrong {} } }
+            d.word(p, CURSORS)?
+        }
+        .PointerEvents => { let w = picked(d.r.pick("auto none visiblepainted visiblefill visiblestroke visible painted fill stroke all"))?; d.say(p, flag(w == 1)) }
+        .UnderlineOffset => { let l = d.length_auto()?; d.say(p, .Len(l)) }
+        .TextShadow | .BoxShadow => d.shadow(p)?
+        .Fill | .Stroke => { let v = d.paint(mut a)?; d.say(p, v) }
+        .StrokeWidth | .DashOffset => { let l = length(mut d.r, mut d.k, true)?; d.say(p, .Len(l)) }
+        .FillRule | .ClipRule => d.word(p, "nonzero evenodd")?
+        .Zoom => {
+            let v = if d.r.word("normal") { 1.0f32 } else { d.number()? }
+            if v < 0.0 { fail Wrong {} }
+            if v != 1.0 && v != 0.0 { d.zooms = true }
+            d.say(p, .Num(if v == 0.0 { 1.0 } else { std.f32.clamp(v, 0.01, 100.0) }))
+        }
+        .FillOpacity | .StrokeOpacity | .Opacity | .StopOpacity => { let v = d.number()?; d.say(p, .Num(std.f32.clamp(v, 0.0, 1.0))) }
+        .LineCap => d.word(p, "butt round square")?
+        .LineJoin => { let w = picked(d.r.pick("miter round bevel miter-clip arcs"))?; d.say(p, .Word(if w > 2 { 0 } else { w })) }
+        .DashArray => {
+            if d.r.word("none") { d.say(p, .Word(0)); return }
+            let all: Vec<Val> = []
+            while !d.r.is_done() && all.len() < 200 { let l = length(mut d.r, mut d.k, true)?; all.push(Val.Len(l)); let _ = d.r.sign(',') }
+            let v = Val.List(d.k.add(all.view_of()))
+            d.say(p, v)
+        }
+        .MiterLimit => { let v = d.number()?; d.say(p, .Num(std.f32.max(v, 1.0))) }
+        .Display => {
+            let w = picked(d.r.pick(DISPLAYS))?
+            // Two words: the one says how it stands outside, the other what is inside.
+            while d.r.pick(DISPLAYS) is .Some(x) {
+                if w == INLINE { w = match x { 4 => INLINE_BLOCK, 6 => INLINE_FLEX, 8 => INLINE_GRID, 10 => INLINE_TABLE, _ => INLINE } } else if w == BLOCK && x != 21 { w = x }
+            }
+            d.say(p, .Word(match w { 21 | 30 | 31 => BLOCK, 22 => FLEX | 64, 23 => INLINE_FLEX | 64, 24 | 26 => FLEX, 25 => INLINE_FLEX, 27 | 28 | 29 => INLINE, 32 => GRID, _ => w }))
+        }
+        .Position => { let w = picked(d.r.pick("static relative absolute fixed sticky -webkit-sticky"))?; d.say(p, .Word(if w == 5 { STICKY } else { w })) }
+        .Float => { let w = picked(d.r.pick("none left right inline-start inline-end"))?; d.say(p, .Word(if w > 2 { w - 2 } else { w })) }
+        .Clear => { let w = picked(d.r.pick("none left right both inline-start inline-end"))?; d.say(p, .Word(if w > 3 { w - 3 } else { w })) }
+        .BoxSizing => { let w = picked(d.r.pick("content-box border-box padding-box"))?; d.say(p, flag(w == 1)) }
+        .OverflowX | .OverflowY => { let w = d.overflow()?; d.say(p, .Word(w)) }
+        .Overflow => d.two(.OverflowX, .OverflowY, 9)?
+        .ZIndex => { if d.r.word("auto") { d.say(p, .Word(0)) } else { let v = d.number()?; if v != std.f32.floor(v) { fail Wrong {} }; d.say(p, .Num(std.f32.clamp(v, -2.0e9, 2.0e9))) } }
+        // Of the filters only the blur is known.
+        .Filter | .BackdropFilter => {
+            let blur = Len {}
+            while !d.r.is_done() {
+                if d.r.word("none") { continue }
+                if d.r.tok.kind == .Url { d.r.next(); continue }
+                if d.r.tok.kind != .Func || d.r.is_func("var") { fail Wrong {} }
+                let is_blur = d.r.is_func("blur")
+                d.r.next()
+                if is_blur { if d.maybe() is .Some(l) { blur = l } else if !d.r.is_done() { fail Wrong {} } }
+                d.r.leave()
+            }
+            d.say(p, .Len(blur))
+        }
+        .MixBlend => { let w = picked(d.r.pick("normal multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity plus-lighter plus-darker"))?; d.say(p, .Word(if w > 15 { 0 } else { w })) }
+        .Isolation => d.word(p, "auto isolate")?
+        .Smoothing => { let w = picked(d.r.pick("auto antialiased none subpixel-antialiased"))?; d.say(p, flag(w == 1 || w == 2)) }
+        .BackFixed => {
+            // For all layers together: that of the first counts.
+            let first = picked(d.r.pick("scroll fixed local"))?
+            while d.r.sign(',') { let _ = picked(d.r.pick("scroll fixed local"))? }
+            d.say(p, flag(first == 1))
+        }
+        .Top | .Right | .Bottom | .Left | .InsetStart | .InsetEnd | .MarginTop | .MarginRight | .MarginBottom | .MarginLeft | .MarginStart | .MarginEnd => { let l = d.length_auto()?; d.say(p, .Len(l)) }
+        .Width | .Height | .MinWidth | .MinHeight | .MaxWidth | .MaxHeight | .ColumnWidth => { let l = d.size_auto()?; d.say(p, .Len(l)) }
+        .PaddingTop | .PaddingRight | .PaddingBottom | .PaddingLeft | .PaddingStart | .PaddingEnd => { let l = d.size()?; d.say(p, .Len(l)) }
+        .Margin => d.four(MARGINS[0..4], 1)?
+        .Padding => d.four(PADDINGS[0..4], 0)?
+        .Inset => d.four(INSETS[0..4], 1)?
+        .MarginBlock => d.two(.MarginTop, .MarginBottom, 1)?
+        .MarginInline => d.two(.MarginStart, .MarginEnd, 1)?
+        .PaddingBlock => d.two(.PaddingTop, .PaddingBottom, 0)?
+        .PaddingInline => d.two(.PaddingStart, .PaddingEnd, 0)?
+        .InsetBlock => d.two(.Top, .Bottom, 1)?
+        .InsetInline => d.two(.InsetStart, .InsetEnd, 1)?
+        .AspectRatio => {
+            let _ = d.r.word("auto")
+            if d.r.is_done() { d.say(p, .Num(0.0)); return }
+            let x = d.number()?
+            let y = if d.r.sign('/') { d.number()? } else { 1.0 }
+            let _ = d.r.word("auto")
+            d.say(p, .Num(if x > 0.0 && y > 0.0 { x / y } else { 0.0 }))
+        }
+        .Border => { let s: [u64; 4] = [0, 1, 2, 3]; d.sides(s[0..4])? }
+        .BorderBlock => { let s: [u64; 2] = [0, 2]; d.sides(s[0..2])? }
+        .BorderInline => { let s: [u64; 2] = [1, 3]; d.sides(s[0..2])? }
+        .BorderTop => { let s: [u64; 1] = [0]; d.sides(s[0..1])? }
+        .BorderRight => { let s: [u64; 1] = [1]; d.sides(s[0..1])? }
+        .BorderBottom => { let s: [u64; 1] = [2]; d.sides(s[0..1])? }
+        .BorderLeft => { let s: [u64; 1] = [3]; d.sides(s[0..1])? }
+        .BorderStart => { let s: [u64; 1] = [4]; d.sides(s[0..1])? }
+        .BorderEnd => { let s: [u64; 1] = [5]; d.sides(s[0..1])? }
+        .BorderWidth => d.four(WIDTHS[0..4], 2)?
+        .BorderStyle => d.four(STYLES[0..4], 3)?
+        .BorderColor => d.four(INKS[0..4], 4)?
+        .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth | .BorderStartWidth | .BorderEndWidth | .OutlineWidth => { let l = d.line_width()?; d.say(p, .Len(l)) }
+        .BorderTopStyle | .BorderRightStyle | .BorderBottomStyle | .BorderLeftStyle | .BorderStartStyle | .BorderEndStyle => { let w = d.line_style()?; d.say(p, .Word(w)) }
+        .OutlineStyle => { let w = if d.r.word("auto") { LINE_AUTO } else { d.line_style()? }; d.say(p, .Word(w)) }
+        .Outline => {
+            let auto = d.r.word("auto")
+            let b = if d.r.is_done() { (Val.Len(px(3.0)), Val.Word(0), Val.Ink(.Current(1.0))) } else { d.border()? }
+            d.say(.OutlineWidth, b.0)
+            d.say(.OutlineStyle, if auto { .Word(LINE_AUTO) } else { b.1 })
+            d.say(.OutlineColor, b.2)
+        }
+        .OutlineOffset => { let l = d.length()?; d.say(p, .Len(l)) }
+        .RadiusTopLeft | .RadiusTopRight | .RadiusBottomRight | .RadiusBottomLeft => {
+            let x = d.length()?
+            let y = d.maybe() ?? x
+            let v = pair(mut d.k, x, y)
+            d.say(p, v)
+        }
+        .BorderRadius => {
+            let v: [[Len; 4]; 2] = [[Len {}, Len {}, Len {}, Len {}], [Len {}, Len {}, Len {}, Len {}]]
+            for k in 0u64..2 {
+                let n: u64 = 0
+                while n < 4 { if d.maybe() is .Some(l) { v[k][n] = l; n += 1 } else { break } }
+                if n == 0 { fail Wrong {} }
+                if n < 2 { v[k][1] = v[k][0] }
+                if n < 3 { v[k][2] = v[k][0] }
+                if n < 4 { v[k][3] = v[k][1] }
+                if k == 0 && !d.r.sign('/') { v[1] = v[0]; break }
+            }
+            for i in 0u64..4 { let r = pair(mut d.k, v[0][i], v[1][i]); d.say(RADII[i], r) }
+        }
+        .BackImage | .MaskImage => d.layers(p, 0, mut a)?
+        .BackPosition | .MaskPosition => d.layers(p, 1, mut a)?
+        .BackX | .BackY | .MaskX | .MaskY => d.layers(p, 5, mut a)?
+        .BackSize | .MaskSize => d.layers(p, 2, mut a)?
+        .BackRepeat | .MaskRepeat => d.layers(p, 3, mut a)?
+        .BackOrigin | .BackClip => d.layers(p, 4, mut a)?
+        .Background => d.background(mut a, false)?
+        .Mask => d.background(mut a, true)?
+        .TextBoxTrim => d.word(p, "none trim-start trim-end trim-both")?
+        .TextBoxEdge => { let v = d.text_edge()?; d.say(p, .Word(v)) }
+        .TextBox => {
+            let (trim, edge): (Option<u8>, u8) = (.None, 0)
+            if d.r.word("normal") { trim = .Some(0) } else { while !d.r.is_done() { if d.r.pick("none trim-start trim-end trim-both") is .Some(w) { trim = .Some(w) } else { edge = d.text_edge()? } } }
+            d.say(.TextBoxTrim, .Word(trim ?? 3))
+            d.say(.TextBoxEdge, .Word(edge))
+        }
+        .TextOverflow => { let any = false; while !d.r.is_done() { if d.r.is_word("ellipsis") || d.r.tok.kind == .Text { any = true } else if !d.r.is_word("clip") { fail Wrong {} }; d.r.next() }; d.say(p, flag(any)) }
+        .Contain => {
+            let bits: u8 = 0
+            loop {
+                match picked(d.r.pick("none strict content size layout paint style inline-size"))? { 1 => bits = 15, 2 => bits = 11, 3 => bits = bits | 4, 4 => bits = bits | 2, 5 => bits = bits | 1, 6 => bits = bits | 8, _ => {} }
+                if d.r.is_done() { break }
+            }
+            d.say(p, .Word(bits))
+        }
+        .ContentShown => d.word(p, "visible auto hidden")?
+        .GuessWidth | .GuessHeight => { let v = d.guess()?; d.say(p, .Len(v)) }
+        .GuessSize => {
+            let x = d.guess()?
+            let y = if d.r.is_done() { x } else { d.guess()? }
+            d.say(.GuessWidth, .Len(x))
+            d.say(.GuessHeight, .Len(y))
+        }
+        .BoxOrient => d.word(p, "horizontal vertical inline-axis block-axis")?
+        .ClipMargin => {
+            let from = d.r.pick("padding-box content-box border-box")
+            let by = if d.r.is_done() { px(0.0) } else { d.length()? }
+            if from.is_none() { from = d.r.pick("padding-box content-box border-box") }
+            let l = d.k.add([.Word(from ?? 0), .Len(by)])
+            d.say(p, .List(l))
+        }
+        .BlockClamp => {
+            // The new form counts in every block; it is kept as a number below nothing.
+            let n = d.r.pick("none auto")
+            let v: f32 = if n.is_some() { 0.0 } else { std.f32.clamp(d.number()?, 1.0, 1.0e6) }
+            while d.r.pick("no-ellipsis auto -webkit-legacy collapse discard").is_some() {}
+            if d.r.tok.kind == .Text { d.r.next() }
+            d.say(.LineClamp, .Num(-v))
+        }
+        .LineClamp => { if d.r.word("none") { d.say(p, .Num(0.0)) } else { let v = d.number()?; d.say(p, .Num(std.f32.clamp(v, 1.0, 1.0e6))) } }
+        .VerticalAlign => {
+            if d.r.pick("baseline sub super top bottom middle text-top text-bottom -webkit-baseline-middle") is .Some(w) { d.say(p, .Word(if w == 8 { 5 } else { w })); return }
+            let l = d.length()?
+            d.say(p, .Len(l))
+        }
+        .DecoLine => d.decoration(false)?
+        .TextDecoration => d.decoration(true)?
+        .DecoStyle => { let w = if d.r.word("wavy") { 9u8 } else { picked(d.r.pick(LINES))? }; d.say(p, .Word(w)) }
+        .DecoThickness => { let l = if d.r.word("from-font") { AUTO } else { d.length_auto()? }; d.say(p, .Len(l)) }
+        .Content => { let v = d.content(mut a)?; d.say(p, v) }
+        .CounterReset | .CounterSet => { let v = d.counters(mut a, 0.0)?; d.say(p, v) }
+        .CounterIncrement => { let v = d.counters(mut a, 1.0)?; d.say(p, v) }
+        .TableLayout => d.word(p, "auto fixed")?
+        .BreakInside => d.word(p, "auto avoid avoid-column avoid-page avoid-region")?
+        .BreakBefore | .BreakAfter => d.word(p, "auto column all always page left right recto verso avoid avoid-page avoid-column avoid-region region")?
+        .Bidi => { if d.r.word("-webkit-isolate") { d.say(p, .Word(2)); return }; d.word(p, BIDI)? }
+        .ObjectFit => d.word(p, FIT)?
+        .ObjectPosition => { let at = d.position()?; let v = pair(mut d.k, at.0, at.1); d.say(p, v) }
+        .TransformOrigin => { let at = d.position()?; let _ = d.maybe(); let v = pair(mut d.k, at.0, at.1); d.say(p, v) }
+        .Transform => { let v = d.moves()?; d.say(p, v) }
+        .Translate => {
+            if d.r.word("none") { d.say(p, .Word(0)); return }
+            let x = d.length()?
+            let y = d.maybe() ?? Len {}
+            let _ = d.maybe()
+            let v = pair(mut d.k, x, y)
+            d.say(p, v)
+        }
+        .Scale => {
+            if d.r.word("none") { d.say(p, .Word(0)); return }
+            let x = d.number()?
+            // Shares count as numbers here.
+            let y = if d.r.is_done() { x } else { d.number()? }
+            if !d.r.is_done() { let _ = d.number()? }
+            let v = Val.List(d.k.add([Val.Num(x), Val.Num(y)]))
+            d.say(p, v)
+        }
+        .Rotate => { let v = if d.r.word("none") { 0.0f32 } else { angle(mut d.r, mut d.k)? }; d.say(p, .Num(v)) }
+        .ClipPath | .Clip => { let v = d.clip()?; d.say(p, v) }
+        .Appearance => { if d.r.tok.kind != .Ident { fail Wrong {} }; let none = d.r.is_word("none"); d.r.next(); d.say(p, flag(none)) }
+        .ColumnCount => { if d.r.word("auto") { d.say(p, .Num(0.0)) } else { let v = d.number()?; d.say(p, .Num(std.f32.clamp(v, 1.0, 100.0))) } }
+        .Columns => {
+            let (n, w) = (0.0f32, AUTO)
+            if d.r.is_done() { fail Wrong {} }
+            while !d.r.is_done() {
+                if d.r.word("auto") { continue }
+                if d.r.plain_number() is .Some(v) { n = std.f32.clamp(v, 1.0, 100.0) } else { w = d.length()? }
+            }
+            d.say(.ColumnCount, .Num(n))
+            d.say(.ColumnWidth, .Len(w))
+        }
+        .AlignItems | .JustifyItems => { let w = d.items(if p == .JustifyItems { 2 } else { 0 })?; d.say(p, .Word(w)) }
+        .AlignSelf | .JustifySelf => { let w = d.items(if p == .JustifySelf { 3 } else { 1 })?; d.say(p, .Word(w)) }
+        .AlignContent | .JustifyContent => { let w = d.spread()?; d.say(p, .Word(w)) }
+        .PlaceItems => d.two(.AlignItems, .JustifyItems, 5)?
+        .PlaceSelf => d.two(.AlignSelf, .JustifySelf, 6)?
+        .PlaceContent => d.two(.AlignContent, .JustifyContent, 7)?
+        .RowGap | .ColumnGap => { let l = d.size_auto()?; d.say(p, .Len(if l.unit == .Auto { px(0.0) } else { l })) }
+        .Gap => {
+            let y = d.length_auto()?
+            let x = if d.r.is_done() { y } else { d.length_auto()? }
+            d.say(.RowGap, .Len(if y.unit == .Auto { px(0.0) } else { y }))
+            d.say(.ColumnGap, .Len(if x.unit == .Auto { px(0.0) } else { x }))
+        }
+        .Order => { let v = d.number()?; if v != std.f32.floor(v) { fail Wrong {} }; d.say(p, .Num(std.f32.clamp(v, -1.0e6, 1.0e6))) }
+        .FlexDirection => d.word(p, "row row-reverse column column-reverse")?
+        .FlexWrap => d.word(p, "nowrap wrap wrap-reverse")?
+        .FlexFlow => {
+            let (way, wrap) = (0u8, 0u8)
+            if d.r.is_done() { fail Wrong {} }
+            while !d.r.is_done() { if d.r.pick("row row-reverse column column-reverse") is .Some(w) { way = w } else { wrap = picked(d.r.pick("nowrap wrap wrap-reverse"))? } }
+            d.say(.FlexDirection, .Word(way))
+            d.say(.FlexWrap, .Word(wrap))
+        }
+        .FlexGrow | .FlexShrink => { let v = d.number()?; d.say(p, .Num(std.f32.max(v, 0.0))) }
+        .FlexBasis => { let v = d.basis()?; d.say(p, v) }
+        .Flex => d.flex()?
+        .GridColumns | .GridRows => { let v = d.tracks(mut a)?; d.say(p, v) }
+        .GridAutoColumns | .GridAutoRows => { let v = d.track_sizes()?; d.say(p, v) }
+        .GridAutoFlow => { let w = d.grid_flow()?; d.say(p, .Word(w)) }
+        .GridAreas => { let v = d.areas(mut a)?; d.say(p, v) }
+        .GridTemplate | .GridWhole => d.grid(mut a)?
+        .GridRowStart | .GridRowEnd | .GridColumnStart | .GridColumnEnd => { let v = d.grid_place(mut a)?; d.say(p, v) }
+        .GridRow | .GridColumn => {
+            let x = d.grid_place(mut a)?
+            let y = if d.r.sign('/') { d.grid_place(mut a)? } else { d.place_end(x) }
+            d.say(if p == .GridRow { .GridRowStart } else { .GridColumnStart }, x)
+            d.say(if p == .GridRow { .GridRowEnd } else { .GridColumnEnd }, y)
+        }
+        .GridArea => {
+            let v: [Val; 4] = [d.grid_place(mut a)?, Val.Unset, Val.Unset, Val.Unset]
+            let n: u64 = 1
+            while n < 4 && d.r.sign('/') { v[n] = d.grid_place(mut a)?; n += 1 }
+            if n < 2 { v[1] = d.place_end(v[0]) }
+            if n < 3 { v[2] = d.place_end(v[0]) }
+            if n < 4 { v[3] = d.place_end(v[1]) }
+            d.say(.GridRowStart, v[0])
+            d.say(.GridColumnStart, v[1])
+            d.say(.GridRowEnd, v[2])
+            d.say(.GridColumnEnd, v[3])
+        }
+        .ContainerType => { let w = picked(d.r.pick("normal inline-size size scroll-state"))?; d.say(p, .Word(if w == 3 { 0 } else { w })) }
+        .ContainerName => { let v = d.names(mut a); d.say(p, v) }
+        .Container => {
+            let v = d.names(mut a)
+            let w = if d.r.sign('/') { picked(d.r.pick("normal inline-size size"))? } else { 0u8 }
+            d.say(.ContainerName, v)
+            d.say(.ContainerType, .Word(w))
+        }
+        .Font => d.font(mut a)?
+        .AnimName | .AnimTime | .AnimDelay | .AnimTimes | .AnimWay | .AnimFill | .AnimEase | .AnimState | .TransProp | .TransTime | .TransDelay | .TransEase => d.each_move(p, mut a)?
+        .Animation => { d.animation(mut a)?; for q in [Prop.AnimLine, .RangeFrom, .RangeTo] { d.say(q, .Word(0)) } }
+        .AnimLine | .RangeFrom | .RangeTo => {
+            let all: Vec<Val> = []
+            loop {
+                all.push(if p == .AnimLine { d.timeline(mut a)? } else { d.range_edge(p == .RangeTo)?.0 })
+                if !d.r.sign(',') { break }
+                if all.len() > 200 { fail Wrong {} }
+            }
+            let v = Val.List(d.k.add(all.view_of()))
+            d.say(p, v)
+        }
+        .ViewLine | .ScrollLine | .LineScope => {
+            // Names that other animations may follow, each with its axis.
+            if d.r.word("none") { d.say(p, .Word(0)); return }
+            let all: Vec<Val> = []
+            loop {
+                if d.r.tok.kind != .Ident || d.r.text().len < 3 || d.r.text()[0] != '-' || d.r.text()[1] != '-' { fail Wrong {} }
+                all.push(Val.Text(a.add(d.r.text())))
+                d.r.next()
+                let (axis, inset) = (Val.Word(0), Val.Word(0))
+                while p != .LineScope && !d.r.is_done() && !d.r.is_sign(',') {
+                    if d.r.pick("block inline y x") is .Some(w) { axis = .Word(w % 2); continue }
+                    if p != .ViewLine { fail Wrong {} }
+                    let from = d.length_auto()?
+                    let to = if d.r.is_done() || d.r.is_sign(',') || d.r.tok.kind == .Ident { from } else { d.length_auto()? }
+                    inset = .List(d.k.add([Val.Len(from), Val.Len(to)]))
+                }
+                all.push(axis)
+                all.push(inset)
+                if !d.r.sign(',') { break }
+                if all.len() > 200 { fail Wrong {} }
+            }
+            let v = Val.List(d.k.add(all.view_of()))
+            d.say(p, v)
+        }
+        .LineInset => {
+            let from = d.length_auto()?
+            let to = if d.r.is_done() || d.r.is_sign(',') { from } else { d.length_auto()? }
+            while !d.r.is_done() { d.r.skip() }
+            let v = Val.List(d.k.add([Val.Len(from), Val.Len(to)]))
+            d.say(p, v)
+        }
+        .AnimRange => {
+            let (from, to): (Vec<Val>, Vec<Val>) = ([], [])
+            loop {
+                let (a, whole) = d.range_edge(false)?
+                from.push(a)
+                // A name alone means all of it; anything else goes to the end.
+                let end = if !d.r.is_done() && !d.r.is_sign(',') { d.range_edge(true)?.0 } else if whole { d.edge_of(as_word(d.k.item(as_list(a), 0)), Len { unit: .P, v: 1.0 }) } else { d.edge_of(0, Len { unit: .P, v: 1.0 }) }
+                to.push(end)
+                if !d.r.sign(',') { break }
+                if from.len() > 200 { fail Wrong {} }
+            }
+            let (v, w) = (Val.List(d.k.add(from.view_of())), Val.List(d.k.add(to.view_of())))
+            d.say(.RangeFrom, v)
+            d.say(.RangeTo, w)
+        }
+        .Transition => d.transition(mut a)?
+        .All => fail Wrong {}
+    }
+}
+
+fn Desk.names(mut d: Desk, mut a: looks.atoms.Atoms) -> Val {
+    let all: Vec<Val> = []
+    while d.r.tok.kind == .Ident && all.len() < 50 { if !d.r.is_word("none") { all.push(Val.Text(a.add(d.r.text()))) }; d.r.next() }
+    if all.len() == 0 { .Word(0) } else { .List(d.k.add(all.view_of())) }
+}
+
+/// The picture before items: an address, or none. Gradients are not drawn there.
+fn Desk.list_image(mut d: Desk, mut a: looks.atoms.Atoms) -> Val fails { Wrong } {
+    let v = d.image(mut a)?
+    if v is .List(n) { if d.k.item(n, 0) == Val.Word(PIC_ADDRESS) { return d.k.item(n, 1) } }
+    .Word(0)
+}

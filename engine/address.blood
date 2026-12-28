@@ -1,0 +1,168 @@
+/// Web addresses, read the way browsers read them: people write spaces, umlauts and backslashes.
+namespace owl.address
+
+/// Something to tell the agent as an error.
+/// `chrome`: it is a script, which Chrome could run.
+@derive(Eq, Show)
+pub struct Say { pub text: str, pub chrome: bool = false }
+
+/// Longest address that is followed.
+const LONGEST: u64 = 16000
+
+/// Ports that browsers do not open, because other programs than web servers listen there: https://fetch.spec.whatwg.org/#port-blocking
+const BLOCKED: [u64; 82] = [1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+    389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]
+
+priv fn is_scheme(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.' }
+
+/// The part before the first colon when it can be a scheme, in small letters.
+pub fn scheme(text: str) -> str {
+    if text.len() == 0 || !std.text.is_ascii_alpha(text.byte(0)) { return "" }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ':' { return std.text.ascii_lower_str(text[0..i].clone()) }
+        if !is_scheme(b) { return "" }
+    }
+    ""
+}
+
+/// Without line breaks and tabs, and without spaces at the ends.
+priv fn strip(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = text
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && b[from] <= ' ' { from += 1 }
+    while to > from && b[to - 1] <= ' ' { to -= 1 }
+    for i in from..to { if b[i] != '\n' && b[i] != '\r' && b[i] != '\t' { out.push_byte(b[i]) } }
+    out.into_str_lossy()
+}
+
+/// The beginning of an address of another kind, for an error. A stranger wrote it, so it ends where words could begin.
+priv fn shown(t: str) -> str {
+    let n: u64 = 0
+    let others = b":/?#@.-_~%&=+,"
+    while n < t.len() && n < 80 && (std.text.is_ascii_alnum(t.byte(n)) || std.bytes.find_byte(others, 0, others.len(), t.byte(n)) < others.len()) { n += 1 }
+    t[0..n].clone()
+}
+
+/// What `text` on a page at `base` leads to, as https://url.spec.whatwg.org/ says. Only http and https.
+pub fn join(base: str, text: str) -> str fails { Say } {
+    let t = strip(text)
+    if t.len() > LONGEST { fail Say { text: "this address is too long" } }
+    let kind = scheme(t)
+    if kind == "javascript" { fail Say { text: "this link runs a script, which needs the Chrome engine", chrome: true } }
+    if kind.len() > 0 && kind != "http" && kind != "https" { fail Say { text: "this leads to another program, not to a web page: ${shown(t)}" } }
+    if kind.len() == 0 && base.len() == 0 { fail Say { text: "not an address" } }
+    let u = if base.len() == 0 { std.url.parse(t) catch { _ => fail Say { text: "not an address" } } } else { std.url.resolve(base, t) catch { _ => fail Say { text: "not an address" } } }
+    if u.userinfo.len() > 0 { fail Say { text: "an address with a name or password in it is not opened" } }
+    if u.port is .Some(n) {
+        if n == 0 { fail Say { text: "not an address" } }
+        for b in BLOCKED { if n.to_u64() == b { fail Say { text: "port $n is not for web pages, so browsers and this engine do not open it" } } }
+    }
+    // Letters outside ASCII become three times as long.
+    let out = u.href()
+    if out.len() > LONGEST { fail Say { text: "this address is too long" } }
+    out
+}
+
+/// What an agent wrote, as an address.
+pub fn typed(text: str) -> str fails { Say } {
+    let t = strip(text)
+    let kind = scheme(t)
+    if kind != "http" && kind != "https" {
+        // `localhost:3000` has no scheme either.
+        let after: u8 = if kind.len() > 0 && kind.len() + 1 < t.len() { t.byte(kind.len() + 1) } else { 0 }
+        if kind.len() > 0 && !std.text.is_ascii_digit(after) { fail Say { text: "only http and https addresses can be opened" } }
+        // Only this computer and addresses of numbers do without TLS. `1password.com` is neither.
+        let end: u64 = 0
+        while end < t.len() && t.byte(end) != '/' && t.byte(end) != '\\' && t.byte(end) != '?' && t.byte(end) != '#' && (t.byte(end) != ':' || t.starts_with("[")) { end += 1 }
+        let name = std.text.ascii_lower_str(t[0..end].clone())
+        let local = name == "localhost" || name.ends_with(".localhost") || is_ip(name)
+        if t.contains(" ") || !(local || t.contains(".")) || t.starts_with(".") || t.starts_with("/") { fail Say { text: "not an address: give one like https://example.com" } }
+        t = if local { "http://$t" } else { "https://$t" }
+    }
+    join("", t)?
+}
+
+/// The name of the computer, without its port.
+pub fn host_of(url: str) -> str {
+    let u = std.url.parse(url) catch { _ => return "" }
+    u.host.clone()
+}
+
+/// The part that is asked for, as cookies need it.
+pub fn path_of(url: str) -> str {
+    let u = std.url.parse(url) catch { _ => return "/" }
+    if u.path.len() == 0 { "/" } else { u.path.clone() }
+}
+
+pub fn origin(url: str) -> str {
+    let u = std.url.parse(url) catch { _ => return "" }
+    u.origin()
+}
+
+/// Without what comes after `#`.
+pub fn whole(url: str) -> str {
+    let at = url.find("#") catch { _ => return url.clone() }
+    url[0..at].clone()
+}
+
+/// Is there such a line in the list of shared endings?
+priv fn is_listed(rule: str) -> bool {
+    let all: [u8] = owl.suffixes.LIST
+    let key: [u8] = rule
+    let from: u64 = 0
+    let to = all.len()
+    while from < to {
+        // The line around the middle.
+        let start = (from + to) / 2
+        while start > from && all[start - 1] != '\n' { start -= 1 }
+        let end = std.bytes.find_byte(all, start, to, '\n')
+        let i: u64 = 0
+        while i < key.len() && start + i < end && key[i] == all[start + i] { i += 1 }
+        if i == key.len() && start + i == end { return true }
+        if i == key.len() || (start + i < end && key[i] < all[start + i]) { to = start } else { from = std.num.min(end + 1, to) }
+    }
+    false
+}
+
+/// A name may end with a dot, which changes nothing about whose it is.
+priv fn undotted(name: str) -> str { if name.ends_with(".") { name[0..name.len() - 1].clone() } else { name.clone() } }
+
+/// True for an ending such as `com`, `co.uk` or `github.io`, which belongs to nobody alone.
+pub fn is_shared(name: str) -> bool {
+    let n = undotted(name)
+    let dot = n.find(".") catch { _ => return true }
+    if is_listed("!$n") { return false }
+    is_listed(n) || is_listed("*${n[dot..n.len()]}")
+}
+
+/// An address of numbers instead of a name. As in browsers, only the last part decides.
+pub fn is_ip(name: str) -> bool {
+    if name.contains(":") { return true }
+    let parts = name.split(".")
+    let last = parts[parts.len() - 1]
+    let bytes: [u8] = last
+    for b in bytes { if !std.text.is_ascii_digit(b) { return last.starts_with("0x") } }
+    last.len() > 0
+}
+
+/// The part of a name that one owner has: `example.co.uk` for `shop.example.co.uk`.
+pub fn owner(name: str) -> str {
+    if is_ip(name) { return name.clone() }
+    let own = undotted(name)
+    let rest = own.clone()
+    // The longest shared ending counts, and one part more is the owner.
+    while !is_shared(rest) {
+        own = rest.clone()
+        rest = rest[(rest.find(".") ?? 0) + 1..rest.len()].clone()
+    }
+    own
+}
+
+/// Does one owner have both addresses, whatever their scheme?
+pub fn same_owner(a: str, b: str) -> bool { owner(host_of(a)) == owner(host_of(b)) }
+
+/// Do both belong to the same site, as cookies see it?
+pub fn same_site(a: str, b: str) -> bool { scheme(a) == scheme(b) && same_owner(a, b) }

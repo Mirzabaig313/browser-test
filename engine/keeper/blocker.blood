@@ -1,0 +1,78 @@
+/// Refuses requests for advertising and trackers, when the agent wants that. It knows only names of hosts, never what a page is.
+///
+/// A name in the list stands for all names below it, too. Only the exact endings of a name are looked up, so the length of the list costs nothing.
+namespace owl.keeper.blocker
+
+/// Names in a list, and bytes of its file.
+const MOST: u64 = 1_000_000
+pub const FILE: u64 = 32_000_000
+
+pub struct Blocker {
+    names: std.SecureMap<str, bool>
+    /// Websites whose pages may ask for everything.
+    free: Vec<str>
+}
+
+pub struct Wrong { pub text: str }
+
+/// The name of a host as it is compared: in small letters, without the dot that may stand at its end.
+priv fn bare(host: str) -> str {
+    let n = host.len()
+    while n > 0 && host.byte(n - 1) == '.' { n -= 1 }
+    std.text.ascii_lower_str(host[0..n].clone())
+}
+
+/// A name as a list has it. `.None`: it is none.
+fn name_of(word: str) -> Option<str> {
+    if word.len() == 0 || word.len() > 253 { return .None }
+    let bytes: [u8] = word
+    for b in bytes { if b == '/' || b == ':' || b == '@' || b == '?' || b == '#' || b == '*' || b == '%' || b == '[' || b == ']' || b == '\\' || b <= ' ' { return .None } }
+    let u = std.url.parse("http://$word/") catch { _ => return .None }
+    let n = bare(u.host)
+    // One part alone is no host of the internet.
+    if n.len() == 0 || !n.contains(".") || n.contains("..") || n.starts_with(".") { return .None }
+    .Some(n)
+}
+
+/// Reads a list: one name on each line, and what comes after a `#` is for people. A list with a fault is refused, and not used in parts.
+pub fn read(list: str, free: Vec<str>) -> Blocker needs { std.sys.Random } fails { Wrong } {
+    let names: std.SecureMap<str, bool> = std.SecureMap.new() catch { _ => fail Wrong { text: "the system gives no random numbers" } }
+    let row: u64 = 0
+    for line in list.split("\n") {
+        row += 1
+        let word = line[0..line.find("#") ?? line.len()].trim()
+        if word.len() == 0 { continue }
+        let .Some(n) = name_of(word) else { fail Wrong { text: "line $row is not the name of a host: ${owl.keeper.rules.cut(word, 60)}" } }
+        // `co.uk` or `github.io` would take all websites below it.
+        if owl.address.is_shared(n) { fail Wrong { text: "line $row would refuse the websites of many: $n" } }
+        if names.len() >= MOST { fail Wrong { text: "more than $MOST names" } }
+        let _ = names.ensure_str(n, true)
+    }
+    let own: Vec<str> = []
+    for f in free {
+        let .Some(n) = name_of(f) else { fail Wrong { text: "${owl.keeper.rules.cut(f, 60)} is not the name of a website" } }
+        own.push(owl.address.owner(n))
+    }
+    Blocker { names, free: own }
+}
+
+pub fn Blocker.len(b: Blocker) -> u64 { b.names.len() }
+
+/// Is this host in the list, or below one that is?
+pub fn Blocker.has(b: Blocker, host: str) -> bool {
+    let h = bare(host)
+    if owl.address.is_ip(h) { return b.names.contains_str(h) }
+    let at: u64 = 0
+    while at < h.len() {
+        if b.names.contains_str(h[at..h.len()]) { return true }
+        at += (h[at..h.len()].find(".") ?? (h.len() - at)) + 1
+    }
+    false
+}
+
+/// Must a page of the first host not ask the second one? The website of the page itself is never refused.
+pub fn Blocker.refuses(b: Blocker, page: str, host: str) -> bool {
+    let own = owl.address.owner(bare(page))
+    if own == owl.address.owner(bare(host)) || b.free.contains(own) { return false }
+    b.has(host)
+}

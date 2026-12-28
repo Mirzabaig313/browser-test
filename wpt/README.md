@@ -7,6 +7,9 @@
 - **The measure is Chromium.** For each page, the tests are counted that Chromium has there. When another browser stops in the middle, the rest counts as not passed.
 - **A page has 10 seconds, or 60 when WPT says that it is a long one**, and a few more for loading. After a page without a result the browser is started anew.
 
+- **The same kind of computer for all.** The usual choice is a Mac with an Apple chip (three processors), because the Owl engine runs on nothing else yet.
+- **The Owl engine** is made by the people who made this benchmark, and its source is in [`engine/`](../engine). It has no DevTools protocol, so [`owl-engine.mjs`](owl-engine.mjs) drives it in its own way: one start of the program for each page. The others stay open from page to page. It has the same tests, the same server, the same time and the same table.
+
 ## Which tests
 
 `dom`, `html/dom`, `html/semantics/scripting-1`, `custom-elements`, `shadow-dom`, `url`, `encoding`, `fetch/api`, `FileAPI` and `xhr`: what a program needs that reads pages and runs their scripts. This choice was made by the people who make Owl Headless. Layout, pictures, sound, devices and 3D are not in it, so **this is no score for a whole browser**, and other folders can be given when a run is started.

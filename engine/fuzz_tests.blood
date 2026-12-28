@@ -1,0 +1,38 @@
+/// Random letters and parts of pages for the functions that read what strangers wrote: `blood test fuzz_tests.blood --fuzz 60s`.
+/// The reader of HTML cannot run in the machine that this needs. It, whole visits and many more cases are in checks/fuzz.py.
+namespace owl.fuzz_tests
+
+const BITS: [str; 63] = ["a", "ü", "€", "😀", "\u{0}", "\u{301}", " ", "\n", "\t", "/", "//", "\\", ":", "?", "#", "@", "%", "%C3", ";", "=", ",", "\"", "'", "&", "&amp;", "&#xD800;", "[", "]", "[1", "<", ">", "</", "<!--", "-->", "http:", "https://", "javascript:", "tel:", "a.example", "[::1]", "xn--", ":99999", "charset=", "url=", "<a href=", "<input name=", "<input type=radio checked name=", "<form action=", "<select><option>", "<button>", "<label for=", "<p id=", "<b aria-labelledby=", "<fieldset disabled>", "<legend>", "<pre>", "<title>", "<table><tr><td>", "<template shadowrootmode=open><slot>", "Max-Age=", "Domain=", "Expires=", "owl-engine:"]
+
+fn text(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(24) { out.push(BITS[t.pick(63)]) }
+    out
+}
+
+test "any address" (seed: u64, mut t: std.Tape) {
+    let a = text(mut t)
+    let base = owl.address.typed(a) catch { _ => "https://a.example/x?y#z" }
+    let u = owl.address.join(base, text(mut t)) catch { _ => "" }
+    if u.len() > 0 {
+        assert u.starts_with("http") && owl.address.host_of(u).len() > 0
+        let again = owl.address.join("", u) catch { _ => "" }
+        assert again == u
+    }
+}
+
+test "any header" (seed: u64, mut t: std.Tape) {
+    let a = text(mut t)
+    let n = owl.net.Net {}
+    n.keep("https://shop.a.example/x/y", a, 1)
+    n.secure("https://a.example/", a, 1)
+    let to = owl.browser.refresh_to(a)
+    assert to.len() <= a.len() && n.jar.kept.len() <= 1
+    assert owl.net.plain_word(a).len() <= 80 && !owl.net.policy_of(a, "origin").contains(" ")
+}
+
+test "any text" (seed: u64, mut t: std.Tape) {
+    let a = owl.page.tidy(text(mut t))
+    assert !a.contains("\n") && !a.contains("  ") && !a.contains("[1")
+    assert owl.page.cut(a, t.pick(20)).char_count() <= 20
+}

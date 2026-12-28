@@ -1,0 +1,68 @@
+/// The numbers of links, buttons and fields on a picture, so that an agent can click what it sees. They are drawn on the finished points, not on
+/// the page, with digits of our own: no font has to be there, and none of the page can change them.
+namespace owl.world.marks
+
+/// Six columns and nine rows for each digit, the left column is the highest bit.
+const DIGITS: [u8; 90] = [
+    30, 51, 51, 51, 51, 51, 51, 51, 30, 12, 28, 60, 12, 12, 12, 12, 12, 63, 30, 51, 3, 3, 6, 12, 24, 48, 63, 30, 51, 3, 3, 14, 3, 3, 51, 30, 6, 14, 30, 54, 54, 63, 6, 6, 6,
+    63, 48, 48, 62, 3, 3, 3, 51, 30, 30, 51, 48, 48, 62, 51, 51, 51, 30, 63, 3, 3, 6, 6, 12, 12, 24, 24, 30, 51, 51, 51, 30, 51, 51, 51, 30, 30, 51, 51, 51, 31, 3, 3, 51, 30,
+]
+const HIGH: i32 = 13
+const BLACK: u32 = 0xff000000
+/// Red, green, blue from the lowest byte on.
+const YELLOW: u32 = 0xff4de1ff
+
+@derive(Copy)
+pub struct Label { number: u32, x: i32, y: i32, w: i32, size: i32 }
+
+fn digits(n: u32) -> i32 { let k = 1i32; let x = n / 10; while x > 0 { k += 1; x /= 10 }; k }
+
+/// Does it lie on one of these other items? What the item itself, `own`, stands in does not count.
+pub fn Label.covers(l: Label, boxes: [[i32; 4]], own: [i32; 4]) -> bool {
+    let (x1, y1) = (l.x + l.w, l.y + HIGH * l.size)
+    for b in boxes {
+        if b[0] <= own[0] && b[1] <= own[1] && b[2] >= own[2] && b[3] >= own[3] { continue }
+        if l.x < b[2] && b[0] < x1 && l.y < b[3] && b[1] < y1 { return true }
+    }
+    false
+}
+
+/// A place beside or on the box from `x0`, `y0` to `x1`, `y1` that no other number has. None: there is no room. It covers none of `boxes`, the other items,
+/// when that can be done.
+/// `size`: how many points of the picture each point of a digit takes, 1 or more.
+pub fn place(others: [Label], boxes: [[i32; 4]], number: u32, x0: i32, y0: i32, x1: i32, y1: i32, wide: i32, high: i32, size: i32) -> Option<Label> {
+    let w = (digits(number) * 7 + 5) * size
+    let tall = HIGH * size
+    let second: Option<Label> = .None
+    for (x, y) in [(x0 - w, y0), (x0, y0 - tall), (x1, y0), (x0, y1), (x1 - w, y0 - tall), (x1 - w, y1), (x0 - w, y1 - tall), (x1, y1 - tall), (x0 - w, y0 - tall), (x1, y0 - tall), (x0 - w, y1), (x1, y1), ((x0 + x1 - w) / 2, y0 - tall), ((x0 + x1 - w) / 2, y1), (x0, y0), (x1 - w, y0), (x0, y1 - tall), (x1 - w, y1 - tall)] {
+        if x < 0 || y < 0 || x + w > wide || y + tall > high { continue }
+        let free = true
+        for o in others { if x < o.x + o.w && o.x < x + w && y < o.y + tall && o.y < y + tall { free = false; break } }
+        if !free { continue }
+        let l = Label { number, x, y, w, size }
+        if !l.covers(boxes, [x0, y0, x1, y1]) { return .Some(l) }
+        if second is .None { second = .Some(l) }
+    }
+    second
+}
+
+/// Paints what of it lies in the rows from `top` to `end`, which `points` has. It lies inside of the picture, `place` has seen to that.
+pub fn Label.paint(l: Label, mut points: [u32], wide: i32, top: i32, end: i32) {
+    for y in std.num.max(l.y, top)..std.num.min(l.y + HIGH * l.size, end) {
+        let row = (y - l.y) / l.size
+        for x in 0..l.w {
+            let at = x / l.size
+            let edge = row == 0 || row == HIGH - 1 || at == 0 || at == l.w / l.size - 1
+            points[((y - top) * wide + l.x + x).to_u64()] = if edge || l.is_ink(at - 3, row - 2) { BLACK } else { YELLOW }
+        }
+    }
+}
+fn Label.is_ink(l: Label, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || y > 8 || x % 7 == 6 { return false }
+    let all = digits(l.number)
+    let k = x / 7
+    if k >= all { return false }
+    let n = l.number
+    for _ in 0..all - 1 - k { n /= 10 }
+    DIGITS[((n % 10) * 9).to_u64() + y.to_u64()] >> (5 - x % 7).to_u8() & 1 != 0
+}

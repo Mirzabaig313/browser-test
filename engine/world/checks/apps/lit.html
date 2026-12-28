@@ -1,0 +1,16 @@
+<!doctype html><title>Lit</title><shop-list></shop-list>
+<script type="module">
+import { LitElement, html } from '/fw/lit.js';
+class ShopList extends LitElement {
+  static properties = { items: { state: true }, text: { state: true }, big: { state: true } };
+  constructor() { super(); this.items = null; this.text = ''; this.big = false; }
+  connectedCallback() { super.connectedCallback(); fetch('/api/items').then((r) => r.json()).then((x) => { this.items = x; }); }
+  async add(e) { e.preventDefault(); this.items = [...this.items, await (await fetch('/api/add', { method: 'POST', body: JSON.stringify({ name: this.text }) })).json()]; this.text = ''; }
+  render() {
+    if (!this.items) return html`<p>Loading</p>`;
+    return html`<h1>Shopping</h1><ul>${this.items.map((x) => html`<li>${this.big ? x.name.toUpperCase() : x.name}</li>`)}</ul><p>${this.items.length} things</p>
+      <form @submit=${this.add}><label>New thing <input .value=${this.text} @input=${(e) => { this.text = e.target.value; }}></label><button ?disabled=${!this.text}>Add</button></form><label><input type="checkbox" .checked=${this.big} @change=${(e) => { this.big = e.target.checked; }}>Large letters</label>`;
+  }
+}
+customElements.define('shop-list', ShopList);
+</script>

@@ -1,0 +1,280 @@
+/// Clicking and typing, as far as a page needs no scripts for them.
+namespace owl.page
+
+/// What a click or a typed text leads to.
+pub enum Deed {
+    /// The page has changed, or not even that.
+    Stay
+    Go { url: str, post: Option<(str, Vec<u8>)>, tab: bool }
+    /// It cannot be done here. `chrome` when Chrome could.
+    No { why: str, chrome: bool }
+}
+
+const SCRIPTS: str = "this does something by a script, which needs the Chrome engine"
+
+priv fn refuse(why: str) -> Deed { .No { why: why.clone(), chrome: false } }
+
+priv fn Page.nth(p: Page, n: u32) -> u64 { p.controls.find_index({ x => x == n }) ?? p.controls.len() }
+
+/// Keeps what was typed, for when the page is loaded again. Passwords are not kept.
+priv fn Page.note(mut p: Page, n: u32, value: str) {
+    p.touched = true
+    let nth = p.nth(n)
+    if nth >= p.controls.len() || (p.d.is_named(n, "input") && p.type_of(n) == "password") { return }
+    p.typed.retain({ t => t.nth != nth })
+    p.typed.push(Typed { nth, name: p.attr(n, "name"), value: value.clone() })
+}
+
+priv fn Page.is_off(p: Page, n: u32) -> bool {
+    if p.d.has_attribute(n, "disabled") { return true }
+    let below = n
+    let up = p.d.parent(n)
+    while up != 0 {
+        // What is in the first legend of a group stays usable.
+        if p.d.is_named(up, "fieldset") && p.d.has_attribute(up, "disabled") && !(p.d.is_named(below, "legend") && (p.legends.get_cloned(up) ?? 0) == below) { return true }
+        below = up
+        up = p.d.parent(up)
+    }
+    false
+}
+
+/// The form of a field, or 0.
+pub fn Page.form_of(p: Page, n: u32) -> u32 { p.belongs.get_cloned(n) ?? 0 }
+
+/// The form around a field without a `form` of its own. `closed` has forms that the parser closed at once.
+pub fn Page.form_around(p: Page, n: u32, closed: std.Map<u32, u32>) -> u32 {
+    let last: u32 = 0
+    let up = p.d.parent(n)
+    while up != 0 {
+        if p.d.is_named(up, "form") { return up }
+        if closed.get_cloned(up) is .Some(f) && f > last { last = f }
+        up = p.d.parent(up)
+    }
+    last
+}
+
+/// Does this control need a script? Outside a form nothing else can use it. A form that names no address is meant for a script too:
+/// sent by us, what is in it, perhaps a password, would become part of an address.
+priv fn Page.is_scripted(p: Page, n: u32) -> bool {
+    for k in ["onclick", "onchange", "oninput", "onkeydown", "onkeyup", "onkeypress"] { if p.d.has_attribute(n, k) { return true } }
+    let form = p.form_of(n)
+    if form == 0 { return p.live }
+    p.d.has_attribute(form, "onsubmit") || (p.live && p.way(form, n, "action").trim().len() == 0 && !p.way(form, n, "method").trim().eq_ignore_ascii_case("post"))
+}
+
+priv fn Page.set_on(mut p: Page, n: u32, on: bool) {
+    if on { p.d.set_attribute(n, "checked", "") } else { p.d.remove_attribute(n, "checked") }
+}
+
+/// Ticks a field. Of several with one name only one stays chosen.
+priv fn Page.tick(mut p: Page, n: u32, on: bool) {
+    if p.type_of(n) == "radio" && on {
+        let name = p.attr(n, "name")
+        let form = p.form_of(n)
+        let all = p.controls.clone()
+        for c in all {
+            if c != n && name.len() > 0 && p.d.is_named(c, "input") && p.type_of(c) == "radio" && p.d.has_attribute(c, "checked") && p.attr(c, "name") == name && p.form_of(c) == form { p.set_on(c, false) }
+        }
+    }
+    p.set_on(n, on)
+    // Not the others: they go off again when this one goes on.
+    p.note(n, if on { "on" } else { "off" })
+}
+
+priv fn push_part(mut out: std.bytes.Bytes, mark: str, name: str, value: str, file: bool) {
+    let safe = breaks(name).replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+    out.push_str("--$mark\r\nContent-Disposition: form-data; name=\"$safe\"")
+    if file { out.push_str("; filename=\"\"\r\nContent-Type: application/octet-stream") }
+    out.push_str("\r\n\r\n$value\r\n")
+}
+
+/// Line breaks as forms send them.
+priv fn breaks(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n") }
+
+/// Name and value of all that a form sends. The last tells a file, of which there is never one.
+priv fn Page.fields(p: Page, form: u32, button: u32) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    for n in p.controls {
+        if p.form_of(n) != form || p.is_off(n) { continue }
+        let name = p.attr(n, "name")
+        let tag = p.d.name(n)
+        if tag == "select" {
+            if name.len() == 0 { continue }
+            for o in p.chosen(n) { if !p.d.has_attribute(o, "disabled") { out.push((name.clone(), p.d.attribute(o, "value") ?? p.inner(o), false)) } }
+            continue
+        }
+        if tag == "textarea" { if name.len() > 0 { out.push((name, breaks(p.value(n)), false)) }; continue }
+        if tag == "button" { if n == button && name.len() > 0 { out.push((name, p.value(n), false)) }; continue }
+        match p.type_of(n) {
+            "image" => if n == button {
+                let dot = if name.len() > 0 { "$name." } else { "" }
+                out.push(("${dot}x", "0", false))
+                out.push(("${dot}y", "0", false))
+            }
+            "submit" => if n == button && name.len() > 0 { out.push((name, p.d.attribute(n, "value") ?? "Submit", false)) }
+            "button" | "reset" => ()
+            "checkbox" | "radio" => if name.len() > 0 && p.d.has_attribute(n, "checked") { out.push((name, p.d.attribute(n, "value") ?? "on", false)) }
+            "file" => if name.len() > 0 { out.push((name, "", true)) }
+            // The encoding, for those who ask. Forms always go as UTF-8.
+            "hidden" if name.eq_ignore_ascii_case("_charset_") => out.push((name, "UTF-8", false))
+            "hidden" => if name.len() > 0 { out.push((name, breaks(p.value(n)), false)) }
+            _ => if name.len() > 0 { out.push((name, p.value(n).replace("\n", "").replace("\r", ""), false)) }
+        }
+    }
+    out
+}
+
+/// How a form is sent: what its button says, or else what the form says.
+pub fn Page.way(p: Page, form: u32, button: u32, name: str) -> str {
+    if button != 0 && p.d.has_attribute(button, "form$name") { p.attr(button, "form$name") } else { p.attr(form, name) }
+}
+
+/// A form as it is sent. `mark` parts the fields of a long form.
+priv fn Page.send(p: Page, form: u32, button: u32, mark: str) -> Deed {
+    let method = std.text.ascii_lower_str(p.way(form, button, "method").trim())
+    if method == "dialog" { return .No { why: SCRIPTS.clone(), chrome: true } }
+    let action = p.way(form, button, "action")
+    let url = owl.address.join(if action.trim().len() == 0 { p.url } else { p.base }, action) catch { owl.address.Say { text, chrome } => return .No { why: text, chrome } }
+    let tab = p.way(form, button, "target").trim().eq_ignore_ascii_case("_blank")
+    let kind = std.text.ascii_lower_str(p.way(form, button, "enctype").trim())
+    let fields = p.fields(form, button)
+    if method == "post" && kind == "multipart/form-data" {
+        let out = std.bytes.Bytes.new()
+        for f in fields { push_part(mut out, mark, f.0, f.1, f.2) }
+        out.push_str("--$mark--\r\n")
+        return .Go { url, post: .Some(("multipart/form-data; boundary=$mark", out.into_vec())), tab }
+    }
+    if method == "post" && kind == "text/plain" {
+        let out = std.bytes.Bytes.new()
+        for f in fields { out.push_str("${breaks(f.0)}=${f.1}\r\n") }
+        return .Go { url, post: .Some(("text/plain", out.into_vec())), tab }
+    }
+    let line = ""
+    for f in fields {
+        if line.len() > 0 { line.push("&") }
+        std.url.encode_form(mut line, breaks(f.0))
+        line.push("=")
+        std.url.encode_form(mut line, f.1)
+    }
+    if method == "post" { return .Go { url, post: .Some(("application/x-www-form-urlencoded", std.bytes.of_str(line))), tab } }
+    // Forms without `method` are meant for a script. Without it a password would stand in the address, for all to read.
+    for c in p.controls {
+        if p.form_of(c) == form && p.d.is_named(c, "input") && p.type_of(c) == "password" && !p.is_off(c) && p.attr(c, "name").len() > 0 && p.value(c).len() > 0 {
+            return .No { why: "this form would put the password in the address, so it was not sent. A script has to send it, which needs the Chrome engine", chrome: true }
+        }
+    }
+    let start = owl.address.whole(url)
+    let at = start.find("?") ?? start.len()
+    .Go { url: "${start[0..at]}?$line", post: .None, tab }
+}
+
+/// The button that Return presses, or 0.
+priv fn Page.first_button(p: Page, form: u32) -> u32 {
+    for c in p.controls {
+        if p.form_of(c) == form && p.sends(c) { return c }
+    }
+    0
+}
+
+/// Is this a button that sends a form?
+pub fn Page.sends(p: Page, n: u32) -> bool {
+    let kind = if p.d.is_named(n, "button") { p.button_type(n) } else if p.d.is_named(n, "input") { p.type_of(n) } else { "" }
+    kind == "submit" || kind == "image"
+}
+
+priv fn Page.button_type(p: Page, n: u32) -> str {
+    let t = p.low(n, "type")
+    if t == "button" || t == "reset" { t } else { "submit" }
+}
+
+/// Clicks a numbered item.
+pub fn Page.click(mut p: Page, item: u64, mark: str) -> Deed {
+    let .Some(n) = p.items.get_cloned(item) else { return refuse("that item is no longer there: read the page again") }
+    let tag = p.d.name(n)
+    p.leave = p.policy.clone()
+    if p.is_off(n) { return refuse("this is disabled") }
+    if tag == "a" && p.d.has_attribute(n, "href") {
+        let url = owl.address.join(p.base, p.attr(n, "href")) catch { owl.address.Say { text, chrome } => return .No { why: text, chrome } }
+        // Such links are buttons.
+        let does = p.attr(n, "onclick")
+        if (p.live && p.attr(n, "href").trim() == "#") || does.contains("return false") || does.contains("preventDefault") { return .No { why: SCRIPTS.clone(), chrome: true } }
+        p.leave = if p.low(n, "rel").split(" ").contains("noreferrer") { "no-referrer" } else { owl.net.policy_of(p.attr(n, "referrerpolicy"), p.policy) }
+        return .Go { url, post: .None, tab: p.low(n, "target") == "_blank" }
+    }
+    if tag == "summary" {
+        let up = p.d.parent(n)
+        if !p.d.is_named(up, "details") { return .No { why: SCRIPTS.clone(), chrome: true } }
+        if p.d.has_attribute(up, "open") { p.d.remove_attribute(up, "open") } else { p.d.set_attribute(up, "open", "") }
+        return .Stay
+    }
+    if tag == "select" { return refuse("this is a choice: use type with the name of one") }
+    if tag == "textarea" { return .Stay }
+    let kind = if tag == "button" { p.button_type(n) } else if tag == "input" { p.type_of(n) } else { return .No { why: SCRIPTS.clone(), chrome: true } }
+    if kind != "file" && p.is_scripted(n) { return .No { why: SCRIPTS.clone(), chrome: true } }
+    match kind {
+        "checkbox" => { p.tick(n, !p.d.has_attribute(n, "checked")); .Stay }
+        "radio" => { p.tick(n, true); .Stay }
+        "submit" | "image" => {
+            let form = p.form_of(n)
+            if form == 0 { .No { why: SCRIPTS.clone(), chrome: true } } else { p.send(form, n, mark) }
+        }
+        "button" | "reset" => .No { why: SCRIPTS.clone(), chrome: true }
+        "file" => refuse("this engine cannot give files to a page")
+        _ => .Stay
+    }
+}
+
+/// Puts text in a control. Gives why it could not.
+priv fn Page.put(mut p: Page, n: u32, text: str) -> str {
+    let tag = p.d.name(n)
+    if tag == "select" {
+        let all = p.options(n)
+        let found: u32 = 0
+        for o in all { if found == 0 && (p.inner(o) == tidy(text) || p.d.attribute(o, "value") is .Some(v) && v == text) { found = o } }
+        if found == 0 { return "no such choice" }
+        for o in all { p.d.remove_attribute(o, "selected") }
+        p.d.set_attribute(found, "selected", "")
+    } else if tag == "textarea" { p.d.set_text_content(n, text) } else if tag == "input" {
+        let kind = p.type_of(n)
+        match kind {
+            "checkbox" | "radio" => {
+                if text != "on" && text != "off" { return "this is a tick: click it, or type on or off" }
+                p.tick(n, text == "on")
+                return ""
+            }
+            "submit" | "button" | "reset" | "image" => return "not a field"
+            "file" => return "this engine cannot give files to a page"
+            _ => p.d.set_attribute(n, "value", text.replace("\r", "").replace("\n", ""))
+        }
+    } else { return SCRIPTS.clone() }
+    p.note(n, text)
+    ""
+}
+
+/// Types in a numbered field, and sends its form when `submit`.
+pub fn Page.type_in(mut p: Page, item: u64, text: str, submit: bool, mark: str) -> Deed {
+    let .Some(n) = p.items.get_cloned(item) else { return refuse("that item is no longer there: read the page again") }
+    let tag = p.d.name(n)
+    p.leave = p.policy.clone()
+    if tag == "a" || tag == "button" || tag == "summary" { return refuse("not a field") }
+    if p.is_off(n) || p.d.has_attribute(n, "readonly") { return refuse("this field cannot be changed") }
+    // Said before anything is typed, or it would be lost on the way to Chrome.
+    if p.is_scripted(n) { return .No { why: SCRIPTS.clone(), chrome: true } }
+    let why = p.put(n, text)
+    if why.len() > 0 { return .No { chrome: why == SCRIPTS, why } }
+    // Return makes a new line there.
+    if !submit || tag == "textarea" { return .Stay }
+    let form = p.form_of(n)
+    if form == 0 { return .No { why: "the text is there, but this field has no form: a script would have to send it, which needs the Chrome engine", chrome: true } }
+    p.send(form, p.first_button(form), mark)
+}
+
+/// Brings back what was typed before, where the page is still the same.
+pub fn Page.again(mut p: Page, typed: Vec<Typed>) {
+    for t in typed {
+        if t.nth >= p.controls.len() { continue }
+        let n = p.controls[t.nth]
+        // A page can have put a hidden field there, where nobody would see the text.
+        if p.attr(n, "name") == t.name && !(p.d.is_named(n, "input") && p.type_of(n) == "hidden") { let _ = p.put(n, t.value) }
+    }
+}

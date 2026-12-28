@@ -1,0 +1,2 @@
+/// One for all, as page/ uses looks/, and marrow, the reader of HTML, lies in page/.
+Workspace { toolchain: "0.0.23", members: [".", "page", "page/marrow", "looks"] }

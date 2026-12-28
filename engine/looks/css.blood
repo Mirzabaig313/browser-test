@@ -1,0 +1,355 @@
+/// Cuts style sheets into words, numbers and signs, after "CSS Syntax Module Level 3".
+namespace looks.css
+
+@derive(Copy, Eq, Show)
+pub enum Piece { End, Ident, Func, At, Hash, Text, Url, Num, Percent, Dim, Open, Close, Sign, Bad }
+
+/// The piece that is read last.
+@derive(Copy)
+pub struct Token {
+    pub kind: Piece = .End
+    /// White space or a comment stood before it.
+    pub spaced: bool = false
+    /// For numbers: written without a dot or an exponent.
+    pub whole: bool = false
+    /// For numbers: written with + or -.
+    pub signed: bool = false
+    /// The sign, or the bracket.
+    pub c: u8 = 0
+    /// Its text or, for `Dim`, its unit has to be read from `plain`: there were escapes in it.
+    escaped: bool = false
+    pub num: f32 = 0.0
+    /// The text without quotes, `#`, `@` or `(`; for `Dim` the unit.
+    at: u64 = 0
+    end: u64 = 0
+    /// Where it begins in the source.
+    pub from: u64 = 0
+}
+
+/// Reads a source piece by piece. `tok` is the one to look at; `next` goes on.
+pub struct Reader {
+    pub src: Vec<u8>
+    /// The first byte behind `tok`.
+    pub at: u64 = 0
+    end: u64 = 0
+    pub tok: Token = Token {}
+    plain: Vec<u8> = []
+    /// How deep functions stand in each other.
+    pub depth: u32 = 0
+    /// Some value asks for the place among the siblings.
+    pub counts: bool = false
+}
+
+/// Where a reader was, to go back to.
+@derive(Copy)
+pub struct Place { at: u64, tok: Token }
+
+pub const MOST_DEPTH: u32 = 40
+
+pub fn Reader.of(move src: Vec<u8>) -> Reader {
+    let end = src.len()
+    let r = Reader { src, end }
+    r.next()
+    r
+}
+
+/// Reads another source with the same buffers.
+pub fn Reader.start(mut r: Reader, text: [u8]) {
+    r.src.clear()
+    // Three bytes that some editors put before a text.
+    let mark = text.len > 2 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF
+    r.src.push_bytes(if mark { text[3..text.len] } else { text })
+    r.at = 0
+    r.end = r.src.len()
+    r.depth = 0
+    r.next()
+}
+
+pub fn Reader.place(r: Reader) -> Place { Place { at: r.at, tok: r.tok } }
+
+pub fn Reader.back(mut r: Reader, p: Place) {
+    r.at = p.at
+    r.tok = p.tok
+    if p.tok.escaped { r.read_plain() }
+}
+
+/// The text of the piece: a name, what stands in quotes, a unit.
+@inline
+pub fn Reader.text(r: Reader) -> [u8] {
+    if r.tok.escaped { r.plain.view_of() } else { r.src.view_range(r.tok.at, r.tok.end) }
+}
+
+@inline
+fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128 }
+
+@inline
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// 1: this byte may stand in a name.
+const IN_NAMES: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+]
+
+@inline
+fn is_name(c: u8) -> bool { IN_NAMES[c.to_u64()] != 0 }
+
+@inline
+fn Reader.byte(r: Reader, i: u64) -> u8 { if i < r.end { r.src[i] } else { 0 } }
+
+fn Reader.starts_escape(r: Reader, i: u64) -> bool { r.byte(i) == '\\' && i + 1 < r.end && r.byte(i + 1) != '\n' }
+
+fn Reader.starts_name(r: Reader, i: u64) -> bool {
+    let c = r.byte(i)
+    if is_letter(c) { return true }
+    if c == '-' { let d = r.byte(i + 1); return is_letter(d) || d == '-' || r.starts_escape(i + 1) }
+    c == '\\' && r.starts_escape(i)
+}
+
+/// The end of a name from `i`; the token learns whether there are escapes in it.
+fn Reader.name_end(mut r: Reader, i: u64) -> u64 {
+    let k = i
+    while k < r.end {
+        while k < r.end && is_name(r.src[k]) { k += 1 }
+        let c = r.byte(k)
+        if c == '\\' && r.starts_escape(k) {
+            r.tok.escaped = true
+            k += 2
+            // A space ends a number of hexadecimal digits and belongs to it.
+            if hex(r.src[k - 1]) < 16 {
+                let n: u64 = 1
+                while n < 6 && k < r.end && hex(r.src[k]) < 16 { k += 1; n += 1 }
+                if k < r.end && looks.tree.is_space(r.src[k]) { k += 1 }
+            }
+        } else { break }
+    }
+    k
+}
+
+pub fn hex(c: u8) -> u32 {
+    if is_digit(c) { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 16 }
+}
+
+/// Writes the text of the token without its escapes.
+fn Reader.read_plain(mut r: Reader) {
+    r.plain.clear()
+    let k = r.tok.at
+    while k < r.tok.end {
+        let c = r.src[k]
+        k += 1
+        if c != '\\' { r.plain.push(c); continue }
+        if k >= r.tok.end { break }
+        if r.src[k] == '\n' { k += 1; continue }
+        let v = hex(r.src[k])
+        if v == 16 { r.plain.push(r.src[k]); k += 1; continue }
+        k += 1
+        let n: u64 = 1
+        while n < 6 && k < r.tok.end && hex(r.src[k]) < 16 { v = v * 16 + hex(r.src[k]); k += 1; n += 1 }
+        if k < r.tok.end && looks.tree.is_space(r.src[k]) { k += 1 }
+        let ok = v != 0 && v < 0x110000 && !(v >= 0xD800 && v < 0xE000)
+        let _ = r.plain.push_scalar(if ok { v } else { 0xFFFD })
+    }
+}
+
+/// Goes on to the next piece.
+pub fn Reader.next(mut r: Reader) {
+    let i = r.at
+    let spaced = false
+    loop {
+        while i < r.end && looks.tree.is_space(r.src[i]) { i += 1; spaced = true }
+        if r.byte(i) == '/' && r.byte(i + 1) == '*' {
+            i += 2
+            while i < r.end && !(r.src[i] == '*' && r.byte(i + 1) == '/') { i += 1 }
+            i = std.num.min(i + 2, r.end)
+            spaced = true
+        } else { break }
+    }
+    r.tok = Token { spaced, from: i, at: i, end: i }
+    if i >= r.end { r.at = r.end; return }
+    let c = r.src[i]
+    if r.starts_name(i) { r.name(i); return }
+    let d = r.byte(i + 1)
+    let is_num = is_digit(c) || (c == '.' && is_digit(d)) || ((c == '+' || c == '-') && (is_digit(d) || (d == '.' && is_digit(r.byte(i + 2)))))
+    if is_num { r.number(i); return }
+    match c {
+        '"' | '\'' => r.quoted(i, c)
+        '#' if is_name(d) || r.starts_escape(i + 1) => {
+            let end = r.name_end(i + 1)
+            r.finish(.Hash, i + 1, end, end)
+        }
+        '@' if r.starts_name(i + 1) => {
+            let end = r.name_end(i + 1)
+            r.finish(.At, i + 1, end, end)
+        }
+        '(' | '[' | '{' => { r.tok.c = c; r.finish(.Open, i, i + 1, i + 1) }
+        ')' | ']' | '}' => { r.tok.c = c; r.finish(.Close, i, i + 1, i + 1) }
+        _ => { r.tok.c = c; r.finish(.Sign, i, i + 1, i + 1) }
+    }
+}
+
+fn Reader.finish(mut r: Reader, kind: Piece, at: u64, end: u64, next: u64) {
+    r.tok.kind = kind
+    r.tok.at = at
+    r.tok.end = end
+    r.at = next
+    if r.tok.escaped { r.read_plain() }
+}
+
+fn Reader.name(mut r: Reader, i: u64) {
+    let end = r.name_end(i)
+    if r.byte(end) != '(' { r.finish(.Ident, i, end, end); return }
+    r.finish(.Func, i, end, end + 1)
+    if !looks.atoms.alike(r.text(), "url") { return }
+    let k = end + 1
+    while k < r.end && looks.tree.is_space(r.src[k]) { k += 1 }
+    let c = r.byte(k)
+    if c == '"' || c == '\'' { return }
+    let start = k
+    while k < r.end && r.src[k] != ')' && !looks.tree.is_space(r.src[k]) {
+        if r.src[k] == '\\' { r.tok.escaped = true; k += 1 }
+        k += 1
+    }
+    let stop = std.num.min(k, r.end)
+    k = stop
+    while k < r.end && r.src[k] != ')' { k += 1 }
+    r.finish(.Url, start, stop, std.num.min(k + 1, r.end))
+}
+
+fn Reader.quoted(mut r: Reader, i: u64, quote: u8) {
+    let k = i + 1
+    while k < r.end && r.src[k] != quote {
+        if r.src[k] == '\n' { r.finish(.Bad, i, k, k); return }
+        if r.src[k] == '\\' { r.tok.escaped = true; k += 1 }
+        k += 1
+    }
+    let stop = std.num.min(k, r.end)
+    r.finish(.Text, i + 1, stop, std.num.min(stop + 1, r.end))
+}
+
+const TENS: [f64; 16] = [1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15]
+
+fn Reader.number(mut r: Reader, i: u64) {
+    let k = i
+    let minus = r.src[k] == '-'
+    if minus || r.src[k] == '+' { r.tok.signed = true; k += 1 }
+    // Up to 15 digits count; the others only say how large it is.
+    let (v, digits, down) = (0u64, 0u32, 0i32)
+    while k < r.end && is_digit(r.src[k]) {
+        if digits < 15 { v = v * 10 + (r.src[k] - '0').to_u64() } else if down > -60 { down -= 1 }
+        if v != 0 { digits += 1 }
+        k += 1
+    }
+    r.tok.whole = true
+    if r.byte(k) == '.' && is_digit(r.byte(k + 1)) {
+        r.tok.whole = false
+        k += 1
+        while k < r.end && is_digit(r.src[k]) {
+            if digits < 15 && down < 60 {
+                v = v * 10 + (r.src[k] - '0').to_u64()
+                down += 1
+                if v != 0 { digits += 1 }
+            }
+            k += 1
+        }
+    }
+    if (r.byte(k) | 32) == 'e' {
+        let sign = r.byte(k + 1) == '-' || r.byte(k + 1) == '+'
+        let first = if sign { k + 2 } else { k + 1 }
+        if is_digit(r.byte(first)) {
+            r.tok.whole = false
+            let less = r.byte(k + 1) == '-'
+            k = first
+            let e: i32 = 0
+            while k < r.end && is_digit(r.src[k]) {
+                if e < 100 { e = e * 10 + (r.src[k] - '0').to_i32() }
+                k += 1
+            }
+            down += if less { e } else { -e }
+        }
+    }
+    let x = v.to_f64()
+    while down > 0 { let step = std.num.min(down, 15); x = x / TENS[step.to_u64()]; down -= step }
+    while down < 0 && x < 1e30 { let step = std.num.min(-down, 15); x = x * TENS[step.to_u64()]; down += step }
+    if x > 1e30 { x = 1e30 }
+    r.tok.num = if minus { -(x.to_f32()) } else { x.to_f32() }
+    if r.byte(k) == '%' { r.finish(.Percent, k, k + 1, k + 1); return }
+    if r.starts_name(k) { let end = r.name_end(k); r.finish(.Dim, k, end, end); return }
+    r.finish(.Num, i, k, k)
+}
+
+// What parsers ask for.
+
+@inline
+pub fn Reader.is_end(r: Reader) -> bool { r.tok.kind == .End }
+
+/// Nothing is left of this value: the end, the bracket that closes it, or what stands behind a line of a rule.
+@inline
+pub fn Reader.is_done(r: Reader) -> bool { r.tok.kind == .End || r.tok.kind == .Close || (r.tok.kind == .Sign && (r.tok.c == ';' || r.tok.c == '!')) }
+
+@inline
+pub fn Reader.is_sign(r: Reader, c: u8) -> bool { r.tok.kind == .Sign && r.tok.c == c }
+
+/// Takes a sign such as a comma, if it is there.
+pub fn Reader.sign(mut r: Reader, c: u8) -> bool {
+    if !r.is_sign(c) { return false }
+    r.next()
+    true
+}
+
+pub fn Reader.is_word(r: Reader, w: str) -> bool { r.tok.kind == .Ident && looks.atoms.alike(r.text(), w) }
+
+/// Takes this word, if it is there.
+pub fn Reader.word(mut r: Reader, w: str) -> bool {
+    if !r.is_word(w) { return false }
+    r.next()
+    true
+}
+
+/// Takes one word of a list such as "none solid dashed" and says which.
+pub fn Reader.pick(mut r: Reader, list: str) -> Option<u8> {
+    if r.tok.kind != .Ident { return .None }
+    let found = looks.atoms.pick(list, r.text())
+    if found.is_some() { r.next() }
+    found
+}
+
+/// Takes a number without a unit.
+pub fn Reader.plain_number(mut r: Reader) -> Option<f32> {
+    if r.tok.kind != .Num { return .None }
+    let v = r.tok.num
+    r.next()
+    .Some(v)
+}
+
+pub fn Reader.is_func(r: Reader, name: str) -> bool { r.tok.kind == .Func && looks.atoms.alike(r.text(), name) }
+
+/// Goes behind the bracket that closes the function or block in which the reader is.
+pub fn Reader.leave(mut r: Reader) {
+    let deep: u64 = 0
+    while r.tok.kind != .End {
+        let kind = r.tok.kind
+        r.next()
+        if kind == .Open || kind == .Func { deep += 1 }
+        if kind == .Close {
+            if deep == 0 { return }
+            deep -= 1
+        }
+    }
+}
+
+/// Takes the closing bracket. False: something else is there.
+pub fn Reader.close(mut r: Reader) -> bool {
+    if r.tok.kind == .End { return true }
+    if r.tok.kind != .Close { return false }
+    r.next()
+    true
+}
+
+/// Takes the piece and, if it opens a bracket, all inside.
+pub fn Reader.skip(mut r: Reader) {
+    let opens = r.tok.kind == .Open || r.tok.kind == .Func
+    r.next()
+    if opens { r.leave() }
+}

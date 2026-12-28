@@ -1,0 +1,156 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style></head><body><canvas id="view" width="1280" height="800"></canvas>
+<script type="module">
+// WebGL2 without a library, with what large scenes use: 14,000 instances in vertex array objects, uniform buffers, two shadow maps in one
+// array texture, multisampled targets with three outputs, blits, depth textures, RGBA16F and R11F_G11F_B10F, texture arrays, 3D textures,
+// S3TC, RGTC and BPTC with mip levels, timer queries. 13 passes.
+import { measure, fence } from './bench.js';
+const canvas = document.getElementById( 'view' ), W = canvas.width, H = canvas.height;
+const gl = canvas.getContext( 'webgl2', { antialias: false, depth: false, alpha: false } );
+const need = ( n ) => { const e = gl.getExtension( n ); if ( ! e ) throw new Error( n + ' is missing' ); return e; };
+need( 'EXT_color_buffer_float' ); need( 'OES_texture_float_linear' );
+const s3tc = need( 'WEBGL_compressed_texture_s3tc' ), rgtc = need( 'EXT_texture_compression_rgtc' ), bptc = need( 'EXT_texture_compression_bptc' ), aniso = need( 'EXT_texture_filter_anisotropic' ), timer = gl.getExtension( 'EXT_disjoint_timer_query_webgl2' );
+let seed = 5; const random = () => ( seed = seed * 16807 % 2147483647 ) / 2147483647;
+
+// ---- programs
+const Frame = `layout(std140) uniform Frame { mat4 view; mat4 light[2]; vec4 eye; vec4 sun; vec4 size; };`;
+const program = ( v, f ) => {
+	const p = gl.createProgram();
+	for ( const [ kind, text ] of [ [ gl.VERTEX_SHADER, v ], [ gl.FRAGMENT_SHADER, f ] ] ) {
+		const s = gl.createShader( kind ); gl.shaderSource( s, `#version 300 es\nprecision highp float; precision highp int; precision highp sampler3D; precision highp sampler2DArray; precision highp sampler2DArrayShadow;\n${ text }` ); gl.compileShader( s );
+		if ( ! gl.getShaderParameter( s, gl.COMPILE_STATUS ) ) throw new Error( gl.getShaderInfoLog( s ) + text );
+		gl.attachShader( p, s ); gl.deleteShader( s );
+	}
+	gl.linkProgram( p ); if ( ! gl.getProgramParameter( p, gl.LINK_STATUS ) ) throw new Error( gl.getProgramInfoLog( p ) );
+	gl.useProgram( p );
+	const at = {};
+	for ( let i = 0; i < gl.getProgramParameter( p, gl.ACTIVE_UNIFORMS ); i ++ ) { const u = gl.getActiveUniform( p, i ), n = u.name.replace( '[0]', '' ), l = gl.getUniformLocation( p, u.name ); if ( l ) at[ n ] = l; }
+	for ( const [ i, n ] of [ 'Frame', 'Material' ].entries() ) { const b = gl.getUniformBlockIndex( p, n ); if ( b !== gl.INVALID_INDEX ) gl.uniformBlockBinding( p, b, i ); }
+	for ( const [ i, n ] of [ 'a', 'b', 'c', 'd', 'e', 'f', 'g' ].entries() ) if ( at[ n ] ) gl.uniform1i( at[ n ], i );
+	return { p, at };
+};
+const place = `
+layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec4 where; layout(location=3) in vec4 turn;
+vec3 spin(vec3 v) { vec3 q = turn.xyz; return v + 2. * cross(q, cross(q, v) + turn.w * v); }
+vec3 world() { return spin(position) * where.w + where.xyz; }`;
+const shadow = program( `${ Frame }${ place } uniform int which; void main() { gl_Position = light[which] * vec4(world(), 1.); }`, `void main() {}` );
+const solid = program( `${ Frame }${ place } out vec3 n; out vec3 w; out vec3 o; flat out int id; void main() { n = spin(normal); w = world(); o = position; id = gl_InstanceID; gl_Position = view * vec4(w, 1.); }`, `
+in vec3 n; in vec3 w; in vec3 o; flat in int id; ${ Frame }
+layout(std140) uniform Material { vec4 color; vec4 more; };
+uniform sampler2D a; uniform sampler2D b; uniform sampler2D c; uniform sampler2DArray d;
+layout(location=0) out vec4 color0; layout(location=1) out vec4 normal1; layout(location=2) out vec3 glow2;
+void main() {
+	vec2 uv = abs(n.y) > .6 ? w.xz : abs(n.x) > .6 ? w.zy : w.xy; uv *= more.y;
+	vec3 t = more.x < .5 ? texture(a, uv).rgb : more.x < 1.5 ? texture(c, uv).rgb : texture(d, vec3(uv, float(id % 8))).rgb;
+	float r = texture(b, uv * .5).r;
+	color0 = vec4(color.rgb * t, .2 + .7 * r); normal1 = vec4(normalize(n), 1.); glow2 = color.rgb * (id % 23 == 0 ? more.z : 0.);
+}` );
+const full = `out vec2 uv; void main() { uv = vec2(gl_VertexID == 1 ? 2. : 0., gl_VertexID == 2 ? 2. : 0.); gl_Position = vec4(uv * 2. - 1., 0., 1.); }`;
+const dark = program( full, `in vec2 uv; uniform sampler2D a; uniform sampler2D b; out float o; ${ Frame }
+float far(vec2 p) { return .5 * 200. / (200. - texture(a, p).r * 199.5); }
+void main() { float z = far(uv), s = 0.; for (int i = 0; i < 12; i++) { float t = float(i) * 2.4, r = (float(i) + .5) / 12.; vec2 p = uv + vec2(cos(t), sin(t)) * r * .6 / z * size.y / size.x; float q = far(p); s += q < z - .05 && q > z - 1.5 ? 1. : 0.; } o = 1. - s / 12.; }` );
+const light = program( full, `in vec2 uv; uniform sampler2D a; uniform sampler2D b; uniform sampler2D c; uniform sampler2D d; uniform sampler2D e; uniform sampler2DArrayShadow f; uniform sampler3D g; uniform mat4 back; out vec4 o; ${ Frame }
+void main() {
+	float z = texture(d, uv).r; vec4 w = back * vec4(vec3(uv, z) * 2. - 1., 1.); vec3 p = w.xyz / w.w, v = normalize(eye.xyz - p);
+	if (z == 1.) { o = vec4(mix(vec3(.5, .6, .75), vec3(.12, .25, .5), clamp(-v.y * 2., 0., 1.)), 1.); return; }
+	vec4 k = texture(a, uv); vec3 n = normalize(texture(b, uv).xyz), h = normalize(v + sun.xyz);
+	int which = length(p.xz) < 14. ? 0 : 1; vec4 l = light[which] * vec4(p + n * .06, 1.); vec3 s = l.xyz / l.w * .5 + .5; float lit = 0.;
+	for (int x = -1; x < 2; x++) for (int y = -1; y < 2; y++) lit += texture(f, vec4(s.xy + vec2(x, y) / 1024., float(which), s.z - .0015));
+	float cloud = texture(g, p * .05).r, m = pow(max(dot(n, h), 0.), 4. + 60. * (1. - k.a));
+	vec3 lit3 = k.rgb * (max(dot(n, sun.xyz), 0.) * lit / 9. * vec3(3., 2.7, 2.2) * (.6 + .6 * cloud) + vec3(.22, .3, .42) * texture(e, uv).r * (.6 + .4 * n.y)) + m * lit / 9. * (1. - k.a);
+	float fog = 1. - exp(-length(eye.xyz - p) * .008); o = vec4(mix(lit3, vec3(.5, .6, .75), fog) + texture(c, uv).rgb, 1.);
+}` );
+const down = program( full, `in vec2 uv; uniform sampler2D a; uniform float cut; out vec3 o; void main() { vec2 s = .5 / vec2(textureSize(a, 0)); vec3 c = vec3(0.); for (int i = 0; i < 4; i++) c += texture(a, uv + s * vec2(i % 2 * 2 - 1, i / 2 * 2 - 1) * 2.).rgb; o = max(c * .25 - cut, 0.); }` );
+const last = program( full, `in vec2 uv; uniform sampler2D a; uniform sampler2D b; out vec4 o; void main() { vec3 c = texture(a, uv).rgb + texture(b, uv).rgb * .5; c = c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14); o = vec4(pow(clamp(c, 0., 1.), vec3(1. / 2.2)), 1.); }` );
+
+// ---- textures
+const texture = ( target, unitFilters, make ) => { const t = gl.createTexture(); gl.bindTexture( target, t ); make(); const [ min, mag, wrap ] = unitFilters; gl.texParameteri( target, gl.TEXTURE_MIN_FILTER, min ); gl.texParameteri( target, gl.TEXTURE_MAG_FILTER, mag ); for ( const w of [ gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R ] ) gl.texParameteri( target, w, wrap ); return t; };
+const smooth = [ gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT ], plainFilter = [ gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE ];
+/** Blocks of 4 x 4 points, for each mip level. `bytes`: of one block. */
+const blocks = ( format, n, bytes, block ) => texture( gl.TEXTURE_2D, smooth, () => {
+	const levels = Math.log2( n ) + 1; gl.texStorage2D( gl.TEXTURE_2D, levels, format, n, n );
+	for ( let l = 0; l < levels; l ++ ) { const size = Math.max( 1, n >> l ), k = Math.max( 1, size >> 2 ), d = new Uint8Array( k * k * bytes ); for ( let y = 0; y < k; y ++ ) for ( let x = 0; x < k; x ++ ) block( new DataView( d.buffer, ( y * k + x ) * bytes, bytes ), x / k, y / k ); gl.compressedTexSubImage2D( gl.TEXTURE_2D, l, 0, 0, size, size, format, d ); }
+	gl.texParameterf( gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8 );
+} );
+const brick = ( u, v ) => ( ( v * 16 % 1 ) < 0.12 || ( ( u * 8 + ( Math.floor( v * 16 ) % 2 ) / 2 ) % 1 ) < 0.06 );
+const bricks = blocks( s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT, 1024, 8, ( d, u, v ) => { const g = brick( u, v ), c = 12 + random() * 12 | 0; d.setUint16( 0, g ? 0xce79 : c + 7 << 11 | c + 10 << 5 | c >> 1, true ); d.setUint16( 2, g ? 0xa534 : c << 11 | c + 6 << 5 | c >> 1, true ); d.setUint32( 4, random() * 4294967296, true ); } );
+const rough = blocks( rgtc.COMPRESSED_RED_RGTC1_EXT, 1024, 8, ( d ) => { d.setUint8( 0, 120 + random() * 135 ); d.setUint8( 1, random() * 120 ); for ( let i = 2; i < 8; i ++ ) d.setUint8( i, random() * 256 ); } );
+const panel = blocks( bptc.COMPRESSED_RGBA_BPTC_UNORM_EXT, 1024, 16, ( d, u, v ) => {
+	// Mode 6: two colours of 7 bits and one common bit each, 16 numbers of 4 bits between them.
+	let bits = 0n, at = 0n; const put = ( x, n ) => { bits |= BigInt( x ) << at; at += BigInt( n ); };
+	const e = ( u * 6 % 1 ) < 0.05 || ( v * 6 % 1 ) < 0.05 ? 30 : 95; put( 64, 7 ); for ( const c of [ 0, 4, 12 ] ) { put( e + c, 7 ); put( Math.min( 127, e + c + 14 ), 7 ); } put( 127, 7 ); put( 127, 7 ); put( 1, 1 ); put( 1, 1 ); put( random() * 8 | 0, 3 ); for ( let i = 0; i < 15; i ++ ) put( random() * 16 | 0, 4 );
+	d.setBigUint64( 0, bits & 0xffffffffffffffffn, true ); d.setBigUint64( 8, bits >> 64n, true );
+} );
+const layers = texture( gl.TEXTURE_2D_ARRAY, smooth, () => { const n = 256, d = new Uint8Array( n * n * 4 ); gl.texStorage3D( gl.TEXTURE_2D_ARRAY, 9, gl.SRGB8_ALPHA8, n, n, 8 ); for ( let l = 0; l < 8; l ++ ) { for ( let i = 0; i < n * n; i ++ ) { const x = i % n, y = i / n | 0, s = ( ( x * ( l + 1 ) >> 5 ) + ( y * ( l % 3 + 1 ) >> 5 ) ) % 2 ? 230 : 110 + l * 12; d.set( [ s, s - l * 9, 255 - l * 20, 255 ], i * 4 ); } gl.texSubImage3D( gl.TEXTURE_2D_ARRAY, 0, 0, 0, l, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, d ); } gl.generateMipmap( gl.TEXTURE_2D_ARRAY ); } );
+const noise = texture( gl.TEXTURE_3D, [ gl.LINEAR, gl.LINEAR, gl.REPEAT ], () => { const n = 64, d = new Uint8Array( n ** 3 ); for ( let i = 0; i < d.length; i ++ ) { const x = i % n, y = ( i / n | 0 ) % n, z = i / n / n | 0, k = Math.PI * 2 / n; d[ i ] = 128 + 60 * Math.sin( x * k * 2 + 2 * Math.sin( y * k ) ) * Math.cos( z * k * 3 ) + random() * 40; } gl.texImage3D( gl.TEXTURE_3D, 0, gl.R8, n, n, n, 0, gl.RED, gl.UNSIGNED_BYTE, d ); } );
+const target = ( format, w = W, h = H, filters = plainFilter ) => texture( gl.TEXTURE_2D, filters, () => gl.texStorage2D( gl.TEXTURE_2D, 1, format, w, h ) );
+const S = 2048;
+const shadows = texture( gl.TEXTURE_2D_ARRAY, plainFilter, () => { gl.texStorage3D( gl.TEXTURE_2D_ARRAY, 1, gl.DEPTH_COMPONENT24, S, S, 2 ); gl.texParameteri( gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE ); gl.texParameteri( gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL ); } );
+const near = [ gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE ];
+const g0 = target( gl.RGBA8 ), g1 = target( gl.RGBA16F ), g2 = target( gl.R11F_G11F_B10F ), depth = target( gl.DEPTH_COMPONENT24, W, H, near ), ao = target( gl.R8, W >> 1, H >> 1 ), hdr = target( gl.RGBA16F );
+const glow = [ 1, 2, 3, 4 ].map( ( i ) => target( gl.R11F_G11F_B10F, W >> i, H >> i ) );
+const frame = ( colors, d, layer ) => { const f = gl.createFramebuffer(); gl.bindFramebuffer( gl.FRAMEBUFFER, f ); colors.forEach( ( t, i ) => gl.framebufferTexture2D( gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0 ) ); if ( d ) layer === undefined ? gl.framebufferTexture2D( gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, d, 0 ) : gl.framebufferTextureLayer( gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, d, 0, layer ); gl.drawBuffers( colors.length ? colors.map( ( _, i ) => gl.COLOR_ATTACHMENT0 + i ) : [ gl.NONE ] ); check(); return f; };
+const check = () => { const s = gl.checkFramebufferStatus( gl.FRAMEBUFFER ); if ( s !== gl.FRAMEBUFFER_COMPLETE ) throw new Error( 'target ' + s.toString( 16 ) ); };
+const many = gl.createFramebuffer(); gl.bindFramebuffer( gl.FRAMEBUFFER, many );
+for ( const [ at, format ] of [ [ gl.COLOR_ATTACHMENT0, gl.RGBA8 ], [ gl.COLOR_ATTACHMENT1, gl.RGBA16F ], [ gl.COLOR_ATTACHMENT2, gl.R11F_G11F_B10F ], [ gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24 ] ] ) { const r = gl.createRenderbuffer(); gl.bindRenderbuffer( gl.RENDERBUFFER, r ); gl.renderbufferStorageMultisample( gl.RENDERBUFFER, 4, format, W, H ); gl.framebufferRenderbuffer( gl.FRAMEBUFFER, at, gl.RENDERBUFFER, r ); }
+gl.drawBuffers( [ gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2 ] ); check();
+const one = [ g0, g1, g2 ].map( ( t, i ) => frame( [ t ], i ? null : depth ) ), sun = [ 0, 1 ].map( ( i ) => frame( [], shadows, i ) ), fao = frame( [ ao ] ), fhdr = frame( [ hdr ] ), fglow = glow.map( ( t ) => frame( [ t ] ) );
+
+// ---- shapes: 40 groups with a buffer of places each
+const shape = ( kind ) => { const p = [], ix = []; const ring = kind === 0 ? 0 : 4 + kind;
+	if ( ! ring ) for ( let f = 0; f < 6; f ++ ) { const a = f >> 1, s = f % 2 ? 1 : - 1, b = p.length / 6; for ( const [ u, v ] of [ [ - 1, - 1 ], [ 1, - 1 ], [ 1, 1 ], [ - 1, 1 ] ] ) { const q = [ 0, 0, 0 ], n = [ 0, 0, 0 ]; q[ a ] = s; n[ a ] = s; q[ ( a + 1 ) % 3 ] = u * s; q[ ( a + 2 ) % 3 ] = v; p.push( ...q.map( ( x ) => x / 2 ), ...n ); } ix.push( b, b + 1, b + 2, b, b + 2, b + 3 ); }
+	else { const rows = 3; for ( let y = 0; y <= rows; y ++ ) for ( let x = 0; x <= ring; x ++ ) { const t = y / rows * Math.PI, u = x / ring * Math.PI * 2, n = [ Math.sin( t ) * Math.cos( u ), Math.cos( t ), Math.sin( t ) * Math.sin( u ) ]; p.push( ...n.map( ( v ) => v / 2 ), ...n ); } for ( let y = 0; y < rows; y ++ ) for ( let x = 0; x < ring; x ++ ) { const i = y * ( ring + 1 ) + x; ix.push( i, i + 1, i + ring + 1, i + 1, i + ring + 2, i + ring + 1 ); } }
+	const b = gl.createBuffer(), i = gl.createBuffer(); gl.bindVertexArray( null ); gl.bindBuffer( gl.ARRAY_BUFFER, b ); gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( p ), gl.STATIC_DRAW ); gl.bindBuffer( gl.ELEMENT_ARRAY_BUFFER, i ); gl.bufferData( gl.ELEMENT_ARRAY_BUFFER, new Uint16Array( ix ), gl.STATIC_DRAW ); return { b, i, n: ix.length };
+};
+const shapes = [ 0, 1, 2 ].map( shape ), groups = [], align = gl.getParameter( gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT ), step = Math.max( align, 32 );
+const materials = new ArrayBuffer( step * 41 );
+const group = ( s, data ) => { const v = gl.createVertexArray(); gl.bindVertexArray( v ); gl.bindBuffer( gl.ARRAY_BUFFER, s.b ); gl.enableVertexAttribArray( 0 ); gl.vertexAttribPointer( 0, 3, gl.FLOAT, false, 24, 0 ); gl.enableVertexAttribArray( 1 ); gl.vertexAttribPointer( 1, 3, gl.FLOAT, false, 24, 12 ); const b = gl.createBuffer(); gl.bindBuffer( gl.ARRAY_BUFFER, b ); gl.bufferData( gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW ); for ( const i of [ 2, 3 ] ) { gl.enableVertexAttribArray( i ); gl.vertexAttribPointer( i, 4, gl.FLOAT, false, 32, ( i - 2 ) * 16 ); gl.vertexAttribDivisor( i, 1 ); } gl.bindBuffer( gl.ELEMENT_ARRAY_BUFFER, s.i ); gl.bindVertexArray( null ); return { v, b, data, n: s.n, count: data.length / 8 }; };
+for ( let k = 0; k < 40; k ++ ) { const d = new Float32Array( 350 * 8 ); for ( let i = 0; i < 350; i ++ ) { const r = 3 + 42 * Math.sqrt( random() ), a = random() * 6.283, s = 0.3 + random() * 0.9, q = random() * 3.14; d.set( [ Math.cos( a ) * r, s / 2 + random() * random() * 6, Math.sin( a ) * r, s, 0, Math.sin( q ), 0, Math.cos( q ) ], i * 8 ); } groups.push( group( shapes[ k % 3 ], d ) ); new Float32Array( materials, k * step, 8 ).set( [ 0.4 + random() * 0.6, 0.4 + random() * 0.6, 0.4 + random() * 0.6, 1, k % 3, 0.7, k % 4 ? 0 : 5, 0 ] ); }
+groups.push( group( shapes[ 0 ], new Float32Array( [ 0, - 50, 0, 100, 0, 0, 0, 1 ] ) ) ); new Float32Array( materials, 40 * step, 8 ).set( [ 0.55, 0.55, 0.5, 1, 0, 0.15, 0, 0 ] );
+const ubo = gl.createBuffer(), mbo = gl.createBuffer(); gl.bindBuffer( gl.UNIFORM_BUFFER, mbo ); gl.bufferData( gl.UNIFORM_BUFFER, materials, gl.STATIC_DRAW ); gl.bindBuffer( gl.UNIFORM_BUFFER, ubo ); gl.bufferData( gl.UNIFORM_BUFFER, 240, gl.DYNAMIC_DRAW ); gl.bindBufferBase( gl.UNIFORM_BUFFER, 0, ubo );
+const nothing = gl.createVertexArray();
+
+// ---- numbers
+const mul = ( a, b ) => { const o = new Float32Array( 16 ); for ( let c = 0; c < 4; c ++ ) for ( let r = 0; r < 4; r ++ ) for ( let k = 0; k < 4; k ++ ) o[ c * 4 + r ] += a[ k * 4 + r ] * b[ c * 4 + k ]; return o; };
+const norm = ( v ) => { const l = Math.hypot( ...v ); return v.map( ( x ) => x / l ); }, cross = ( a, b ) => [ a[ 1 ] * b[ 2 ] - a[ 2 ] * b[ 1 ], a[ 2 ] * b[ 0 ] - a[ 0 ] * b[ 2 ], a[ 0 ] * b[ 1 ] - a[ 1 ] * b[ 0 ] ], dot = ( a, b ) => a[ 0 ] * b[ 0 ] + a[ 1 ] * b[ 1 ] + a[ 2 ] * b[ 2 ];
+const look = ( e, t ) => { const z = norm( e.map( ( x, i ) => x - t[ i ] ) ), x = norm( cross( [ 0, 1, 0 ], z ) ), y = cross( z, x ); return { m: [ x[ 0 ], y[ 0 ], z[ 0 ], 0, x[ 1 ], y[ 1 ], z[ 1 ], 0, x[ 2 ], y[ 2 ], z[ 2 ], 0, - dot( x, e ), - dot( y, e ), - dot( z, e ), 1 ], back: [ ...x, 0, ...y, 0, ...z, 0, ...e, 1 ] }; };
+const f = 1 / Math.tan( 0.45 ), N = 0.5, F = 200, lens = [ f * H / W, 0, 0, 0, 0, f, 0, 0, 0, 0, ( F + N ) / ( N - F ), - 1, 0, 0, 2 * F * N / ( N - F ), 0 ], lensBack = [ W / H / f, 0, 0, 0, 0, 1 / f, 0, 0, 0, 0, 0, ( N - F ) / ( 2 * F * N ), 0, 0, - 1, ( F + N ) / ( 2 * F * N ) ];
+const day = norm( [ 0.5, 0.7, 0.35 ] ), flat = ( r ) => mul( [ 1 / r, 0, 0, 0, 0, 1 / r, 0, 0, 0, 0, - 1 / 80, 0, 0, 0, 0, 1 ], look( day.map( ( x ) => x * 60 ), [ 0, 0, 0 ] ).m.map( ( x, i ) => i === 14 ? x + 60 : x ) );
+const lights = [ flat( 16 ), flat( 50 ) ], uniforms = new Float32Array( 60 );
+const bind = ( ...list ) => list.forEach( ( [ t, kind = gl.TEXTURE_2D ], i ) => { gl.activeTexture( gl.TEXTURE0 + i ); gl.bindTexture( kind, t ); } );
+let draws = 0, triangles = 0; const gpuTimes = [], open = [];
+const all = ( more ) => groups.forEach( ( g, i ) => { more?.( i ); gl.bindVertexArray( g.v ); gl.drawElementsInstanced( gl.TRIANGLES, g.n, gl.UNSIGNED_SHORT, 0, g.count ); draws ++; triangles += g.n / 3 * g.count; } );
+const pass = ( frame, p, w, h ) => { gl.bindFramebuffer( gl.FRAMEBUFFER, frame ); gl.viewport( 0, 0, w, h ); gl.useProgram( p.p ); };
+const screen = () => { gl.bindVertexArray( nothing ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); draws ++; triangles ++; };
+
+function draw( i ) {
+	draws = triangles = 0;
+	const q = timer && open.length < 4 ? gl.createQuery() : null; if ( q ) gl.beginQuery( timer.TIME_ELAPSED_EXT, q );
+	const a = i * 0.004, eye = [ Math.cos( a ) * 34, 13, Math.sin( a ) * 34 ], v = look( eye, [ 0, 1, 0 ] );
+	uniforms.set( mul( lens, v.m ) ); uniforms.set( lights[ 0 ], 16 ); uniforms.set( lights[ 1 ], 32 ); uniforms.set( [ ...eye, 1, ...day, 0, W, H, i, 0 ], 48 );
+	gl.bindBuffer( gl.UNIFORM_BUFFER, ubo ); gl.bufferSubData( gl.UNIFORM_BUFFER, 0, uniforms );
+	// Two groups move: new places for 700 things in each picture.
+	for ( const k of [ 1, 2 ] ) { const g = groups[ k ]; for ( let j = 0; j < g.count; j ++ ) { const t = i * 0.02 + j; g.data[ j * 8 + 5 ] = Math.sin( t ); g.data[ j * 8 + 7 ] = Math.cos( t ); g.data[ j * 8 + 1 ] = 2 + Math.sin( t * 0.7 ) + j % 5; } gl.bindBuffer( gl.ARRAY_BUFFER, g.b ); gl.bufferSubData( gl.ARRAY_BUFFER, 0, g.data ); }
+	gl.enable( gl.DEPTH_TEST ); gl.enable( gl.CULL_FACE ); gl.cullFace( gl.BACK ); gl.disable( gl.CULL_FACE );
+	gl.enable( gl.POLYGON_OFFSET_FILL ); gl.polygonOffset( 1.5, 2 );
+	sun.forEach( ( s, k ) => { pass( s, shadow, S, S ); gl.clear( gl.DEPTH_BUFFER_BIT ); gl.uniform1i( shadow.at.which, k ); all(); } );
+	gl.disable( gl.POLYGON_OFFSET_FILL );
+	pass( many, solid, W, H ); gl.clearBufferfv( gl.COLOR, 0, [ 0, 0, 0, 0 ] ); gl.clearBufferfv( gl.COLOR, 1, [ 0, 0, 0, 0 ] ); gl.clearBufferfv( gl.COLOR, 2, [ 0, 0, 0, 0 ] ); gl.clearBufferfv( gl.DEPTH, 0, [ 1 ] );
+	bind( [ bricks ], [ rough ], [ panel ], [ layers, gl.TEXTURE_2D_ARRAY ] ); all( ( k ) => gl.bindBufferRange( gl.UNIFORM_BUFFER, 1, mbo, k * step, 32 ) );
+	gl.bindFramebuffer( gl.READ_FRAMEBUFFER, many );
+	one.forEach( ( to, k ) => { gl.readBuffer( gl.COLOR_ATTACHMENT0 + k ); gl.bindFramebuffer( gl.DRAW_FRAMEBUFFER, to ); gl.blitFramebuffer( 0, 0, W, H, 0, 0, W, H, gl.COLOR_BUFFER_BIT | ( k ? 0 : gl.DEPTH_BUFFER_BIT ), gl.NEAREST ); } );
+	gl.invalidateFramebuffer( gl.READ_FRAMEBUFFER, [ gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2, gl.DEPTH_ATTACHMENT ] );
+	gl.disable( gl.DEPTH_TEST );
+	pass( fao, dark, W >> 1, H >> 1 ); bind( [ depth ], [ g1 ] ); screen();
+	pass( fhdr, light, W, H ); gl.uniformMatrix4fv( light.at.back, false, mul( v.back, lensBack ) ); bind( [ g0 ], [ g1 ], [ g2 ], [ depth ], [ ao ], [ shadows, gl.TEXTURE_2D_ARRAY ], [ noise, gl.TEXTURE_3D ] ); screen();
+	fglow.forEach( ( to, k ) => { pass( to, down, W >> k + 1, H >> k + 1 ); gl.uniform1f( down.at.cut, k ? 0 : 1 ); bind( [ k ? glow[ k - 1 ] : hdr ] ); screen(); } );
+	gl.enable( gl.BLEND ); gl.blendFunc( gl.ONE, gl.ONE );
+	for ( let k = 2; k >= 0; k -- ) { pass( fglow[ k ], down, W >> k + 1, H >> k + 1 ); gl.uniform1f( down.at.cut, 0 ); bind( [ glow[ k + 1 ] ] ); screen(); }
+	gl.disable( gl.BLEND );
+	pass( null, last, W, H ); bind( [ hdr ], [ glow[ 0 ] ] ); screen();
+	if ( q ) { gl.endQuery( timer.TIME_ELAPSED_EXT ); open.push( q ); }
+	while ( open.length && gl.getQueryParameter( open[ 0 ], gl.QUERY_RESULT_AVAILABLE ) ) { const x = open.shift(); if ( ! gl.getParameter( timer.GPU_DISJOINT_EXT ) ) gpuTimes.push( gl.getQueryParameter( x, gl.QUERY_RESULT ) / 1e6 ); gl.deleteQuery( x ); }
+}
+draw( 0 ); const e = gl.getError(); if ( e ) console.error( 'WebGL error ' + e.toString( 16 ) );
+const more = { draws, triangles };
+measure( { canvas, draw, ended: () => fence( gl ), pictures: 200, more } ).then( () => { gpuTimes.sort( ( a, b ) => a - b ); globalThis.done.gpuMs = + ( gpuTimes[ gpuTimes.length >> 1 ] ?? 0 ).toFixed( 2 ); globalThis.done.error = gl.getError() || undefined; } );
+</script></body></html>

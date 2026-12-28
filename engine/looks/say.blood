@@ -1,0 +1,84 @@
+/// A worked-out value as text, the way `getComputedStyle` gives it.
+namespace looks.css
+
+/// The words of a property whose value is one of a few; empty: it is no such property.
+fn words_of(p: Prop) -> str {
+    match p {
+        .Direction => "ltr rtl", .FontStyle => "normal italic", .FontCaps => "normal small-caps", .TextAlign => ALIGN, .TextTransform => CASE
+        .WhiteCollapse => "collapse preserve-spaces preserve-breaks preserve break-spaces", .WrapMode => "wrap nowrap", .WrapStyle => "auto balance pretty", .WordBreak => "normal break-all keep-all"
+        .OverflowWrap => "normal break-word anywhere", .LineBreak => "auto anywhere loose normal strict", .TextAlignLast => "auto start left right end center justify", .TextJustify => "auto none", .Hyphens => "none manual", .ListPosition => "outside inside", .Visibility => "visible hidden", .BorderCollapse => "separate collapse", .CaptionSide => "top bottom"
+        .PointerEvents => "auto none", .FillRule | .ClipRule => "nonzero evenodd", .LineCap => "butt round square", .LineJoin => "miter round bevel"
+        .Display => "none contents block inline flow-root inline-block flex inline-flex grid inline-grid table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group table-caption list-item"
+        .Position => POSITION, .Float => FLOAT, .Clear => CLEARS, .BoxSizing => "content-box border-box", .OverflowX | .OverflowY => "visible hidden clip auto", .MixBlend => BLEND, .Isolation => "auto isolate", .BackFixed => "scroll fixed"
+        .BorderTopStyle | .BorderRightStyle | .BorderBottomStyle | .BorderLeftStyle => LINES, .OutlineStyle => "none solid dashed dotted double groove ridge inset outset hidden auto"
+        .TextOverflow => "clip ellipsis", .VerticalAlign => VALIGN, .TableLayout => "auto fixed", .BreakInside => "auto avoid avoid-column avoid-page avoid-region", .BreakBefore | .BreakAfter => "auto column all always page left right recto verso avoid avoid-page avoid-column avoid-region region", .Bidi => BIDI, .ObjectFit => FIT, .Appearance => "auto none"
+        .AlignItems | .JustifyItems | .AlignSelf | .JustifySelf => ITEMS, .AlignContent | .JustifyContent => SPREAD
+        .FlexDirection => "row row-reverse column column-reverse", .FlexWrap => "nowrap wrap wrap-reverse", .GridAutoFlow => "row column dense column dense", .ContainerType => "normal inline-size size"
+        _ => ""
+    }
+}
+
+fn say_number(x: f32, mut out: str) { std.text.push_f64_trimmed(mut out, x.to_f64(), 4) }
+
+fn say_color(c: u32, mut out: str) {
+    let a = c >> 24
+    out.push(if a == 255 { "rgb(" } else { "rgba(" })
+    for i in 0u32..3 { if i > 0 { out.push(", ") }; say_number((c >> (8 * i) & 255).to_f32(), mut out) }
+    if a < 255 { out.push(", "); std.text.push_f64_trimmed(mut out, a.to_f64() / 255.0, 3) }
+    out.push(")")
+}
+
+fn say_length(l: Len, k: Store, mut out: str) {
+    if l.unit == .Auto { out.push("auto"); return }
+    if l.unit == .P { say_number(l.v * 100.0, mut out); out.push("%"); return }
+    if l.unit == .Px { say_number(l.v / k.near.zoom, mut out); out.push("px"); return }
+    // A sum of points and shares.
+    let at = k.points(l, 0.0)
+    out.push("calc(")
+    say_number((k.points(l, 1000.0) - at) / 10.0, mut out)
+    out.push("% + ")
+    say_number(at / k.near.zoom, mut out)
+    out.push("px)")
+}
+
+/// Writes the value of a property. False: this value has no text yet.
+pub fn Style.say(s: Style, p: Prop, mut k: Store, a: looks.atoms.Atoms, mut out: str) -> bool {
+    let v = s.get(p, mut k)
+    k.near.zoom = s.t.zoom
+    match p {
+        .FontFamily => { out.push(std.text.from_utf8_slice(a.text(s.t.family)) ?? ""); return true }
+        .FontSize => { say_length(px(s.t.size), k, mut out); return true }
+        .LineHeight => { if s.t.line.unit == .Auto { out.push("normal") } else { say_length(px(if s.t.line.unit == .P { s.t.line.v * s.t.size } else { s.t.line.v }), k, mut out) }; return true }
+        .LetterSpacing => { if s.t.letter == 0.0 { out.push("normal") } else { say_length(px(s.t.letter), k, mut out) }; return true }
+        .WordSpacing => { say_length(px(s.t.word), k, mut out); return true }
+        .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth => {
+            let i = if p == .BorderTopWidth { 0u64 } else if p == .BorderRightWidth { 1 } else if p == .BorderBottomWidth { 2 } else { 3 }
+            say_length(px(if s.o.border_style[i] == 0 || s.o.border_style[i] == HIDDEN_LINE { 0.0 } else { s.o.border[i] }), k, mut out)
+            return true
+        }
+        .ListType => { let t = a.text(s.t.list); if t.len == 0 { out.push("none") } else { out.push(std.text.from_utf8_slice(t) ?? "") }; return true }
+        .MaxWidth | .MaxHeight => { let l = if p == .MaxWidth { s.o.max_w } else { s.o.max_h }; if l.unit == .Auto { out.push("none") } else { say_length(l, k, mut out) }; return true }
+        .ZIndex if s.o.z.is_none() => { out.push("auto"); return true }
+        .BackImage | .Transform | .BoxShadow | .TextShadow if v == Val.Word(0) => { out.push("none"); return true }
+        .RowGap | .ColumnGap => { let l = as_len(v); if l.is_zero() { out.push("normal") } else { say_length(l, k, mut out) }; return true }
+        .FlexBasis if s.o.basis_content => { out.push("content"); return true }
+        _ => {}
+    }
+    match v {
+        .Word(w) => {
+            let w = w
+            let list = words_of(p)
+            if list.len == 0 { return false }
+            if p == .GridAutoFlow { out.push(match w { 0 => "row", 1 => "column", 2 => "dense", _ => "column dense" }); return true }
+            // `safe` is a bit beside the word, and one word is written as two.
+            let is_place = p >= Prop.AlignItems && p <= Prop.JustifyContent
+            if is_place && w & SAFE != 0 { out.push("safe "); w = w & ~SAFE }
+            if is_place && p <= Prop.JustifySelf && w == 11 { out.push("last baseline") } else { out.push(std.text.from_utf8_slice(looks.atoms.word_at(list, w)) ?? "") }
+            true
+        }
+        .Num(x) => { say_number(x, mut out); true }
+        .Len(l) => { say_length(l, k, mut out); true }
+        .Ink(c) => { say_color(c.over(s.t.color), mut out); true }
+        _ => false
+    }
+}

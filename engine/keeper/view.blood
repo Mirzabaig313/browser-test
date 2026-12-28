@@ -1,0 +1,59 @@
+/// How a tab is shown: size, points of the screen, touch, dark, less motion. The page is told, and works out the rest itself.
+namespace owl.keeper.view
+
+/// The names, sizes and limits are those of Owl Headless. No size comes with a scale of its own: 4096x4096 with four points for each would be a picture of 268 million.
+const LEAST: u64 = 200
+const MOST: u64 = 4096
+
+@derive(Eq)
+pub struct View {
+    /// As the agent named it, or empty: the ordinary one.
+    pub name: str = ""
+    pub w: u64 = 1280
+    pub h: u64 = 800
+    pub scale: u64 = 1
+    pub touch: bool = false
+    pub dark: bool = false
+    /// Wants less motion.
+    pub still: bool = false
+}
+/// For the orders to a page.
+pub fn View.json(v: View) -> str { "{\"w\":${v.w},\"h\":${v.h},\"scale\":${v.scale},\"touch\":${v.touch},\"dark\":${v.dark},\"still\":${v.still}}" }
+/// For the list of tabs, or empty: there is nothing to say.
+pub fn View.words(v: View) -> str {
+    let out: Vec<str> = []
+    if v.name.len() > 0 { out.push(if v.touch { "${v.name} ${v.w}x${v.h}, touch" } else { v.name.clone() }) }
+    if v.dark { out.push("dark") }
+    if v.still { out.push("less motion") }
+    std.text.join(out, ", ")
+}
+
+fn digits(t: str) -> bool { t.len() >= 3 && t.len() <= 4 && std.bytes.of_str(t).all({ c => c >= '0' && c <= '9' }) }
+/// Width and height from words such as `390x844`.
+pub fn size(text: str) -> Option<(u64, u64)> {
+    let at = text.find("x") catch { _ => return .None }
+    let (a, b) = (text[0..at].trim(), text[at + 1..text.len()].trim())
+    if !digits(a) || !digits(b) { return .None }
+    let w = std.num.parse_u64(a) catch { _ => return .None }
+    let h = std.num.parse_u64(b) catch { _ => return .None }
+    if w < LEAST || w > MOST || h < LEAST || h > MOST { .None } else { .Some((w, h)) }
+}
+
+/// Changes size, scale and touch to those of `name`, and leaves dark and motion. `usual`: what `desktop` is. False: there is no such view.
+pub fn View.become(mut v: View, name: str, usual: View) -> bool {
+    let n = std.text.ascii_lower_str(name.trim())
+    let (named, w, h, scale, touch) = match n {
+        "desktop" => ("", usual.w, usual.h, usual.scale, usual.touch)
+        "phone" => ("phone", 390u64, 844u64, 2u64, true)
+        "tablet" => ("tablet", 820u64, 1180u64, 2u64, true)
+        _ => { let .Some(s) = size(n) else { return false }; ("${s.0}x${s.1}", s.0, s.1, 1u64, false) }
+    }
+    v.name = named.clone()
+    v.w = w
+    v.h = h
+    v.scale = scale
+    v.touch = touch
+    true
+}
+/// What can be asked for, in words.
+pub fn known() -> str { "use phone, tablet, desktop or a size from ${LEAST}x$LEAST to ${MOST}x$MOST, such as 390x844" }

@@ -1,0 +1,453 @@
+/// Finds `import` and `export` in a script, without reading the rest of the language.
+///
+/// JavaScriptCore loads modules, but it knows no import maps and says nothing about where a script asks for something. So the names of
+/// modules are replaced by whole addresses before it sees them, `import(` by a function of ours, and `import.meta` by an object of ours.
+/// Nothing moves to another line, so the places in errors stay right.
+namespace owl.world.scan
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// The name of a module with its quotes.
+    Name
+    /// `with { … }` behind it.
+    With
+    /// `import` before `(`, with the bracket.
+    Call
+    /// `import.meta`.
+    Meta
+}
+@derive(Copy)
+pub struct Find { pub kind: Kind, pub from: u64, pub to: u64 }
+
+struct Scan {
+    i: u64 = 0
+    found: Vec<Find> = []
+    /// Where strings, regular expressions and templates without a function before them lie, for `narrow`.
+    texts: Vec<(u64, u64)> = []
+}
+/// What stood before a sign, as far as that says what the sign means.
+@derive(Copy, Eq)
+enum Before { Nothing, Sign, Control, Operator, Word }
+@derive(Copy)
+struct Bracket { sign: u8, value: bool }
+
+fn is_word(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 0x80 || c == '\\' }
+@inline
+fn at(b: [u8], i: u64) -> u8 { if i < b.len { b[i] } else { 0 } }
+fn same(b: [u8], from: u64, to: u64, word: str) -> bool {
+    let w: [u8] = word
+    if to - from != w.len { return false }
+    for k in 0..w.len { if b[from + k] != w[k] { return false } }
+    true
+}
+fn one_of(b: [u8], from: u64, to: u64, words: [str]) -> bool {
+    for w in words { if same(b, from, to, w) { return true } }
+    false
+}
+
+/// Over space and comments.
+fn Scan.space(mut s: Scan, b: [u8]) {
+    while s.i < b.len {
+        let c = b[s.i]
+        if c == ' ' || (c >= 9 && c <= 13) {
+            s.i += 1
+        } else if c == '/' && at(b, s.i + 1) == '/' {
+            s.i = std.bytes.find_byte(b, s.i, b.len, '\n')
+        } else if c == '/' && at(b, s.i + 1) == '*' {
+            s.i = std.num.min(std.bytes.find(b, std.num.min(s.i + 2, b.len), b.len, b"*/") + 2, b.len)
+        } else if c == 0xC2 && at(b, s.i + 1) == 0xA0 {
+            // A space without a break, and below the sign at the beginning of some files.
+            s.i += 2
+        } else if c == 0xEF && at(b, s.i + 1) == 0xBB && at(b, s.i + 2) == 0xBF {
+            s.i += 3
+        } else {
+            return
+        }
+    }
+}
+fn Scan.string(mut s: Scan, b: [u8]) {
+    let from = s.i
+    let q = at(b, from)
+    s.i += 1
+    while s.i < b.len && b[s.i] != q && b[s.i] != '\n' { s.i += if b[s.i] == '\\' { 2 } else { 1 } }
+    s.i += 1
+    s.texts.push((from, s.i))
+}
+fn Scan.regex(mut s: Scan, b: [u8]) {
+    let from = s.i
+    let class = false
+    s.i += 1
+    while s.i < b.len {
+        let c = b[s.i]
+        if c == '\\' { s.i += 1 } else if c == '[' { class = true } else if c == ']' { class = false } else if c == '/' && !class { break } else if c == '\n' { return }
+        s.i += 1
+    }
+    s.i += 1
+    s.texts.push((from, s.i))
+}
+/// Over a word. Gives where it began.
+fn Scan.word(mut s: Scan, b: [u8]) -> u64 {
+    let from = s.i
+    while s.i < b.len && is_word(b[s.i]) { s.i += 1 }
+    from
+}
+/// The name of a module, if one stands here, and what follows it.
+fn Scan.name(mut s: Scan, b: [u8]) -> bool {
+    s.space(b)
+    if at(b, s.i) != '"' && at(b, s.i) != '\'' { return false }
+    let from = s.i
+    s.string(b)
+    s.found.push(Find { kind: .Name, from, to: std.num.min(s.i, b.len) })
+    let back = s.i
+    s.space(b)
+    let w = s.word(b)
+    if one_of(b, w, s.i, ["with", "assert"]) {
+        s.space(b)
+        if at(b, s.i) == '{' {
+            while s.i < b.len && b[s.i] != '}' { if b[s.i] == '"' || b[s.i] == '\'' { s.string(b) } else { s.i += 1 } }
+            s.i += 1
+            s.found.push(Find { kind: .With, from: w, to: std.num.min(s.i, b.len) })
+            return true
+        }
+    }
+    s.i = back
+    true
+}
+/// After `import` or `export … `: over the names up to `from "…"`.
+fn Scan.clause(mut s: Scan, b: [u8]) {
+    let back = s.i
+    for _ in 0u64..100_000 {
+        s.space(b)
+        let c = at(b, s.i)
+        if c == '"' || c == '\'' {
+            // A name in a list can be a text, too.
+            s.string(b)
+        } else if c == '{' || c == '}' || c == ',' || c == '*' {
+            s.i += 1
+        } else if is_word(c) && s.i < b.len {
+            let w = s.word(b)
+            if same(b, w, s.i, "from") {
+                if s.name(b) { return }
+                s.i = w + 4
+            }
+        } else {
+            break
+        }
+    }
+    s.i = back
+}
+/// The text of a template. True when it stopped at `${`.
+fn Scan.template(mut s: Scan, b: [u8], tagged: bool) -> bool {
+    let from = s.i
+    let more = false
+    while s.i < b.len {
+        let c = b[s.i]
+        if c == '\\' {
+            s.i += 1
+        } else if c == '`' {
+            s.i += 1
+            break
+        } else if c == '$' && at(b, s.i + 1) == '{' {
+            s.i += 2
+            more = true
+            break
+        }
+        s.i += 1
+    }
+    if !tagged { s.texts.push((from, s.i)) }
+    more
+}
+
+/// Up to `end`: what begins before it is read whole.
+fn Scan.run(mut s: Scan, b: [u8], module: bool, end: u64) {
+    // For each open bracket: is what follows its end a value, so that `/` divides?
+    let open: Vec<Bracket> = []
+    // The calls of `import` that are open: how deep, and which find.
+    let calls: Vec<(u64, u64)> = []
+    // Is what stands before `/` a value?
+    let value = false
+    let before: Before = .Nothing
+    let dot = false
+    while s.i < end {
+        s.space(b)
+        if s.i >= end { return }
+        let from = s.i
+        let c = b[from]
+        if c == '"' || c == '\'' {
+            s.string(b)
+            value = true
+            before = .Nothing
+        } else if c == '`' {
+            s.i += 1
+            // A function before a template can see how it is written.
+            let tagged = value
+            let more = s.template(b, tagged)
+            if more { open.push(Bracket { sign: '`', value: tagged }) }
+            value = !more
+            before = .Nothing
+        } else if c == '/' && !value {
+            s.regex(b)
+            value = true
+            before = .Nothing
+        } else if c == '(' {
+            open.push(Bracket { sign: c, value: before != .Control })
+            s.i += 1
+            value = false
+            before = .Nothing
+        } else if c == '{' {
+            // After a sign or a word like `return` it is an object, else a block.
+            open.push(Bracket { sign: c, value: !value && (before == .Operator || before == .Sign) })
+            s.i += 1
+            value = false
+            before = .Nothing
+        } else if c == '[' {
+            open.push(Bracket { sign: c, value: true })
+            s.i += 1
+            value = false
+            before = .Sign
+        } else if c == ')' || c == ']' || c == '}' {
+            s.i += 1
+            let o = open.pop() ?? Bracket { sign: 0, value: true }
+            let n = calls.len()
+            if n > 0 && calls[n - 1].0 == open.len() {
+                let which = calls[n - 1].1
+                calls.truncate(n - 1)
+                // `import(a) {` is a method with this name.
+                let back = s.i
+                s.space(b)
+                if at(b, s.i) == '{' && std.bytes.find_byte(b, back, s.i, '\n') == s.i { try { let _ = s.found.remove(which)? } catch { std.NotFound { .. } => {} } }
+                s.i = back
+            }
+            if c == '}' && o.sign == '`' {
+                let more = s.template(b, o.value)
+                if more { open.push(o) }
+                value = !more
+            } else {
+                value = o.value
+            }
+            before = .Nothing
+        } else if is_word(c) {
+            let _ = s.word(b)
+            let to = s.i
+            if !dot && to - from == 6 && same(b, from, to, "import") {
+                s.space(b)
+                let d = at(b, s.i)
+                if d == '(' {
+                    calls.push((open.len(), s.found.len()))
+                    s.i += 1
+                    s.found.push(Find { kind: .Call, from, to: s.i })
+                    open.push(Bracket { sign: '(', value: true })
+                    value = false
+                    before = .Nothing
+                    continue
+                }
+                if d == '.' {
+                    s.i += 1
+                    s.space(b)
+                    let w = s.word(b)
+                    if module && same(b, w, s.i, "meta") { s.found.push(Find { kind: .Meta, from, to: s.i }) }
+                    value = true
+                    before = .Nothing
+                    continue
+                }
+                if module && open.len() == 0 {
+                    if !s.name(b) { s.clause(b) }
+                    value = false
+                    before = .Nothing
+                    continue
+                }
+                s.i = to
+            }
+            if !dot && module && open.len() == 0 && same(b, from, to, "export") {
+                s.space(b)
+                if at(b, s.i) == '*' || at(b, s.i) == '{' {
+                    s.clause(b)
+                    // A list without `from` is over with its bracket.
+                    if at(b, s.i) == '{' {
+                        open.push(Bracket { sign: '{', value: false })
+                        s.i += 1
+                    }
+                }
+                value = false
+                before = .Nothing
+                continue
+            }
+            value = true
+            before = .Nothing
+            if !dot {
+                before = .Word
+                // These words have two to ten letters, and most names in packed scripts have one.
+                if to - from >= 2 && to - from <= 10 && c >= 'a' && c <= 'y' {
+                    if one_of(b, from, to, ["return", "typeof", "case", "in", "of", "yield", "await", "void", "delete", "new", "default"]) {
+                        before = .Operator
+                        value = false
+                    } else if one_of(b, from, to, ["instanceof", "do", "else", "throw", "extends"]) {
+                        value = false
+                    } else if one_of(b, from, to, ["if", "while", "for", "with"]) {
+                        before = .Control
+                    }
+                }
+            }
+        } else if (c == '+' || c == '-') && at(b, from + 1) == c {
+            // `a++ / b` divides, `++/x/` nobody writes.
+            s.i += 2
+        } else {
+            s.i += 1
+            value = false
+            // `=>` opens the body of a function, and `;` ends a statement.
+            before = if c == ';' || (c == '>' && from > 0 && b[from - 1] == '=') { .Nothing } else { .Sign }
+            dot = c == '.' && at(b, from + 1) != '.' && !(from > 0 && b[from - 1] == '.')
+            continue
+        }
+        dot = false
+    }
+}
+
+fn has(b: [u8], word: str) -> bool {
+    let w: [u8] = word
+    std.bytes.find(b, 0, b.len, w) < b.len
+}
+/// Could a bracket follow `import` somewhere? Most scripts only have the word in a text such as "!important".
+fn may_call(b: [u8]) -> bool {
+    let word: [u8] = "import"
+    let i = std.bytes.find(b, 0, b.len, word)
+    while i < b.len {
+        i += word.len
+        while i < b.len && (b[i] == ' ' || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+        // A comment or one of the rare spaces can stand between them, too.
+        let c = at(b, i)
+        if c == '(' || c == '/' || c == 0xC2 || c == 0xEF { return true }
+        i = std.bytes.find(b, i, b.len, word)
+    }
+    false
+}
+pub fn scan(b: [u8], module: bool) -> Vec<Find> {
+    if module { if !has(b, "import") && !has(b, "export") { return [] } } else if !may_call(b) { return [] }
+    let s = Scan {}
+    s.run(b, module, b.len)
+    let Scan { found, .. } = move s
+    found
+}
+
+/// A script in one byte for each letter, which takes half the memory. JavaScriptCore keeps a whole script in two bytes for each letter when
+/// one of them is above 255. Those are nearly always in texts, where `\u2026` says the same as the letter itself. `None`: it stays as it is.
+pub fn narrow(b: [u8]) -> Option<Vec<u8>> {
+    let first = std.bytes.find_non_ascii(b, 0, b.len)
+    let texts: Vec<(u64, u64)> = []
+    // The lead bytes C2 and C3 are those of the letters 80 to FF.
+    let last = b.len
+    while last > first && b[last - 1] <= 0xC3 { last -= 1 }
+    if last > first {
+        let s = Scan {}
+        s.run(b, false, last)
+        let Scan { texts: t, .. } = move s
+        texts = t
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len + 1024)
+    out.push_bytes(b[0..first])
+    let i = first
+    let t: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c < 0x80 {
+            let to = std.bytes.find_non_ascii(b, i, b.len)
+            out.push_bytes(b[i..to])
+            i = to
+            continue
+        }
+        if c < 0xC4 {
+            out.push((c & 3) << 6 | (b[i + 1] & 0x3F))
+            i += 2
+            continue
+        }
+        while t < texts.len() && texts[t].1 <= i { t += 1 }
+        let size: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+        // An odd number of backslashes right before.
+        let slash = false
+        let k = i
+        while k > 0 && b[k - 1] == '\\' { slash = !slash; k -= 1 }
+        // The two that end a line, a letter behind a backslash, and all that is outside of texts: not worth the trouble.
+        if slash || (c == 0xE2 && b[i + 1] == 0x80 && (b[i + 2] == 0xA8 || b[i + 2] == 0xA9)) || t >= texts.len() || texts[t].0 > i { return .None }
+        let w: Vec<u16> = []
+        marrow.push_wide(mut w, b[i..i + size])
+        for u in w {
+            out.push_str("\\u")
+            for k in [12u32, 8, 4, 0] { let d = (u.to_u32() >> k & 15).to_u8(); out.push(if d < 10 { '0' + d } else { 'a' + (d - 10) }) }
+        }
+        i += size
+    }
+    .Some(out)
+}
+
+/// The text between quotes. Names of modules with signs of escape in them are rare.
+fn unquote(b: [u8]) -> str {
+    if b.len < 2 { return "" }
+    let inner = std.text.from_utf8_lossy(b[1..b.len - 1])
+    if !inner.contains("\\") { return inner }
+    std.json.decode<str>("\"${inner.replace("\\'", "'")}\"") catch { _ => inner.replace("\\", "") }
+}
+
+/// The type in `with { … }`, or why the module cannot run. The first letter is the kind of the error, see `lostWhy` in `net.js`.
+fn type_in(b: [u8]) -> str fails { owl.world.maps.Unknown } {
+    let s = Scan {}
+    let kind = ""
+    s.i = std.bytes.find_byte(b, 0, b.len, '{') + 1
+    while s.i < b.len {
+        s.space(b)
+        if s.i >= b.len || at(b, s.i) == '}' { break }
+        let from = s.i
+        let quoted = b[from] == '"' || b[from] == '\''
+        if quoted { s.string(b) } else { let _ = s.word(b) }
+        let end = std.num.min(s.i, b.len)
+        let key = if quoted { unquote(b[from..end]) } else { std.text.from_utf8_lossy(b[from..end]) }
+        if key != "type" { fail owl.world.maps.Unknown { why: "\u{1}an import has no attribute \"$key\"" } }
+        s.space(b)
+        s.i += 1
+        s.space(b)
+        let v = s.i
+        if at(b, v) != '"' && at(b, v) != '\'' { fail owl.world.maps.Unknown { why: "\u{1}the type of an import is no text" } }
+        s.string(b)
+        kind = unquote(b[v..std.num.min(s.i, b.len)])
+        if kind != "json" && kind != "css" && kind != "text" { kind = "\u{3}there are no modules of the type \"$kind\"" }
+        s.space(b)
+        if at(b, s.i) == ',' { s.i += 1 }
+    }
+    kind
+}
+
+/// A script with whole addresses. `needs`: the modules that it takes in.
+pub struct Ready { pub code: Option<Vec<u8>>, pub needs: Vec<str> }
+/// An unknown name stops the module, as in browsers.
+pub fn rewrite(b: [u8], found: Vec<Find>, base: str, map: owl.world.maps.ImportMap) -> Ready needs { owl.world.url.Names } fails { owl.world.maps.Unknown } {
+    let r = Ready { code: .None, needs: [] }
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len + 200)
+    let from: u64 = 0
+    // A wrong attribute anywhere comes before a name that leads nowhere.
+    let types: Vec<str> = []
+    for f in found { types.push(if f.kind == .With { type_in(b[f.from..f.to])? } else { "" }) }
+    for k in 0..found.len() {
+        let f = found[k]
+        out.push_bytes(b[from..f.from])
+        match f.kind {
+            .Name => {
+                let url = map.resolve(unquote(b[f.from..f.to]), base)?
+                if k + 1 < found.len() && found[k + 1].kind == .With && types[k + 1].len() > 0 {
+                    let kind = types[k + 1].clone()
+                    if kind.starts_with("\u{3}") { fail owl.world.maps.Unknown { why: kind } }
+                    // Told apart from a script at the same address.
+                    url = "$url${if url.contains("#") { "&" } else { "#" }}owl:$kind"
+                }
+                out.push_str(std.json.encode(url))
+                r.needs.push(url)
+            }
+            .With => {}
+            .Call => out.push_str("__owl_import(${std.json.encode(base)},")
+            .Meta => out.push_str("__owl_meta(${std.json.encode(base)})")
+        }
+        for i in f.from..f.to { if b[i] == '\n' { out.push('\n') } }
+        from = f.to
+    }
+    out.push_bytes(b[from..])
+    r.code = .Some(out)
+    r
+}

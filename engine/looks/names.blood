@@ -1,0 +1,2 @@
+namespace looks.names
+pub fn known() -> looks.atoms.Atoms { looks.css.known_atoms() }

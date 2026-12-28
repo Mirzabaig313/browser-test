@@ -1,0 +1,120 @@
+/// The ways two colours mix, as "Compositing and Blending" of the W3C describes them.
+namespace looks.blend
+
+@derive(Copy, Eq, Show)
+pub enum Blend {
+    Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion
+    Hue, Saturation, Color, Luminosity
+    /// Added up.
+    Plus
+    /// What lies under it stays only where this covers: a mask.
+    Keep
+}
+
+@derive(Copy)
+priv struct C { r: f32, g: f32, b: f32 }
+
+priv fn screen(b: f32, s: f32) -> f32 { b + s - b * s }
+
+priv fn hard(b: f32, s: f32) -> f32 { if s <= 0.5 { b * 2.0 * s } else { screen(b, 2.0 * s - 1.0) } }
+
+priv fn soft(b: f32, s: f32) -> f32 {
+    if s <= 0.5 { return b - (1.0 - 2.0 * s) * b * (1.0 - b) }
+    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f32.sqrt(b) }
+    b + (2.0 * s - 1.0) * (d - b)
+}
+
+priv fn one(how: Blend, b: f32, s: f32) -> f32 {
+    match how {
+        .Multiply => b * s
+        .Screen => screen(b, s)
+        .Overlay => hard(s, b)
+        .Darken => std.f32.min(b, s)
+        .Lighten => std.f32.max(b, s)
+        .ColorDodge => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f32.min(b / (1.0 - s), 1.0) }
+        .ColorBurn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f32.min((1.0 - b) / s, 1.0) }
+        .HardLight => hard(b, s)
+        .SoftLight => soft(b, s)
+        .Difference => std.f32.abs(b - s)
+        .Exclusion => b + s - 2.0 * b * s
+        _ => s
+    }
+}
+
+priv fn light(c: C) -> f32 { 0.3 * c.r + 0.59 * c.g + 0.11 * c.b }
+
+priv fn low(c: C) -> f32 { std.f32.min(c.r, std.f32.min(c.g, c.b)) }
+
+priv fn high(c: C) -> f32 { std.f32.max(c.r, std.f32.max(c.g, c.b)) }
+
+/// `c` with the lightness `to`, inside of what can be shown.
+priv fn with_light(c: C, to: f32) -> C {
+    let d = to - light(c)
+    let c = C { r: c.r + d, g: c.g + d, b: c.b + d }
+    let (l, n, x) = (light(c), low(c), high(c))
+    if n < 0.0 { let k = l / std.f32.max(l - n, 0.000001); c = C { r: l + (c.r - l) * k, g: l + (c.g - l) * k, b: l + (c.b - l) * k } }
+    if x > 1.0 { let k = (1.0 - l) / std.f32.max(x - l, 0.000001); c = C { r: l + (c.r - l) * k, g: l + (c.g - l) * k, b: l + (c.b - l) * k } }
+    c
+}
+
+priv fn with_strength(c: C, to: f32) -> C {
+    let (n, now) = (low(c), high(c) - low(c))
+    if !(now > 0.0) { return C { r: 0.0, g: 0.0, b: 0.0 } }
+    C { r: (c.r - n) * to / now, g: (c.g - n) * to / now, b: (c.b - n) * to / now }
+}
+
+/// The colour of a point before it was multiplied with its cover `a`.
+priv fn plain(p: u32, a: f32) -> C {
+    if !(a > 0.0) { return C { r: 0.0, g: 0.0, b: 0.0 } }
+    let k = 1.0 / (255.0 * a)
+    C { r: std.f32.min((p & 255).to_f32() * k, 1.0), g: std.f32.min(((p >> 8) & 255).to_f32() * k, 1.0), b: std.f32.min(((p >> 16) & 255).to_f32() * k, 1.0) }
+}
+
+priv fn byte(v: f32) -> u32 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+priv fn plus(d: u32, s: u32, n: u32) -> u32 { std.num.min(((d >> n) & 255) + ((s >> n) & 255), 255) << n }
+
+/// `s` mixed with `d`; both multiplied with their cover.
+pub fn mix(how: Blend, d: u32, s: u32) -> u32 {
+    if s >> 24 == 0 { return d }
+    if how == .Plus {
+        return plus(d, s, 0) | plus(d, s, 8) | plus(d, s, 16) | plus(d, s, 24)
+    }
+    let (ad, a) = ((d >> 24).to_f32() / 255.0, (s >> 24).to_f32() / 255.0)
+    let (b, c) = (plain(d, ad), plain(s, a))
+    let m = match how {
+        .Hue => with_light(with_strength(c, high(b) - low(b)), light(b))
+        .Saturation => with_light(with_strength(b, high(c) - low(c)), light(b))
+        .Color => with_light(c, light(b))
+        .Luminosity => with_light(b, light(c))
+        _ => C { r: one(how, b.r, c.r), g: one(how, b.g, c.g), b: one(how, b.b, c.b) }
+    }
+    let (k0, k1, k2) = (a * (1.0 - ad), a * ad, (1.0 - a) * ad)
+    let all = byte(a + ad - a * ad)
+    let r = std.num.min(byte(k0 * c.r + k1 * m.r + k2 * b.r), all)
+    let g = std.num.min(byte(k0 * c.g + k1 * m.g + k2 * b.g), all)
+    let u = std.num.min(byte(k0 * c.b + k1 * m.b + k2 * b.b), all)
+    r | g << 8 | u << 16 | all << 24
+}
+
+/// Changes all colours by one rule: four rows for red, green, blue and cover, each with factors for the
+/// four and what is added, from 0 to 1.
+pub fn change(mut data: [u32], m: [f32; 20]) {
+    let (last, now) = (0u32, changed(0, m))
+    for i in 0..data.len() {
+        // Neighbours are often equal.
+        if data[i] != last {
+            last = data[i]
+            now = changed(last, m)
+        }
+        data[i] = now
+    }
+}
+
+priv fn changed(p: u32, m: [f32; 20]) -> u32 {
+    let a = (p >> 24).to_f32() / 255.0
+    let c = plain(p, a)
+    let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for r in 0u64..4 { v[r] = std.f32.clamp(m[r * 5] * c.r + m[r * 5 + 1] * c.g + m[r * 5 + 2] * c.b + m[r * 5 + 3] * a + m[r * 5 + 4], 0.0, 1.0) }
+    byte(v[0] * v[3]) | byte(v[1] * v[3]) << 8 | byte(v[2] * v[3]) << 16 | byte(v[3]) << 24
+}

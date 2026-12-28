@@ -1,0 +1,140 @@
+/// Marks by chance, for tests: places, sizes and orders that no page would ask for, or only a hostile one.
+namespace looks.anything
+
+/// Numbers by chance: first those of `bytes`, then from `state`.
+pub struct Dice { pub bytes: Vec<u8> = [], pub state: u64 = 1, at: u64 = 0 }
+
+/// A number below `n`.
+@overflow(wrap)
+pub fn Dice.pick(mut d: Dice, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if d.at + 1 < d.bytes.len() {
+        d.at += 2
+        return (d.bytes[d.at - 2].to_u64() << 8 | d.bytes[d.at - 1].to_u64()) % n
+    }
+    d.state = d.state * 6364136223846793005 + 1442695040888963407
+    (d.state >> 33) % n
+}
+
+fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> looks.geom.Rect { looks.geom.Rect { x0, y0, x1, y1 } }
+
+fn sharp() -> looks.path.Radii { looks.path.Radii {} }
+
+fn number(mut t: Dice) -> f32 {
+    match t.pick(12) {
+        0 => 0.0
+        1 => std.f32.MAX
+        2 => -std.f32.MAX
+        3 => std.f32.MAX * 10.0
+        4 => std.f32.MAX * 10.0 - std.f32.MAX * 10.0
+        5 => 0.00001
+        6 => 100000000.0
+        _ => (t.pick(4000).to_f32() - 1000.0) / 10.0
+    }
+}
+
+fn some_rect(mut t: Dice) -> looks.geom.Rect {
+    if t.pick(4) == 0 { return rect(number(mut t), number(mut t), number(mut t), number(mut t)) }
+    looks.geom.Rect.sized(t.pick(1000).to_f32() / 10.0 - 20.0, t.pick(2000).to_f32() / 10.0 - 20.0, t.pick(900).to_f32() / 10.0, t.pick(1500).to_f32() / 10.0)
+}
+
+fn some_radii(mut t: Dice) -> looks.path.Radii {
+    let r = sharp()
+    if t.pick(3) > 0 { for i in 0u64..4 { r.c[i] = looks.path.Corner { x: number(mut t), y: number(mut t) } } }
+    r
+}
+
+fn some_color(mut t: Dice) -> looks.pixels.Color { looks.pixels.Color { r: t.pick(256).to_u8(), g: t.pick(256).to_u8(), b: t.pick(256).to_u8(), a: if t.pick(2) == 0 { 255 } else { t.pick(256).to_u8() } } }
+
+fn some_fill(mut t: Dice, mut l: looks.list.List) -> looks.ink.Fill {
+    match t.pick(4) {
+        0 => {
+            let stops: Vec<looks.ink.Stop> = []
+            let at = number(mut t)
+            for _ in 0..t.pick(5) { stops.push(looks.ink.Stop { at, color: some_color(mut t) }); at += t.pick(10).to_f32() / 10.0 }
+            let way: looks.ink.Way = match t.pick(3) {
+                0 => .Line { x0: number(mut t), y0: number(mut t), x1: number(mut t), y1: number(mut t) }
+                1 => .Round { x: number(mut t), y: number(mut t), rx: number(mut t), ry: number(mut t) }
+                _ => .Around { x: number(mut t), y: number(mut t), start: number(mut t) }
+            }
+            let g = looks.ink.Gradient { way, stops, repeats: t.pick(2) == 0 }
+            l.gradient(g, number(mut t))
+        }
+        1 => {
+            let place = some_place(mut t)
+            l.picture(t.pick(3).to_u32(), looks.ink.Lie { place, across: t.pick(2) == 0, down: t.pick(2) == 0, alpha: number(mut t) })
+        }
+        _ => l.color(some_color(mut t))
+    }
+}
+
+fn some_place(mut t: Dice) -> looks.geom.Affine {
+    match t.pick(5) {
+        0 => looks.geom.Affine { a: number(mut t), b: number(mut t), c: number(mut t), d: number(mut t), e: number(mut t), f: number(mut t) }
+        1 => looks.geom.Affine.turn(number(mut t))
+        2 => looks.geom.Affine.scale(number(mut t), number(mut t))
+        3 => looks.geom.Affine.moved(number(mut t), number(mut t))
+        _ => looks.geom.Affine {}
+    }
+}
+
+fn some_path(mut t: Dice) -> looks.path.Path {
+    let p = looks.path.Path {}
+    for _ in 0..t.pick(12) {
+        match t.pick(4) {
+            0 => p.start(number(mut t), number(mut t))
+            1 => p.line(number(mut t), number(mut t))
+            2 => p.steps.push(.Quad { ax: number(mut t), ay: number(mut t), x: number(mut t), y: number(mut t) })
+            _ => p.steps.push(.Cubic { ax: number(mut t), ay: number(mut t), bx: number(mut t), by: number(mut t), x: number(mut t), y: number(mut t) })
+        }
+    }
+    p
+}
+
+const MODES: [looks.blend.Blend; 18] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity, .Plus, .Keep]
+
+fn some_group(mut t: Dice) -> looks.list.Group {
+    let effects: Vec<looks.list.Effect> = []
+    for _ in 0..t.pick(3) {
+        match t.pick(3) {
+            0 => effects.push(.Blur(t.pick(60).to_f32() / 10.0))
+            1 => effects.push(.Drop { x: number(mut t), y: number(mut t), sigma: t.pick(50).to_f32() / 10.0, color: some_color(mut t) })
+            _ => { let m: [f32; 20] = [0.0; 20]; for i in 0u64..20 { m[i] = number(mut t) }; effects.push(.Colors(m)) }
+        }
+    }
+    looks.list.Group { alpha: number(mut t), blend: MODES[t.pick(18)], effects }
+}
+
+/// Draws any marks, sound or not. True if the picture is sound: no colour is more than its cover.
+pub fn is_sound(mut t: Dice) -> bool {
+    let l = looks.list.List {}
+    if looks.pixels.Pixels.from_bytes(2, 1, [255, 0, 0, 255, 0, 9, 0, 100], true) is .Some(p) { let _ = l.keep_picture(move p) }
+    let _ = l.keep_mask(-1, -2, 3, 2, [255, 0, 128, 255, 1, 7])
+    l.clear(t.pick(90), t.pick(150))
+    for _ in 0..t.pick(30) {
+        match t.pick(16) {
+            0 => l.place = some_place(mut t)
+            1 => l.cut_box(some_rect(mut t), some_radii(mut t))
+            2 => l.cut_path(some_path(mut t))
+            3 => l.uncut()
+            4 => l.group(some_group(mut t))
+            5 => l.end_group()
+            6 => { let (r, k, h, i, f) = (some_rect(mut t), some_radii(mut t), some_rect(mut t), some_radii(mut t), some_fill(mut t, mut l)); l.fill_ring(r, k, h, i, f) }
+            7 => l.shadow(some_rect(mut t), some_radii(mut t), t.pick(90).to_f32() / 10.0, some_color(mut t), if t.pick(2) == 0 { .None } else { .Some((some_rect(mut t), some_radii(mut t))) })
+            8 => l.inner_shadow(some_rect(mut t), some_radii(mut t), some_rect(mut t), some_radii(mut t), t.pick(90).to_f32() / 10.0, some_color(mut t))
+            9 => { let f = some_fill(mut t, mut l); l.mask(t.pick(2).to_u32(), t.pick(100).to_i32() - 5, t.pick(150).to_i32() - 5, f) }
+            10 => { let (p, f) = (some_path(mut t), some_fill(mut t, mut l)); l.fill_path(p, f) }
+            11 => { let (p, f) = (some_path(mut t), some_fill(mut t, mut l)); l.fill_path(p.grown(number(mut t), number(mut t)), f) }
+            12 => { let (r, k, f) = (some_rect(mut t), some_radii(mut t), some_fill(mut t, mut l)); l.fill_path(looks.path.Path.from_box(r, k).dashed(number(mut t), number(mut t), number(mut t), t.pick(2) == 0), f) }
+            _ => { let (r, k, f) = (some_rect(mut t), some_radii(mut t), some_fill(mut t, mut l)); l.fill_box(r, k, f) }
+        }
+    }
+    let ground = some_color(mut t)
+    let out: Vec<u32> = Vec.filled(l.w * l.h, 0)
+    let b = looks.band.Brush {}
+    let done = b.draw(mut l, mut out.view_of_mut(), ground)
+    // A clear error is as good as a picture.
+    if done is .Err(_) { return true }
+    for p in out { let a = p >> 24; if (p & 255) > a || ((p >> 8) & 255) > a || ((p >> 16) & 255) > a { return false } }
+    true
+}

@@ -1,0 +1,192 @@
+/// Addresses as scripts see them. Reading them is in the standard library of Blood; here is what it leaves out: changing one part.
+/// https://url.spec.whatwg.org/#api
+namespace owl.world.url
+
+/// ICU of macOS. The library of Blood turns names into ASCII, but does not look whether such a name is allowed: letters of two directions in
+/// one name, joiners in the wrong place.
+pub extern service Names {
+    fn open(options: u32, @ptr mut code: [i32]) -> u64 = "uidna_openUTS46"
+    fn ascii(names: u64, @ptr name: [u8], n: i32, @ptr mut to: [u8], room: i32, @ptr mut info: [u32], @ptr mut code: [i32]) -> i32 = "uidna_nameToASCII_UTF8"
+    fn close(names: u64) = "uidna_close"
+}
+fn is_name(host: str) -> bool needs { Names } {
+    let code: [i32; 1] = [0]
+    // With the rules for directions and joiners, and without the exceptions of the older standard.
+    let n = Names.open(0x3C, mut code)
+    if n == 0 { return false }
+    let to: [u8; 2048] = [0; 2048]
+    let info: [u32; 4] = [16, 0, 0, 0]
+    let _ = Names.ascii(n, host, host.len().to_i32(), mut to, 2048, mut info, mut code)
+    Names.close(n)
+    // How long a name is and where it has hyphens does not matter here.
+    code[0] <= 0 && info[1] & 0xFFFF_FFC0 == 0
+}
+
+pub fn read(s: str, base: str) -> Option<std.url.Url> needs { Names } {
+    let u = try {
+        if base.is_empty() { std.url.parse(s)? } else {
+            let .Some(b) = read(base, "") else { return .None }
+            b.resolve(s)?
+        }
+    } catch { std.Malformed { .. } => return .None }
+    // A name that was ASCII before is right as it is.
+    if u.host.contains("xn--") && is_special(u.scheme) && !std.text.ascii_lower_str(clean(s)).contains(u.host) && !is_name(u.host) { return .None }
+    .Some(u)
+}
+pub fn join(s: str, base: str) -> Option<str> needs { Names } { if read(s, base) is .Some(u) { .Some(u.href()) } else { .None } }
+
+fn is_special(scheme: str) -> bool { scheme == "https" || scheme == "http" || scheme == "file" || scheme == "ws" || scheme == "wss" || scheme == "ftp" }
+fn port_of(scheme: str) -> u16 { match scheme { "https" | "wss" => 443, "http" | "ws" => 80, "ftp" => 21, _ => 0 } }
+/// Is there a `//` with a host behind the scheme, even an empty one?
+fn has_host(u: std.url.Url) -> bool { u.text[u.scheme.len()..u.text.len()].starts_with("://") }
+fn is_opaque(u: std.url.Url) -> bool { !has_host(u) && !u.path.starts_with("/") && !u.path.is_empty() || (!has_host(u) && u.path.is_empty()) }
+
+/// The parts that `URL` in JavaScript has, in the order of `js/data.js`: href, protocol, username, password, host, hostname, port, pathname,
+/// search, hash, origin.
+pub fn parts(u: std.url.Url) -> [str; 11] {
+    let port = if u.port is .Some(p) { "$p" } else { "" }
+    let q = u.query ?? ""
+    let f = u.fragment ?? ""
+    [u.href(), "${u.scheme}:", u.username().to_owned(), u.password().to_owned(), if port.is_empty() { u.host.clone() } else { "${u.host}:$port" }, u.host.clone(), port, u.path.clone(),
+        if q.is_empty() { "" } else { "?$q" }, if f.is_empty() { "" } else { "#$f" }, u.origin()]
+}
+
+/// The address with its parts written one behind the other.
+fn whole(u: std.url.Url, host: bool) -> str {
+    let s = "${u.scheme}:"
+    if host {
+        s.push("//")
+        if !u.userinfo.is_empty() { s.push(u.userinfo); s.push("@") }
+        s.push(u.host)
+        if u.port is .Some(p) { s.push(":$p") }
+    } else if u.path.starts_with("//") {
+        s.push("/.")
+    }
+    s.push(u.path)
+    if u.query is .Some(q) { s.push("?"); s.push(q) }
+    if u.fragment is .Some(f) { s.push("#"); s.push(f) }
+    s
+}
+
+/// `data:` addresses may hold signs that Foundation writes as `%XX`. JavaScriptCore then takes one module for two, so they are written so before.
+pub fn tidy(s: str) -> str { if s.starts_with("data:") { quote(s, " \"<>[\\]^`{|}", false) } else { s.clone() } }
+
+/// Everything that is no visible ASCII, and `more`, as `%XX`. `skip`: tabs and line ends are left out.
+fn quote(s: str, more: str, skip: bool) -> str {
+    let out: Vec<u8> = []
+    let b: [u8] = s
+    let m: [u8] = more
+    for c in b {
+        if skip && (c == 9 || c == 10 || c == 13) { continue }
+        if c <= ' ' && !(c == ' ' && std.bytes.find_byte(m, 0, m.len, ' ') == m.len) || c >= 0x7F || (c != ' ' && std.bytes.find_byte(m, 0, m.len, c) < m.len) {
+            let hex: [u8] = "0123456789ABCDEF"
+            out.push('%')
+            out.push(hex[(c >> 4).to_u64()])
+            out.push(hex[(c & 15).to_u64()])
+        } else {
+            out.push(c)
+        }
+    }
+    out.into_str() catch { _ => "" }
+}
+fn clean(s: str) -> str { s.replace("\t", "").replace("\n", "").replace("\r", "") }
+fn cut(s: str, ends: str) -> str {
+    let b: [u8] = s
+    let e: [u8] = ends
+    for i in 0..b.len { if std.bytes.find_byte(e, 0, e.len, b[i]) < e.len { return s[0..i].clone() } }
+    s.clone()
+}
+
+/// Port digits at the beginning. `None`: none, or too many.
+fn digits(s: str) -> Option<u32> {
+    let n: u32 = 0
+    let any = false
+    for c in std.bytes.of_str(s) {
+        if c < '0' || c > '9' { break }
+        any = true
+        n = n * 10 + (c - '0').to_u32()
+        if n > 65535 { return .None }
+    }
+    if any { .Some(n) } else { .None }
+}
+fn put_port(mut u: std.url.Url, s: str) {
+    if digits(s) is .Some(n) { u.port = if n > 0 && n.to_u16() == port_of(u.scheme) { .None } else { .Some(n.to_u16()) } }
+}
+
+/// Sets one part. A value that does not fit changes nothing, as the standard wants.
+pub fn put(move u: std.url.Url, part: str, value: str) -> std.url.Url needs { Names } {
+    let special = is_special(u.scheme)
+    let host = has_host(u)
+    let opaque = is_opaque(u)
+    let no_login = !host || u.host.is_empty() || u.scheme == "file"
+    match part {
+        "protocol" => {
+            let v = cut(clean(value), ":")
+            let b: [u8] = v
+            if b.len == 0 || (b[0] | 32) < 'a' || (b[0] | 32) > 'z' { return u }
+            for c in b { if !((c | 32) >= 'a' && (c | 32) <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') { return u } }
+            let to = std.text.ascii_lower_str(v)
+            if is_special(to) != special || (to == "file" && (!u.userinfo.is_empty() || u.port.is_some())) || (u.scheme == "file" && u.host.is_empty()) { return u }
+            u.scheme = to
+            if u.port is .Some(p) && p == port_of(u.scheme) { u.port = .None }
+        }
+        "username" | "password" => {
+            if no_login { return u }
+            let name = u.username().to_owned()
+            let pass = u.password().to_owned()
+            let v = quote(value, " \"#<>?`{}/:;=@[\\]^|", false)
+            if part == "username" { name = v } else { pass = v }
+            u.userinfo = if pass.is_empty() { name } else { "$name:$pass" }
+        }
+        "host" | "hostname" => {
+            if opaque { return u }
+            let v = cut(clean(value), if special { "/?#\\" } else { "/?#" })
+            let b: [u8] = v
+            // The colon before the port, not one in `[…]`.
+            let colon = b.len
+            let inside = false
+            for i in 0..b.len {
+                if b[i] == '[' { inside = true } else if b[i] == ']' { inside = false } else if b[i] == ':' && !inside { colon = i; break }
+            }
+            if colon < b.len && (part == "hostname" || colon == 0) { return u }
+            if u.scheme == "file" && colon < b.len { return u }
+            let h = v[0..colon].clone()
+            if h.is_empty() {
+                if (special && u.scheme != "file") || !u.userinfo.is_empty() || u.port.is_some() { return u }
+                u.host = ""
+            } else {
+                if h.contains("@") { return u }
+                let .Some(x) = read("${u.scheme}://$h/", "") else { return u }
+                u.host = x.host.clone()
+                if colon < b.len { put_port(mut u, v[colon + 1..b.len]) }
+            }
+            host = true
+        }
+        "port" => {
+            if no_login { return u }
+            let v = clean(value)
+            if value.is_empty() { u.port = .None } else { put_port(mut u, v) }
+        }
+        "pathname" => {
+            if opaque { return u }
+            let v = quote(value, " \"#<>?`{}^", true)
+            let slash = v.starts_with("/") || (special && v.starts_with("\\"))
+            if v.is_empty() && !special && host { u.path = "" } else {
+                let s = if host { "${u.scheme}://${if u.host.is_empty() { "" } else { u.host.clone() }}" } else { "${u.scheme}://x" }
+                let .Some(x) = read("$s${if slash { "" } else { "/" }}$v", "") else { return u }
+                u.path = x.path.clone()
+            }
+        }
+        "search" => {
+            let v = if value.starts_with("?") { value[1..value.len()].clone() } else { value.clone() }
+            u.query = if value.is_empty() { .None } else { .Some(quote(v, if special { " \"#<>'" } else { " \"#<>" }, true)) }
+        }
+        "hash" => {
+            let v = if value.starts_with("#") { value[1..value.len()].clone() } else { value.clone() }
+            u.fragment = if value.is_empty() { .None } else { .Some(quote(v, " \"<>`", true)) }
+        }
+        _ => return u
+    }
+    u.text = whole(u, host)
+    u
+}

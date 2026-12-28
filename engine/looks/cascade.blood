@@ -1,0 +1,1217 @@
+/// The cascade: which rules count for each element, and what comes out of them.
+///
+/// Elements with the same rules under parents that pass on the same share one style, so most cost only the search for rules.
+namespace looks.css
+
+/// The style of an element and of its parts; 0: that part is not there.
+@derive(Copy, Eq)
+pub struct Look { pub text: u32 = 0, pub own: u32 = 0, pub before: u32 = 0, pub after: u32 = 0, pub marker: u32 = 0, pub hint: u32 = 0, pub letter: u32 = 0, pub line: u32 = 0 }
+
+/// Lines of rules that are applied one after the other. `from`: 0 the sheets, 1 the attributes, 2 the attribute `style`.
+@derive(Copy)
+priv struct Run { at: u32, end: u32, from: u8 = 0, base: u32 = 0, rank: u32 = 0 }
+
+pub struct Styles {
+    /// The document whose elements are styled.
+    pub top: u32 = looks.tree.PAGE
+    /// As the tree says it about the document.
+    pub quirks: bool = false
+    /// Some element says `content-visibility: auto`.
+    pub some_wait: bool = false
+    /// Some animation follows the scrolling.
+    pub some_line: bool = false
+    /// Some box lends its scrolling to others, by a name.
+    pub some_lend: bool = false
+    /// Such names: whose, and is it scrolled itself?
+    pub lent: Vec<(u32, u32, bool)> = []
+    /// Where such elements lie: from the edge of what scrolls, size, room, scrolled, how far that goes; the same across; then the last two of the window.
+    pub reach: std.Map<u32, [f32; 14]> = std.Map.new()
+    /// Some element is `position: sticky`.
+    pub some_stick: bool = false
+    in_details: bool = false
+    /// Is it a part of a drawing?
+    in_drawing: bool = false
+    /// Its place among its siblings, and how many they are.
+    place: [u32; 2] = [1, 1]
+    place_work: u64 = 0
+    pub low_lines: bool = false
+    pub sheets: Sheets
+    /// The language that the element at hand names itself.
+    tongue: Option<u8> = .None
+    /// Documents that are pictures in this one.
+    pub drawings: Vec<u32> = []
+    /// Lists that the finished styles point to.
+    pub kept: Store = Store {}
+    pub texts: Vec<Text> = []
+    pub owns: Vec<Own> = []
+    /// Number 0 is no style.
+    pub looks: Vec<Look> = [Look {}]
+    /// For each node of the tree its look.
+    pub of: Vec<u32> = []
+    /// Looks of elements in parts of the page that are not shown.
+    aside: std.Map<u32, u32> = std.Map.new()
+    /// Looks by what they were made from.
+    known: std.Map<(u64, u64), u32> = std.Map.new()
+    known_texts: std.Map<u64, u32> = std.Map.new()
+    known_owns: std.Map<u64, u32> = std.Map.new()
+    /// Looks that the boxes ask for besides those of elements.
+    derived: std.Map<(u64, u64), u32> = std.Map.new()
+    /// All sets of custom properties, each in the order of the names; set 0 is that of the page's beginning.
+    vars: Vec<(u32, u32)> = []
+    sets: Vec<Set> = []
+    /// Sets by the set of the parent and what an element says itself.
+    known_vars: std.Map<(u64, u64), u32> = std.Map.new()
+    /// Sets as children get them, without what is not passed on.
+    passed_vars: std.Map<u32, u32> = std.Map.new()
+    /// Lines that had `var()` in them, by property and full text.
+    late: std.Map<(u32, u32), (u32, u32)> = std.Map.new()
+    late_decls: Vec<Decl> = []
+    late_k: Store = Store {}
+    first: Style = Style {}
+    /// For attributes and `var()`.
+    desk: Desk = Desk.new()
+    lines: Lines = Lines {}
+    hint_lines: Vec<Decl> = []
+    runs: Vec<Run> = []
+    found: [Vec<u64>; 7] = [[], [], [], [], [], [], []]
+    pub search: Search = Search {}
+    /// What moves by time: see `moving`.
+    pub clock: Clock = Clock {}
+    /// The trees that are gone through now, one in the other: which sheets count there, and what stands above. `level`: the one of now.
+    levels: Vec<Level> = []
+    level: u64 = 0
+    /// Elements that may still be styled: more than there are would mean a ring in the tree.
+    left: u64 = 0
+    deep: u32 = 0
+    rem: f32 = 16.0
+    rlh: f32 = 19.2
+    seed: u64 = 0
+    mono: u32 = 0
+    disc: u32 = 0
+    /// Digit and letter that lengths count in, by font: shares of the size.
+    letters: std.Map<(u32, u64), (f32, f32)> = std.Map.new()
+    /// Inner sizes of containers, by node, from the last layout.
+    pub sizes: std.Map<u32, (f32, f32)> = std.Map.new()
+    /// How many elements had to be worked out, and how many had their rules searched.
+    pub made: u64 = 0
+    pub asked: u64 = 0
+}
+
+pub fn Styles.new(screen: Screen, mut t: looks.tree.Tree) -> Styles { Styles.of(looks.tree.PAGE, screen, mut t) }
+
+/// For the document `top`.
+pub fn Styles.of(top: u32, screen: Screen, mut t: looks.tree.Tree) -> Styles {
+    let s = Styles { sheets: Sheets { screen }, top, quirks: t.quirks_of(top), low_lines: t.low_lines_of(top) }
+    s.sheets.sels.loose = s.quirks
+    s.seed = looks.atoms.join(std.perf.now_ns(), 0x2545_F491_4F6C_DD1D)
+    s.mono = t.atoms.add("monospace")
+    s.disc = t.atoms.add("disc")
+    s.first.t.list = s.disc
+    s.first.t.family = t.atoms.add("-webkit-standard")
+    s.sheets.add(PLAIN_SHEET, 0, 0, 0, mut t.atoms)
+    if s.quirks { s.sheets.add(OLD_SHEET, 0, 0, 0, mut t.atoms) }
+    s
+}
+
+pub fn Styles.weight(s: Styles) -> u64 {
+    s.sheets.weight() + s.kept.weight() + s.texts.cap() * std.mem.size_of<Text>() + s.owns.cap() * std.mem.size_of<Own>() + s.looks.cap() * std.mem.size_of<Look>() + s.of.cap() * 4 + s.vars.cap() * 8 + s.sets.cap() * 12 + s.late_decls.cap() * std.mem.size_of<Decl>() + s.late_k.weight() + s.known.len() * 40
+}
+
+/// The style behind a number of `looks`.
+pub fn Styles.style(s: Styles, look: u32) -> Style { let l = s.looks[look.to_u64()]; Style { t: s.texts[l.text.to_u64()], o: s.owns[l.own.to_u64()] } }
+
+@inline
+pub fn Styles.look_of(s: Styles, n: u32) -> u32 { let i = n.to_u64(); if i < s.of.len() { s.of[i] } else { 0 } }
+
+/// Forgets everything that was worked out, but not the sheets.
+pub fn Styles.forget(mut s: Styles) {
+    s.aside.clear()
+    s.clock.shifts.clear()
+    s.kept = Store {}
+    s.texts.clear()
+    s.owns.clear()
+    s.looks.truncate(1)
+    s.of.clear()
+    s.known.clear()
+    s.known_texts.clear()
+    s.known_owns.clear()
+    s.derived.clear()
+    s.vars.clear()
+    s.sets.clear()
+    s.known_vars.clear()
+    s.passed_vars.clear()
+    s.late.clear()
+    s.late_decls.clear()
+    s.late_k = Store {}
+    s.letters.clear()
+    s.search.reset()
+}
+
+/// A look that no rule made: for boxes without an element, and for the inside of fields. The same key gives the same look.
+pub fn Styles.derive(mut s: Styles, key: u64, more: u64, t: Text, o: Own) -> u32 {
+    if s.derived.lookup((key, more)) is .Some(n) { return n }
+    s.texts.push(t)
+    let own = s.keep_own(o)
+    s.looks.push(Look { text: (s.texts.len() - 1).to_u32(), own })
+    let n = (s.looks.len() - 1).to_u32()
+    s.derived.insert((key, more), n)
+    n
+}
+
+/// Styles the whole page.
+pub fn Styles.all(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts) needs { looks.letters.Letters } {
+    t.fill_slots()
+    s.forget()
+    s.sheets.finish()
+    s.of = Vec.filled(t.nodes.len(), 0u32)
+    s.start(mut t)
+    s.begin(t)
+    t.nodes[s.top.to_u64()].marks = 0
+    let n = t.shown_first(s.top)
+    while n != 0 {
+        if t.is_element(n) { s.below(mut t, mut f, n, 0) }
+        n = t.shown_next(n)
+    }
+}
+
+/// Before the elements are gone through: nothing stands above yet.
+fn Styles.begin(mut s: Styles, t: looks.tree.Tree) {
+    s.left = t.steps()
+    s.deep = 0
+    s.clock.work = 0
+    s.level = 0
+    s.levels.truncate(1)
+    if s.levels.len() == 0 { s.levels.push(Level {}) }
+    s.levels[0].scope = s.sheets.scope_of(s.top)
+    s.levels[0].root = s.top
+    s.search.reset()
+    s.search.host = 0
+}
+
+/// One tree that is gone through.
+priv struct Level { root: u32 = 0, scope: u64 = 0, above: Above = Above {} }
+
+/// The children of an element as they are shown, and in which tree each of them is written: that says which rules count for it.
+fn Styles.go_in(mut s: Styles, t: looks.tree.Tree, n: u32) -> u64 {
+    let old = s.level
+    s.levels[old].above.enter(s.sheets, t, n)
+    if !t.has_shades() { return old }
+    let root = t.shadow(n)
+    if root != 0 {
+        s.levels.push(Level { root, scope: s.sheets.scope_of(root) })
+        s.level = s.levels.len() - 1
+        s.search.host = n
+    } else if t.slotted(n) != 0 {
+        // What stands in a slot belongs to a tree further out.
+        let out = t.top_of(t.slotted(n))
+        for k in 0u64..s.levels.len() { if s.levels[k].root == out { s.level = k } }
+        s.search.host = t.host(s.levels[s.level].root)
+    }
+    old
+}
+
+fn Styles.go_out(mut s: Styles, t: looks.tree.Tree, n: u32, old: u64) {
+    if t.has_shades() && t.shadow(n) != 0 { let _ = s.levels.try_pop() }
+    if s.level != old { s.level = old; s.search.host = t.host(s.levels[old].root) }
+    s.levels[old].above.leave(s.sheets, t, n)
+}
+
+/// Styles anew what the marks of the tree ask for. `changed` gets the elements whose look is another now, and the old look.
+pub fn Styles.renew(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, mut changed: Vec<(u32, u32)>) needs { looks.letters.Letters } {
+    t.fill_slots()
+    while s.of.len() < t.nodes.len() { s.of.push(0) }
+    s.begin(t)
+    s.aside.clear()
+    let n = t.shown_first(s.top)
+    while n != 0 {
+        if t.is_element(n) { s.renew_below(mut t, mut f, n, 0, t.node(s.top).marks, mut changed) }
+        n = t.shown_next(n)
+    }
+    t.nodes[s.top.to_u64()].marks = 0
+}
+
+/// `from`: the marks that count from above: `ON_SELF` this element, `ON_BELOW` also all below it.
+fn Styles.renew_below(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, up: u32, from: u16, mut changed: Vec<(u32, u32)>) needs { looks.letters.Letters } {
+    s.left -= 1
+    let i = n.to_u64()
+    let marks = t.nodes[i].marks | from & (looks.tree.MARK_SELF | looks.tree.MARK_BELOW)
+    t.nodes[i].marks = 0
+    if marks == 0 { return }
+    let old = s.of[i]
+    let look = old
+    if marks & (looks.tree.MARK_SELF | looks.tree.MARK_BELOW) != 0 {
+        look = s.element(mut t, mut f, n, up)
+        look = s.moved(mut t, mut f, n, look, up)
+        s.of[i] = look
+        if look != old { changed.push((n, old)) }
+    }
+    let x = s.looks[look.to_u64()]
+    if look == 0 || s.owns[x.own.to_u64()].display == NONE || s.deep >= looks.tree.MOST_DEPTH { if look != old || marks & looks.tree.MARK_INSIDE != 0 { s.clear_below(mut t, n) }; return }
+    // What is passed on may be another now.
+    let pass: u16 = if marks & looks.tree.MARK_BELOW != 0 { looks.tree.MARK_SELF | looks.tree.MARK_BELOW } else if look != old { looks.tree.MARK_SELF } else { 0 }
+    if pass == 0 && marks & looks.tree.MARK_INSIDE == 0 { return }
+    let c = t.shown_first(n)
+    let old_level = s.go_in(t, n)
+    s.deep += 1
+    while c != 0 {
+        if t.is_element(c) { s.renew_below(mut t, mut f, c, look, pass, mut changed) }
+        c = t.shown_next(c)
+    }
+    s.deep -= 1
+    s.go_out(t, n, old_level)
+}
+
+/// How many looks have been made since everything was forgotten: those that nobody uses stay until then.
+pub fn Styles.made_looks(s: Styles) -> u64 { s.looks.len() }
+
+/// What the root takes over: the first values, and the custom properties of `@property`.
+fn Styles.start(mut s: Styles, mut t: looks.tree.Tree) {
+    let list: Vec<(u32, u32)> = []
+    for v in s.sheets.first_vars { list.push(v) }
+    s.first.t.vars = s.keep_vars(mut list, NO_BASE)
+    s.first.t.color = BLACK
+    let text = s.keep_text(s.first.t)
+    s.owns.push(s.first.o)
+    s.looks[0] = Look { text }
+    s.rem = 16.0
+}
+
+/// Styles an element and all below it. `up`: the look of the parent.
+fn Styles.below(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, up: u32) needs { looks.letters.Letters } {
+    s.left -= 1
+    let look = s.element(mut t, mut f, n, up)
+    look = s.moved(mut t, mut f, n, look, up)
+    s.of[n.to_u64()] = look
+    t.nodes[n.to_u64()].marks = 0
+    let x = s.looks[look.to_u64()]
+    if s.owns[x.own.to_u64()].display == NONE || s.deep >= looks.tree.MOST_DEPTH { s.clear_below(mut t, n); return }
+    let c = t.shown_first(n)
+    if c == 0 { return }
+    let old_level = s.go_in(t, n)
+    s.deep += 1
+    while c != 0 {
+        if t.is_element(c) { s.below(mut t, mut f, c, look) }
+        c = t.shown_next(c)
+    }
+    s.deep -= 1
+    s.go_out(t, n, old_level)
+}
+
+/// The look of any element, also of one inside of something that is not shown.
+pub fn Styles.any_look(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32) -> u32 needs { looks.letters.Letters } {
+    let up = s.look_of(n)
+    if up != 0 || !t.is_element(n) { return up }
+    if s.aside.lookup(n) is .Some(l) { return l }
+    let top = t.document_of(n)
+    if top != s.top && !s.drawings.contains(top) { return 0 }
+    // From the top down to it: the first ones may have a look.
+    let path: Vec<u32> = []
+    let c = n
+    let left = t.steps()
+    while c != 0 && c != s.top && path.len() < 1000 { left -= 1; if t.is_element(c) { path.push(c) }; c = t.shown_up(c) }
+    s.begin(t)
+    if top != s.top { s.levels[0].root = top; s.levels[0].scope = s.sheets.scope_of(top) }
+    let levels: Vec<u64> = []
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let e = path[i]
+        let own = s.look_of(e)
+        if own == 0 { own = s.aside.lookup(e) ?? 0 }
+        if own == 0 { own = s.element(mut t, mut f, e, up); own = s.moved(mut t, mut f, e, own, up); s.aside.insert(e, own) }
+        up = own
+        levels.push(s.go_in(t, e))
+        // A child of a host that stands in no slot belongs to the tree of the host.
+        if i > 0 { if t.is_left_out(path[i - 1]) { s.level = levels[levels.len() - 1]; s.search.host = t.host(s.levels[s.level].root) } }
+    }
+    for e in path { s.go_out(t, e, levels.try_pop() ?? 0) }
+    up
+}
+
+fn Styles.clear_below(mut s: Styles, mut t: looks.tree.Tree, n: u32) {
+    let all: Vec<u32> = []
+    t.all_below(n, mut all)
+    for c in all { s.of[c.to_u64()] = 0; t.nodes[c.to_u64()].marks = 0; s.clock.drop(c) }
+}
+
+fn val_bits(v: Val) -> u64 {
+    match v {
+        .Inherit => 1, .Initial => 2, .Unset => 3, .Revert => 4, .RevertLayer => 5, .Word(w) => 0x100 | w.to_u64(), .Num(x) => 0x2_0000_0000 | std.f32.to_bits(x).to_u64()
+        .Len(l) => (match l.unit { .Px => 0x3_0000_0000u64, .P => 0x4_0000_0000, .Auto => 0x5_0000_0000, _ => 0x6_0000_0000 }) | std.f32.to_bits(l.v).to_u64()
+        .Ink(k) => match k { .Is(c) => 0x7_0000_0000 | c.to_u64(), .Current(a) => 0x8_0000_0000 | std.f32.to_bits(a).to_u64() }
+        .Text(n) => 0x9_0000_0000 | n.to_u64(), .List(n) => 0xA_0000_0000 | n.to_u64(), .Later(n) => 0xB_0000_0000 | n.to_u64()
+    }
+}
+
+/// The look of one element whose parent has the look `up`.
+fn Styles.element(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, up: u32) -> u32 needs { looks.letters.Letters } {
+    s.asked += 1
+    s.sheets.hits(t, n, s.levels[s.level].scope, s.levels[s.level].above, mut s.search, mut s.found)
+    if s.sheets.asks.len() > 0 { s.drop_unasked(mut t, n) }
+    // What the attributes say.
+    s.desk.out.clear()
+    s.desk.k.cut(Mark { vals: 0, lists: 1 })
+    s.desk.loose = s.quirks
+    let screen = s.sheets.screen; s.desk.hints(mut t, n, screen)
+    s.hint_lines.clear()
+    for d in s.desk.out { s.hint_lines.push(d) }
+    if way_by_text(t, n) is .Some(back) { s.hint_lines.push(Decl { prop: .Direction, val: flag(back) }) }
+    s.desk.out.clear()
+    let is_root = t.parent[n.to_u64()] == s.top
+    // Everything that the style hangs on, as one number of 128 bits.
+    let parent = s.looks[up.to_u64()]
+    let pd = s.owns[parent.own.to_u64()].seen()
+    let (h, g) = (looks.atoms.join(s.seed, parent.text.to_u64()), looks.atoms.join(~s.seed, parent.text.to_u64()))
+    let facts = (if is_root { 1u64 } else { 0 }) | (if pd == FLEX || pd == INLINE_FLEX { 2 } else if pd == GRID || pd == INLINE_GRID { 4 } else { 0 })
+    let looks_up = false
+    let parent_zoom = s.texts[parent.text.to_u64()].zoom
+    for i in 0u64..7 {
+        facts = facts << 8 | (s.found[i].len() & 255)
+        for v in s.found[i] { let b = v & 0xFFFFF; h = looks.atoms.join(h, b); g = looks.atoms.join(g, b << 7 | 5); looks_up = looks_up || s.sheets.blocks[b].looks_up }
+    }
+    s.tongue = tongue_by_text(t, n)
+    if s.tongue is .Some(k) { facts = facts << 5 | 16 | k.to_u64() }
+    h = looks.atoms.join(h, facts)
+    g = looks.atoms.join(g, facts << 9)
+    for d in s.hint_lines { looks_up = looks_up || d.val == Val.Inherit; let b = looks.atoms.join(val_bits(d.val), prop_number(d.prop).to_u64()); h = looks.atoms.join(h, b); g = looks.atoms.join(g, b << 1); if d.val is .List(l) { for v in s.desk.k.get(l) { h = looks.atoms.join(h, val_bits(v)) } } }
+    let has_style = false
+    if t.attr(n, t.ids[2]) is .Some(text) {
+        has_style = true
+        h = looks.atoms.join(h, looks.atoms.hash(s.seed, text))
+        g = looks.atoms.join(g, looks.atoms.hash(~s.seed, text))
+        looks_up = true
+    }
+    if looks_up { h = looks.atoms.join(h, parent.own.to_u64() | 1 << 40); g = looks.atoms.join(g, parent.own.to_u64() | 1 << 41) }
+    if s.sheets.asks.len() > 0 { let c = s.container(t, n); h = looks.atoms.join(h, std.f32.to_bits(c.0).to_u64()); g = looks.atoms.join(g, std.f32.to_bits(c.1).to_u64()) }
+    if s.desk.r.counts || s.sheets.d.r.counts {
+        let (k, all, at, left) = (0u32, 0u32, t.shown_first(t.shown_up(n)), t.steps())
+        if s.place_work > MOST_PLACE_WORK { at = 0 }
+        while at != 0 && left > 0 { left -= 1; s.place_work += 1; if t.is_element(at) { all += 1; if at == n { k = all } }; at = t.shown_next(at) }
+        s.place = [std.num.max(k, 1), std.num.max(all, 1)]
+        let both = k.to_u64() << 32 | all.to_u64()
+        h = looks.atoms.join(h, both)
+        g = looks.atoms.join(g, both)
+    }
+    s.in_details = t.tag(t.shown_up(n)) == looks.word.DETAILS
+    s.in_drawing = t.node(n).space == .Svg && t.node(t.shown_up(n)).space == .Svg
+    if s.in_drawing && parent_zoom != 1.0 { h = looks.atoms.join(h, 17); g = looks.atoms.join(g, 19) }
+    if s.in_details { h = looks.atoms.join(h, 11); g = looks.atoms.join(g, 13) }
+    if s.known.lookup((h, g)) is .Some(l) { return l }
+    s.made += 1
+    let look = s.make(mut t, mut f, n, parent, is_root, has_style)
+    s.looks.push(look)
+    let l = (s.looks.len() - 1).to_u32()
+    s.known.insert((h, g), l)
+    l
+}
+
+fn speaks(v: [u8], w: str) -> bool { v.len >= w.len && looks.atoms.alike(v[0..w.len], w) && (v.len == w.len || v[w.len] == '-') }
+
+/// The language that an element names, see `Text.tongue`.
+fn tongue_by_text(t: looks.tree.Tree, n: u32) -> Option<u8> {
+    let v = looks.css.trimmed(t.lang(n)?)
+    if speaks(v, "zh-tw") || speaks(v, "zh-hant-tw") || speaks(v, "zh-hant") && !speaks(v, "zh-hant-hk") { return .Some(2) }
+    if speaks(v, "zh-hk") || speaks(v, "zh-mo") || speaks(v, "zh-hant-hk") { return .Some(3) }
+    .Some(if speaks(v, "zh") { 1 } else if speaks(v, "ja") { 4 } else if speaks(v, "ko") { 5 } else if speaks(v, "tr") || speaks(v, "az") { 6 } else if speaks(v, "nl") { 7 } else if speaks(v, "el") { 8 } else if speaks(v, "lt") { 9 } else { 0 })
+}
+
+/// The way of an element that takes it from its first letter: `dir=auto`, and `bdi` as long as nothing is said.
+fn way_by_text(t: looks.tree.Tree, n: u32) -> Option<bool> {
+    match t.value(n, looks.word.DIR) {
+        .Some(v) => if !looks.atoms.alike(v, "auto") { return .None }
+        .None => if t.tag(n) != looks.word.BDI { return .None }
+    }
+    let c = t.shown_first(n)
+    let left = t.steps()
+    while c != 0 {
+        left -= 1
+        if t.node(c).kind == .Text { if looks.words.first_way(t.letters(c)) is .Some(back) { return .Some(back) } }
+        c = t.after(c, n)
+    }
+    .Some(false)
+}
+
+/// Works out the styles of an element and its parts from what `element` has found.
+fn Styles.make(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, n: u32, parent: Look, is_root: bool, has_style: bool) -> Look needs { looks.letters.Letters } {
+    s.lines.plain.clear()
+    s.lines.strong.clear()
+    s.lines.vars.clear()
+    s.lines.strong_vars.clear()
+    if has_style { if t.attr(n, t.ids[2]) is .Some(text) { let own = text.to_vec(); s.desk.base = 0; if !s.sheets.counts_letters { s.sheets.note_units(text) }; s.desk.lines(own.view_of(), mut t.atoms, mut s.lines) } }
+    let up = Style { t: s.texts[parent.text.to_u64()], o: s.owns[parent.own.to_u64()] }
+    let units = s.units(t, n)
+    let x = s.cascade(mut t, mut f, 0, up, is_root, units, true)
+    if is_root {
+        s.rem = x.t.size / x.t.zoom
+        if x.o.display == INLINE { x.o.display = BLOCK }
+    }
+    let look = Look { text: s.keep_text(x.t), own: s.keep_own(x.o) }
+    if x.o.display == NONE { return look }
+    let g = t.tag(n)
+    if t.node(n).space != .Html { return look }
+    if s.found[1].len() > 0 { look.before = s.part(mut t, mut f, 1, x, units) }
+    if s.found[2].len() > 0 { look.after = s.part(mut t, mut f, 2, x, units) }
+    if s.found[3].len() > 0 && x.o.item { look.marker = s.part(mut t, mut f, 3, x, units) }
+    if s.found[4].len() > 0 && (g == looks.word.INPUT || g == looks.word.TEXTAREA) { look.hint = s.part(mut t, mut f, 4, x, units) }
+    if s.found[LETTER.to_u64()].len() > 0 { look.letter = s.part(mut t, mut f, LETTER.to_u64(), x, units) }
+    if s.found[FIRST_LINE.to_u64()].len() > 0 { look.line = s.part(mut t, mut f, FIRST_LINE.to_u64(), x, units) }
+    look
+}
+
+/// A part such as `::before`: the number of its look, or 0 if it does not show.
+fn Styles.part(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, which: u64, up: Style, units: Units) -> u32 needs { looks.letters.Letters } {
+    let x = s.cascade(mut t, mut f, which, up, false, units, false)
+    if x.o.display == NONE || (which < 3 && !(x.o.content is .List(_))) { return 0 }
+    s.looks.push(Look { text: s.keep_text(x.t), own: s.keep_own(x.o) })
+    (s.looks.len() - 1).to_u32()
+}
+
+/// The number of the part that is not passed on. Many elements differ only in what is passed on to them.
+fn Styles.keep_own(mut s: Styles, o: Own) -> u32 {
+    let h = s.seed
+    for l in [o.width, o.height, o.margin[0], o.margin[1], o.margin[2], o.margin[3], o.padding[0], o.padding[1], o.padding[2], o.padding[3], o.inset[0], o.inset[3], o.max_w, o.basis, o.gap_x] { h = looks.atoms.join(h, val_bits(.Len(l))) }
+    h = looks.atoms.join(h, val_bits(.Ink(o.back)))
+    h = looks.atoms.join(h, o.display.to_u64() | o.position.to_u64() << 8 | o.over_x.to_u64() << 16 | o.align_items.to_u64() << 24 | o.valign.to_u64() << 32 | o.border_style[0].to_u64() << 40 | o.border_style[2].to_u64() << 48)
+    h = looks.atoms.join(h, o.backs[0].to_u64() | o.moves.to_u64() << 32)
+    h = looks.atoms.join(h, std.f32.to_bits(o.opacity).to_u64() ^ o.anims[0].to_u64() << 32 ^ o.trans[1].to_u64())
+    if s.known_owns.lookup(h) is .Some(n) { if s.owns[n.to_u64()] == o { return n } }
+    s.owns.push(o)
+    let n = (s.owns.len() - 1).to_u32()
+    s.known_owns.insert(h, n)
+    n
+}
+
+fn text_hash(t: Text) -> u64 {
+    let h: u64 = t.color.to_u64() | t.family.to_u64() << 32
+    h = looks.atoms.join(h, std.f32.to_bits(t.size).to_u64() | std.f32.to_bits(t.weight).to_u64() << 32)
+    h = looks.atoms.join(h, val_bits(.Len(t.line)))
+    h = looks.atoms.join(h, std.f32.to_bits(t.letter).to_u64() | t.vars.to_u64() << 32)
+    if t.zoom != 1.0 { h = looks.atoms.join(h, std.f32.to_bits(t.zoom).to_u64()) }
+    h = looks.atoms.join(h, t.list.to_u64() | t.rules.to_u64() << 32)
+    h = looks.atoms.join(h, val_bits(.Len(t.indent)))
+    if t.switches != [0, 0, 0, 0, 0] { h = looks.atoms.join(h, t.switches[4].to_u64()); h = looks.atoms.join(h, t.switches[0].to_u64() | t.switches[1].to_u64() << 32); h = looks.atoms.join(h, t.switches[2].to_u64() | t.switches[3].to_u64() << 32) }
+    if t.stretch != 100.0 { h = looks.atoms.join(h, std.f32.to_bits(t.stretch).to_u64() << 8 | 2) }
+    if t.axes != 0 { h = looks.atoms.join(h, t.axes.to_u64() << 8 | 1) }
+    h = looks.atoms.join(h, val_bits(t.fill))
+    let bits: u64 = t.tongue.to_u64() << 12 | t.align.to_u64() | t.case.to_u64() << 4 | t.cursor.to_u64() << 8
+    bits = bits << 12 | t.line_mode.to_u64() | t.align_last.to_u64() << 4 | t.airs.to_u64() << 8
+    for b in [t.break_least, t.break_spaces, t.unjustified, t.unparted, t.parted, t.tab_points, t.said, t.italic, t.small_caps, t.keep_spaces, t.keep_lines, t.wraps, t.balance, t.pretty, t.break_all, t.keep_all, t.break_word, t.list_inside, t.rtl, t.hidden, t.collapse, t.untouched] { bits = bits << 1 | (if b { 1u64 } else { 0 }) }
+    looks.atoms.join(h, bits)
+}
+
+/// The number of the part that is passed on; equal ones have the same.
+fn Styles.keep_text(mut s: Styles, x: Text) -> u32 {
+    let h = text_hash(x)
+    if s.known_texts.lookup(h) is .Some(n) { if s.texts[n.to_u64()] == x { return n } }
+    s.texts.push(x)
+    let n = (s.texts.len() - 1).to_u32()
+    s.known_texts.insert(h, n)
+    n
+}
+
+// Containers.
+
+/// The height of a container that has only its width to offer.
+pub const NO_HEIGHT: f32 = -1.0
+
+/// The inner size of the nearest container around an element; without one that of the screen.
+/// Its width and its height may come from two containers.
+fn Styles.container(s: Styles, t: looks.tree.Tree, n: u32) -> (f32, f32) {
+    let at = t.shown_up(n)
+    let left = t.steps()
+    let w = NO_HEIGHT
+    while at != 0 && at != s.top {
+        left -= 1
+        let l = s.look_of(at)
+        if l != 0 { if s.owns[s.looks[l.to_u64()].own.to_u64()].container != 0 { if s.sizes.lookup(at) is .Some(x) {
+            if w < 0.0 { w = x.0 }
+            if x.1 >= 0.0 { return (w, x.1) }
+        } } }
+        at = t.shown_up(at)
+    }
+    (if w < 0.0 { s.sheets.screen.w } else { w }, s.sheets.screen.h)
+}
+
+fn Styles.units(s: Styles, t: looks.tree.Tree, n: u32) -> Units {
+    let c = if s.sheets.asks.len() > 0 { s.container(t, n) } else { (s.sheets.screen.w, s.sheets.screen.h) }
+    Units { rem: s.rem, rlh: s.rlh, w: s.sheets.screen.w, h: s.sheets.screen.h, cw: c.0, ch_high: c.1 }
+}
+
+/// Leaves out the rules whose container is not as they ask.
+fn Styles.drop_unasked(mut s: Styles, mut t: looks.tree.Tree, n: u32) {
+    for i in 0u64..7 {
+        let k: u64 = 0
+        for j in 0u64..s.found[i].len() {
+            let v = s.found[i][j]
+            let ask = s.sheets.blocks[v & 0xFFFFF].ask.to_u32()
+            if ask == 0 || s.is_asked(mut t, n, i > 0, ask) { s.found[i][k] = v; k += 1 }
+        }
+        s.found[i].truncate(k)
+    }
+}
+
+fn Styles.is_asked(mut s: Styles, mut t: looks.tree.Tree, n: u32, itself: bool, ask: u32) -> bool {
+    let a = s.sheets.asks[(ask - 1).to_u64()]
+    if speaks_style(t.atoms.text(a.text)) { return s.is_said(mut t, n, a) && (a.around == 0 || s.is_asked(mut t, n, itself, a.around)) }
+    let at = if itself { n } else { t.shown_up(n) }
+    let left = t.steps()
+    while at != 0 && at != s.top {
+        left -= 1
+        let l = s.look_of(at)
+        if l != 0 {
+            let look = s.looks[l.to_u64()]
+            let o = s.owns[look.own.to_u64()]
+            let named = a.name == 0
+            if !named { for v in s.kept.get(o.container_name) { if v == Val.Text(a.name) { named = true } } }
+            if o.container != 0 && named {
+                let .Some(size) = s.sizes.lookup(at) else { return false }
+                let em = s.texts[look.text.to_u64()].size
+                let text = t.atoms.text(a.text).to_vec()
+                s.desk.r.start(text.view_of())
+                let fits = s.desk.condition(2, Screen { w: size.0, h: size.1 }, em, mut t.atoms, mut s.sheets.sels, 0)
+                return fits && (a.around == 0 || s.is_asked(mut t, n, itself, a.around))
+            }
+        }
+        at = t.shown_up(at)
+    }
+    false
+}
+
+/// A text without the spaces and empty comments around it; `var()` leaves such comments.
+fn bare_text(v: [u8]) -> [u8] {
+    let v = trimmed(v)
+    while v.len >= 4 && looks.atoms.equal(v[0..4], "/**/") { v = trimmed(v[4..v.len]) }
+    while v.len >= 4 && looks.atoms.equal(v[v.len - 4..v.len], "/**/") { v = trimmed(v[0..v.len - 4]) }
+    v
+}
+
+fn speaks_style(v: [u8]) -> bool { v.len > 10 && (looks.atoms.alike(v[0..6], "style(") || looks.atoms.alike(v[0..10], "not style(")) }
+
+/// `@container style(--a: b)`: what custom property the parent, or the nearest container of that name, has. Several may be joined by `and` or by `or`.
+fn Styles.is_said(mut s: Styles, mut t: looks.tree.Tree, n: u32, a: Ask) -> bool {
+    let at = t.shown_up(n)
+    let left = t.steps()
+    while a.name != 0 && at != 0 && at != s.top && left > 0 {
+        left -= 1
+        let l = s.look_of(at)
+        let named = false
+        if l != 0 { for v in s.kept.get(s.owns[s.looks[l.to_u64()].own.to_u64()].container_name) { named = named || v == Val.Text(a.name) } }
+        if named { break }
+        at = t.shown_up(at)
+    }
+    if at == 0 || at == s.top { return false }
+    let set = s.texts[s.looks[s.look_of(at).to_u64()].text.to_u64()].vars
+    let text = t.atoms.text(a.text).to_vec()
+    s.desk.r.start(text.view_of())
+    let (all, is_or) = (true, false)
+    loop {
+        let turned = s.desk.r.word("not")
+        if !s.desk.r.is_func("style") { return false }
+        s.desk.r.next()
+        if s.desk.r.tok.kind != .Ident { return false }
+        let own = s.var(set, t.atoms.add(s.desk.r.text()))
+        s.desk.r.next()
+        let fits = own.is_some()
+        if s.desk.r.sign(':') {
+            let from = s.desk.r.tok.from
+            while !s.desk.r.is_end() && s.desk.r.tok.kind != .Close { s.desk.r.skip() }
+            let wanted = trimmed(text.view_of()[from..s.desk.r.tok.from])
+            fits = if own is .Some(v) { looks.atoms.equal(bare_text(t.atoms.text(v)), bare_text(wanted)) } else { false }
+        }
+        s.desk.r.leave()
+        if turned { fits = !fits }
+        all = if is_or { all || fits } else { all && fits }
+        if s.desk.r.word("or") { is_or = true } else if s.desk.r.word("and") { is_or = false } else { return all && s.desk.r.is_done() }
+    }
+}
+
+// Custom properties.
+
+/// A set of custom properties: its own entries, and with `base` those of another set that they do not name.
+@derive(Copy)
+priv struct Set { at: u32, len: u32, base: u32 = NO_BASE }
+
+const NO_BASE: u32 = 0xFFFFFFFF
+
+/// The number of a set of custom properties, which is put in order; equal names: the last one counts.
+fn Styles.keep_vars(mut s: Styles, mut list: Vec<(u32, u32)>, base: u32) -> u32 {
+    list.sort_by({ a, b => a.0.cmp(b.0) })
+    let at = s.vars.len().to_u32()
+    for i in 0u64..list.len() { if i + 1 == list.len() || list[i + 1].0 != list[i].0 { s.vars.push(list[i]) } }
+    s.sets.push(Set { at, len: s.vars.len().to_u32() - at, base })
+    (s.sets.len() - 1).to_u32()
+}
+
+/// The text of a custom property in a set, as an atom.
+pub fn Styles.var(s: Styles, set: u32, name: u32) -> Option<u32> {
+    let x = s.sets[set.to_u64()]
+    loop {
+        let (a, b) = (x.at.to_u64(), (x.at + x.len).to_u64())
+        while a < b {
+            let m = (a + b) / 2
+            let v = s.vars[m]
+            if v.0 == name { return if v.1 == MISSING { .None } else { .Some(v.1) } }
+            if v.0 < name { a = m + 1 } else { b = m }
+        }
+        if x.base == NO_BASE { return .None }
+        x = s.sets[x.base.to_u64()]
+    }
+}
+
+/// Joins what an element says about custom properties to those of its parent.
+fn Styles.own_vars(mut s: Styles, mut a: looks.atoms.Atoms, up: u32, own: Vec<(u32, u32)>) -> u32 {
+    // Many elements say the same below the same.
+    let (h, g) = (looks.atoms.join(s.seed, up.to_u64()), looks.atoms.join(~s.seed, up.to_u64()))
+    for v in own { let b = v.0.to_u64() | v.1.to_u64() << 32; h = looks.atoms.join(h, b); g = looks.atoms.join(g, b) }
+    if s.desk.r.counts || s.sheets.d.r.counts { let both = s.place[0].to_u64() << 32 | s.place[1].to_u64(); h = looks.atoms.join(h, both); g = looks.atoms.join(g, both) }
+    if s.known_vars.lookup((h, g)) is .Some(n) { return n }
+    let n = s.join_vars(mut a, up, own)
+    s.known_vars.insert((h, g), n)
+    n
+}
+
+fn Styles.join_vars(mut s: Styles, mut a: looks.atoms.Atoms, up: u32, own: Vec<(u32, u32)>) -> u32 {
+    // By name, and only the last line about each. The sort keeps the order of equal names.
+    let sorted = own.view_of().to_vec()
+    sorted.sort_by({ a, b => a.0.cmp(b.0) })
+    let said = Said {}
+    for i in 0u64..sorted.len() { if i + 1 == sorted.len() || sorted[i + 1].0 != sorted[i].0 { said.lines.push(sorted[i]); said.values.push(OPEN_VAR) } }
+    let done: Vec<(u32, u32)> = []
+    let changed = false
+    for i in 0u64..said.lines.len() {
+        let name = said.lines[i].0
+        let old = s.var(up, name)
+        let now = s.settle_var(mut a, name, mut said, up, 0)
+        if now != old { changed = true; done.push((name, now ?? MISSING)) }
+    }
+    if !changed { return up }
+    s.merge_vars(up, done)
+}
+
+/// The same set with those of its own properties in points that `@property` calls lengths: `25cqw` means another length further down.
+fn Styles.measured_vars(mut s: Styles, mut a: looks.atoms.Atoms, set: u32, own: Vec<(u32, u32)>, em: f32, units: Units) -> u32 {
+    let done: Vec<(u32, u32)> = []
+    for v in own {
+        let is_long = false
+        for n in s.sheets.long_vars { is_long = is_long || n == v.0 }
+        if !is_long { continue }
+        let .Some(text) = s.var(set, v.0) else { continue }
+        let d = Desk.new()
+        d.r.start(a.text(text))
+        let .Some(l) = (try d.length()).ok() else { continue }
+        if !d.r.is_end() || l.unit == .Px || l.unit == .P || l.unit == .Auto { continue }
+        let (u, to) = (units, Store {})
+        u.em = em
+        let q = l.settle(u, d.k, mut to)
+        if q.unit != .Px { continue }
+        let out = ""
+        std.text.push_f64_trimmed(mut out, q.v.to_f64(), 4)
+        out.push("px")
+        done.push((v.0, a.add(std.bytes.of_str(out).view_of())))
+    }
+    if done.len() == 0 { return set }
+    // The same values make the same set again, so that styles stay shared.
+    let (h, g) = (looks.atoms.join(s.seed, set.to_u64() | 1 << 41), looks.atoms.join(~s.seed, set.to_u64() | 1 << 41))
+    for v in done { let b = v.0.to_u64() << 32 | v.1.to_u64(); h = looks.atoms.join(h, b); g = looks.atoms.join(g, b) }
+    if s.known_vars.lookup((h, g)) is .Some(n) { return n }
+    let n = s.merge_vars(set, done)
+    s.known_vars.insert((h, g), n)
+    n
+}
+
+/// The set that a child gets: properties that `@property` keeps from being passed on begin anew.
+fn Styles.pass_vars(mut s: Styles, up: u32) -> u32 {
+    if s.sheets.alone_vars.len() == 0 { return up }
+    if s.passed_vars.lookup(up) is .Some(n) { return n }
+    let done: Vec<(u32, u32)> = []
+    for i in 0u64..s.sheets.alone_vars.len() { let (name, first) = s.sheets.alone_vars[i]; if (s.var(up, name) ?? MISSING) != first { done.push((name, first)) } }
+    let n = if done.len() == 0 { up } else { s.merge_vars(up, done) }
+    s.passed_vars.insert(up, n)
+    n
+}
+
+/// A set with other values for some names.
+fn Styles.merge_vars(mut s: Styles, up: u32, done: Vec<(u32, u32)>) -> u32 {
+    // Pages name hundreds of properties on the root and few below: only what is another is written down.
+    let x = s.sets[up.to_u64()]
+    let list: Vec<(u32, u32)> = []
+    let base = if x.base == NO_BASE { up } else { x.base }
+    if x.base != NO_BASE { for i in x.at.to_u64()..(x.at + x.len).to_u64() { list.push(s.vars[i]) } }
+    for d in done { list.push(d) }
+    let b = s.sets[base.to_u64()]
+    if list.len() <= b.len.to_u64() / 4 + 16 { return s.keep_vars(mut list, base) }
+    let full: Vec<(u32, u32)> = []
+    for i in b.at.to_u64()..(b.at + b.len).to_u64() { full.push(s.vars[i]) }
+    for v in list { full.push(v) }
+    // The sort keeps the order of equal names, so the later one stays; what is missing goes.
+    full.sort_by({ a, b => a.0.cmp(b.0) })
+    let left: Vec<(u32, u32)> = []
+    for i in 0u64..full.len() { if (i + 1 == full.len() || full[i + 1].0 != full[i].0) && full[i].1 != MISSING { left.push(full[i]) } }
+    s.keep_vars(mut left, NO_BASE)
+}
+
+const MISSING: u32 = 0xFFFFFFFF
+
+/// What an element says about custom properties, in the order of the names, and what has come of it so far.
+priv struct Said { lines: Vec<(u32, u32)> = [], values: Vec<u32> = [] }
+
+const OPEN_VAR: u32 = 0xFFFFFFFE
+const BUSY_VAR: u32 = 0xFFFFFFFD
+
+fn Said.place(d: Said, name: u32) -> Option<u64> {
+    let (a, b) = (0u64, d.lines.len())
+    while a < b {
+        let m = (a + b) / 2
+        let v = d.lines[m].0
+        if v == name { return .Some(m) }
+        if v < name { a = m + 1 } else { b = m }
+    }
+    .None
+}
+
+/// The text of a custom property with the others it names put in.
+fn Styles.settle_var(mut s: Styles, mut a: looks.atoms.Atoms, name: u32, mut own: Said, up: u32, deep: u32) -> Option<u32> {
+    let .Some(k) = own.place(name) else { return s.var(up, name) }
+    let old = own.values[k]
+    // A ring of properties that name each other is worth nothing.
+    if old == MISSING || old == BUSY_VAR || deep > 40 { return .None }
+    if old != OPEN_VAR { return .Some(old) }
+    own.values[k] = BUSY_VAR
+    let v = s.settle_one(mut a, name, own.lines[k].1, mut own, up, deep)
+    own.values[k] = v ?? MISSING
+    v
+}
+
+fn Styles.settle_one(mut s: Styles, mut a: looks.atoms.Atoms, name: u32, text: u32, mut own: Said, up: u32, deep: u32) -> Option<u32> {
+    let w = looks.atoms.pick("inherit unset initial revert revert-layer", a.text(text)) ?? 9
+    if w == 2 { return s.var(0, name) }
+    if w < 9 { return s.var(up, name) }
+    if !has_var(a.text(text)) { return .Some(text) }
+    let out: Vec<u8> = []
+    let src = a.text(text).to_vec()
+    if !s.put_vars(mut a, src.view_of(), mut out, mut own, up, deep) { return .None }
+    .Some(a.add(trimmed(out.view_of())))
+}
+
+pub fn has_var(text: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 4 <= text.len {
+        if text[i + 3] == '(' && (text[i] | 32) == 'v' && (((text[i + 1] | 32) == 'a' && (text[i + 2] | 32) == 'r')) { return true }
+        if text[i + 3] == '(' && (text[i] | 32) == 'e' && (((text[i + 1] | 32) == 'n' && (text[i + 2] | 32) == 'v')) { return true }
+        if text[i] == 's' && text[i + 3] == 'l' && place_word(text, i).is_some() { return true }
+        i += 1
+    }
+    false
+}
+
+/// Counting among very many siblings stops after so many steps.
+const MOST_PLACE_WORK: u64 = 200_000_000
+
+/// `sibling-index()` is 0 and `sibling-count()` 1.
+fn place_word(text: [u8], i: u64) -> Option<u64> {
+    if i + 15 > text.len { return .None }
+    if looks.atoms.alike(text[i..i + 15], "sibling-index()") { .Some(0) } else if looks.atoms.alike(text[i..i + 15], "sibling-count()") { .Some(1) } else { .None }
+}
+
+/// Where the bracket closes that is open at `i`, or the end.
+fn closing(text: [u8], i: u64) -> u64 {
+    let (k, deep, quote) = (i, 0u32, 0u8)
+    while k < text.len {
+        let c = text[k]
+        if c == '\\' { k += 2; continue }
+        if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c } else if c == '(' || c == '[' || c == '{' { deep += 1 } else if c == ')' || c == ']' || c == '}' { if deep == 0 { return k }; deep -= 1 }
+        k += 1
+    }
+    text.len
+}
+
+/// Adds a text so that it does not grow into the word before it.
+fn put_apart(mut out: Vec<u8>, v: [u8]) {
+    if v.len > 0 && out.len() > 0 && (is_name(v[0]) || v[0] == '(') && is_name(out[out.len() - 1]) { out.push_bytes(b"/**/") }
+    out.push_bytes(v)
+}
+
+/// Copies a text with each `var()` replaced. `own`: the lines of this element, not settled yet; empty: ask the set `up`.
+fn Styles.put_vars(mut s: Styles, mut a: looks.atoms.Atoms, text: [u8], mut out: Vec<u8>, mut own: Said, up: u32, deep: u32) -> bool {
+    let i: u64 = 0
+    let quote: u8 = 0
+    while i < text.len {
+        if out.len() > MOST_TEXT { return false }
+        let c = text[i]
+        if quote != 0 { if c == quote { quote = 0 }; if c == '\\' && i + 1 < text.len { out.push(c); i += 1; out.push(text[i]) } else { out.push(c) }; i += 1; continue }
+        if c == '"' || c == '\'' { quote = c; out.push(c); i += 1; continue }
+        let starts = i == 0 || !is_name(text[i - 1])
+        let is_var = starts && i + 4 <= text.len && looks.atoms.alike(text[i..i + 4], "var(")
+        let is_env = starts && i + 4 <= text.len && looks.atoms.alike(text[i..i + 4], "env(")
+        if starts && c == 's' { if place_word(text, i) is .Some(k) { out.push_bytes(std.bytes.of_str("${s.place[k]}").view_of()); i += 15; continue } }
+        if !is_var && !is_env { out.push(c); i += 1; continue }
+        let end = closing(text, i + 4)
+        let inside = text[i + 4..end]
+        i = std.num.min(end + 1, text.len)
+        let comma: u64 = 0
+        while comma < inside.len && inside[comma] != ',' { comma += 1 }
+        let name = uncovered(inside[0..comma])
+        let value: Option<u32> = .None
+        if is_var {
+            if name.len < 3 { return false }
+            if a.find(name) is .Some(n) { value = if own.lines.len() == 0 { s.var(up, n) } else { s.settle_var(mut a, n, mut own, up, deep + 1) } }
+        }
+        if value is .Some(v) { if out.len() + a.text(v).len > MOST_TEXT { return false }; put_apart(mut out, a.text(v)); if i < text.len && is_name(text[i]) && out.len() > 0 && is_name(out[out.len() - 1]) { out.push_bytes(b"/**/") }; continue }
+        if comma == inside.len { if is_env { out.push_bytes(b"0px"); continue }; return false }
+        if deep > 60 || !s.put_vars(mut a, inside[comma + 1..inside.len], mut out, mut own, up, deep + 1) { return false }
+    }
+    true
+}
+
+// One style.
+
+/// Works out a style from the rules in `found[which]`. `whole`: also from the attributes.
+fn Styles.cascade(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fonts, which: u64, up: Style, is_root: bool, units: Units, whole: bool) -> Style needs { looks.letters.Letters } {
+    // Weakest first. What is important comes last, the page's own before the browser's.
+    s.runs.clear()
+    let own_vars: Vec<(u32, u32)> = []
+    let n = s.found[which].len()
+    let page: u64 = 0
+    while page < n && s.found[which][page] >> 63 == 0 { page += 1 }
+    for i in 0u64..page { s.run(which, i, false, mut own_vars) }
+    if whole && s.hint_lines.len() > 0 { s.runs.push(Run { at: 0, end: s.hint_lines.len().to_u32(), from: 1, rank: 8192 }) }
+    let plain = s.runs.len()
+    for i in page..n { s.run(which, i, false, mut own_vars) }
+    if whole { s.runs.push(Run { at: 0, end: s.lines.plain.len().to_u32(), from: 2, rank: 0xFFFFFFFF }); for v in s.lines.vars { own_vars.push(v) } }
+    // Among important rules the earlier layer wins: from the last layer to the first, each from its weakest rule on.
+    let end = n
+    while end > page {
+        let rank = s.found[which][end - 1] >> 50
+        let first = end
+        while first > page && s.found[which][first - 1] >> 50 == rank { first -= 1 }
+        for i in first..end { s.run(which, i, true, mut own_vars) }
+        end = first
+    }
+    if whole { s.runs.push(Run { at: 0, end: s.lines.strong.len().to_u32(), from: 3, rank: 0xFFFFFFFF }); for v in s.lines.strong_vars { own_vars.push(v) } }
+    for i in 0u64..page { s.run(which, i, true, mut own_vars) }
+
+    let x = Style { t: up.t, o: s.first.o }
+    if whole { if s.tongue is .Some(k) { x.t.tongue = k } }
+    x.t.vars = s.pass_vars(up.t.vars)
+    if own_vars.len() > 0 { let from = x.t.vars; x.t.vars = s.own_vars(mut t.atoms, from, own_vars) }
+    if own_vars.len() > 0 && s.sheets.long_vars.len() > 0 { let from = x.t.vars; x.t.vars = s.measured_vars(mut t.atoms, from, own_vars, up.t.size, units) }
+    let units = units
+    units.zoom = up.t.zoom
+    let up = up
+    if s.desk.zooms || s.sheets.d.zooms {
+        let c = Cx { up, units, is_root, plain, back: .None }
+        for i in 0u64..s.runs.len() { s.apply_run(mut t.atoms, mut x, i, 3, mut c) }
+        // A drawing grows as a whole: inside of it all is as said.
+        let times = if s.in_drawing { 1.0 / up.t.zoom } else { x.o.zoom }
+        if times != 1.0 {
+            up.t = up.t.grown(times)
+            let vars = x.t.vars
+            let tongue = x.t.tongue
+            x.t = up.t
+            x.t.vars = vars
+            x.t.tongue = tongue
+            units.zoom = up.t.zoom
+        }
+    }
+    // The parts of `<details>` stand in a place of its own, which hands on only what goes down by itself.
+    let near = if whole && s.in_details { Style { t: up.t, o: s.first.o } } else { up }
+    let c = Cx { up: near, units, is_root, plain, back: .None }
+    if s.sheets.counts_letters { let l = s.letters_of(t.atoms, mut f, up.t); c.units.ch = l.0; c.units.ex = l.1 }
+    // First what others hang on, then the height of lines if somebody counts in it, then the rest.
+    for part in [0u8, 1, 2] {
+        if part == 1 && !s.sheets.counts_lines { continue }
+        if part > 0 && s.sheets.counts_letters { let l = s.letters_of(t.atoms, mut f, x.t); c.units.ch = l.0; c.units.ex = l.1 }
+        c.units.em = x.t.size
+        if is_root { c.units.rem = x.t.size / x.t.zoom }
+        c.units.lh = if x.t.line.unit == .Px { x.t.line.v } else if x.t.line.unit == .P { x.t.line.v * x.t.size } else { x.t.size * 1.2 }
+        if is_root { c.units.rlh = c.units.lh / x.t.zoom; if part == 2 { s.rlh = c.units.rlh } }
+        for i in 0u64..s.runs.len() { s.apply_run(mut t.atoms, mut x, i, part, mut c) }
+        // The size of the letters itself is measured by the font of the element above.
+        if s.kept.by_letters { s.kept.by_letters = false; f.need(t.atoms, if part == 0 { up.t } else { x.t }) }
+        if part == 0 && !x.t.said && (x.t.family == s.mono) != (up.t.family == s.mono) { x.t.size *= if x.t.family == s.mono { 0.8125 } else { 1.2307693 } }
+    }
+    s.finish(mut x, up, is_root)
+    x
+}
+
+/// What is passed on, for an element whose lengths are so many times as large.
+fn Text.grown(t: Text, by: f32) -> Text {
+    let x = t
+    x.zoom = std.f32.clamp(t.zoom * by, 0.0001, 10000.0)
+    x.size = std.f32.min(t.size * by, 10000.0)
+    if t.line.unit == .Px { x.line.v = held(t.line.v * by) }
+    if t.indent.unit == .Px { x.indent.v = held(t.indent.v * by) }
+    if t.under.unit == .Px { x.under.v = held(t.under.v * by) }
+    if t.tab_points { x.tab = held(t.tab * by) }
+    x.letter = held(t.letter * by)
+    x.word = held(t.word * by)
+    x.gap_x = held(t.gap_x * by)
+    x.gap_y = held(t.gap_y * by)
+    x
+}
+
+/// How wide the digit 0 and how tall an x is in the font of a style.
+fn Styles.letters_of(mut s: Styles, a: looks.atoms.Atoms, mut f: looks.letters.Fonts, t: Text) -> (f32, f32) needs { looks.letters.Letters } {
+    let key = (t.family | t.tongue.to_u32() << 28, std.f32.to_bits(t.size).to_u64() << 32 | std.f32.to_bits(t.weight).to_u64() << 1 | (if t.italic { 1 } else { 0 }))
+    if s.letters.lookup(key) is .Some(x) { return x }
+    let x = f.letters_of(a, t)
+    s.letters.insert(key, x)
+    x
+}
+
+/// What one style hangs on while it is worked out.
+@derive(Copy)
+priv struct Cx {
+    up: Style
+    units: Units
+    is_root: bool
+    /// So many of the runs come from the browser itself.
+    plain: u64
+    /// What only those say, once somebody asks for it.
+    back: Option<Style>
+    /// The place of the last `all`: nothing before it counts.
+    all: u64 = 0
+    /// How deep `all: revert-layer` stands in itself.
+    deep: u8 = 0
+}
+
+fn Styles.run(mut s: Styles, which: u64, i: u64, strong: bool, mut vars: Vec<(u32, u32)>) {
+    let b = s.sheets.blocks[s.found[which][i] & 0xFFFFF]
+    let mid = b.at + b.plain.to_u32()
+    let (at, end) = if strong { (mid, mid + b.strong.to_u32()) } else { (b.at, mid) }
+    if end > at { s.runs.push(Run { at, end, base: b.base, rank: (s.found[which][i] >> 50).to_u32() }) }
+    let mid = b.var_at + b.vars.to_u32()
+    let (at, end) = if strong { (mid, mid + b.strong_vars.to_u32()) } else { (b.var_at, mid) }
+    for k in at.to_u64()..end.to_u64() { vars.push(s.sheets.vars[k]) }
+}
+
+fn Styles.apply_run(mut s: Styles, mut a: looks.atoms.Atoms, mut x: Style, i: u64, part: u8, mut c: Cx) {
+    let r = s.runs[i]
+    for k in r.at.to_u64()..r.end.to_u64() {
+        let d = match r.from { 0 => s.sheets.decls[k], 1 => s.hint_lines[k], 2 => s.lines.plain[k], _ => s.lines.strong[k] }
+        let mine: u8 = if d.prop == .Zoom { 3 } else if is_early(d.prop) { 0 } else if d.prop == .LineHeight && s.sheets.counts_lines { 1 } else { 2 }
+        // `font` with `var()` also says how high the lines are, which counts later than the rest of it.
+        let rest = mine == 0 && part != 0 && part != 3 && d.prop == .Font && part == s.line_part() && d.val is .Later(_)
+        if mine != part && !rest { continue }
+        if d.prop == .All { c.all = i << 32 | k } else if (i << 32 | k) < c.all { continue }
+        if d.val is .RevertLayer { s.apply_below(mut a, mut x, d.prop, r.rank, mut c); continue }
+        if d.val is .Later(text) { s.apply_late(mut a, mut x, d.prop, text, r.base, rest, mut c); continue }
+        let v = match r.from { 0 => settle(d.prop, d.val, mut x, c, s.sheets.d.k, mut s.kept), _ => settle(d.prop, d.val, mut x, c, s.desk.k, mut s.kept) }
+        s.set(mut a, mut x, d.prop, v, mut c)
+        // In old pages margins of the browser vanish at the edges of cells and of the page.
+        if s.quirks && (d.prop == .MarginTop || d.prop == .MarginBottom) {
+            let bit: u8 = if d.prop == .MarginTop { 4 } else { 8 }
+            x.o.soft = if r.from == 0 && k < s.sheets.own_lines { x.o.soft | bit } else { x.o.soft & (15 - bit) }
+        }
+    }
+}
+
+/// `revert-layer`: the last line about the property in an earlier layer counts.
+fn Styles.apply_below(mut s: Styles, mut a: looks.atoms.Atoms, mut x: Style, p: Prop, rank: u32, mut c: Cx) {
+    let rank = rank
+    if p == .All {
+        // As if the rules from this layer on were not there.
+        let y = Style { t: c.up.t, o: s.first.o }
+        y.t.vars = x.t.vars
+        y.t.rtl = x.t.rtl
+        let q = c
+        q.all = 0
+        q.deep += 1
+        if c.deep < 8 { for part in [0u8, 1, 2] { q.units.em = y.t.size; for i in 0u64..s.runs.len() { if s.runs[i].rank < rank && s.runs[i].from != 3 { s.apply_run(mut a, mut y, i, part, mut q) } } } }
+        x = y
+        return
+    }
+    for _ in 0u8..64 {
+        let found: Option<(u64, u64)> = .None
+        let i = s.runs.len()
+        // The one of the highest layer below, and in it the last.
+        let best: u32 = 0
+        for i in 0u64..s.runs.len() {
+            let r = s.runs[i]
+            if r.rank >= rank || r.rank < best || r.from == 3 { continue }
+            for k in r.at.to_u64()..r.end.to_u64() {
+                let d = match r.from { 0 => s.sheets.decls[k], 1 => s.hint_lines[k], 2 => s.lines.plain[k], _ => s.lines.strong[k] }
+                if d.prop == p { found = .Some((i, k)); best = r.rank }
+            }
+        }
+        let _ = i
+        let .Some((i, k)) = found else { s.set(mut a, mut x, p, .Unset, mut c); return }
+        let r = s.runs[i]
+        let d = match r.from { 0 => s.sheets.decls[k], 1 => s.hint_lines[k], 2 => s.lines.plain[k], _ => s.lines.strong[k] }
+        if d.val is .RevertLayer { rank = r.rank; continue }
+        if d.val is .Later(text) { s.apply_late(mut a, mut x, p, text, r.base, false, mut c); return }
+        let v = match r.from { 0 => settle(p, d.val, mut x, c, s.sheets.d.k, mut s.kept), _ => settle(p, d.val, mut x, c, s.desk.k, mut s.kept) }
+        s.set(mut a, mut x, p, v, mut c)
+        return
+    }
+}
+
+/// In which part the height of lines is said.
+fn Styles.line_part(s: Styles) -> u8 { if s.sheets.counts_lines { 1 } else { 2 } }
+
+/// A line with `var()`: its text is known now. `rest`: only what it says about the height of lines.
+fn Styles.apply_late(mut s: Styles, mut a: looks.atoms.Atoms, mut x: Style, p: Prop, text: u32, base: u32, rest: bool, mut c: Cx) {
+    let src = a.text(text).to_vec()
+    let out: Vec<u8> = []
+    let none = Said {}
+    if !s.put_vars(mut a, src.view_of(), mut out, mut none, x.t.vars, 0) { s.set_all(mut a, mut x, if rest { .LineHeight } else { p }, .Unset, mut c); return }
+    let full = a.add(out.view_of())
+    let key = (prop_number(p) << 1 | (if s.desk.loose { 1 } else { 0 }) | base << 10, full)
+    let range = s.late.lookup(key) ?? {
+        // Read with lists of their own, as they stay.
+        let at = s.late_decls.len().to_u32()
+        let d = Desk { r: Reader.of([]), k: std.mem.replace(mut s.late_k, Store {}), base, loose: s.desk.loose }
+        d.r.start(out.view_of())
+        d.k.near = c.units
+        d.k.is_near = false
+        if d.declare(p, mut a) && d.r.is_end() { for q in d.out { s.late_decls.push(q) } } else { for q in 0u64..1 { s.late_decls.push(Decl { prop: p, val: .Unset }) } }
+        let r = (at, s.late_decls.len().to_u32())
+        if !d.k.is_near { s.late.insert(key, r) }
+        s.late_k = d.k
+        r
+    }
+    for k in range.0.to_u64()..range.1.to_u64() {
+        let d = s.late_decls[k]
+        if rest && d.prop != .LineHeight { if d.prop == .Font { s.set(mut a, mut x, .LineHeight, .Unset, mut c) }; continue }
+        if d.val == Val.Unset && covers(d.prop).len > 0 { s.set_all(mut a, mut x, d.prop, .Unset, mut c); continue }
+        let v = settle(d.prop, d.val, mut x, c, s.late_k, mut s.kept)
+        s.set(mut a, mut x, d.prop, v, mut c)
+    }
+}
+
+fn Styles.set_all(mut s: Styles, mut a: looks.atoms.Atoms, mut x: Style, p: Prop, v: Val, mut c: Cx) {
+    let all = covers(p)
+    if all.len == 0 { s.set(mut a, mut x, p, v, mut c); return }
+    for i in 0u64..all.len { s.set(mut a, mut x, all.all[i], v, mut c) }
+}
+
+/// Puts a settled value into a style, and does what the words say that every property has.
+fn Styles.set(mut s: Styles, mut a: looks.atoms.Atoms, mut x: Style, p: Prop, v: Val, mut c: Cx) {
+    let from: Option<Style> = match v {
+        .Inherit => .Some(c.up)
+        .Initial => .Some(s.first)
+        .Unset => .Some(if p == .All { Style { t: c.up.t, o: s.first.o } } else if is_passed_on(p) { c.up } else { s.first })
+        .Revert | .RevertLayer => {
+            if c.back.is_none() {
+                // Only what the browser says, from the beginning.
+                let y = Style { t: c.up.t, o: s.first.o }
+                y.t.vars = x.t.vars
+                let q = c
+                q.plain = 0
+                q.all = 0
+                if c.plain > 0 {
+                    for part in [0u8, 1, 2] { q.units.em = y.t.size; for i in 0u64..c.plain { s.apply_run(mut a, mut y, i, part, mut q) } }
+                }
+                c.back = .Some(y)
+            }
+            c.back
+        }
+        _ => .None
+    }
+    let v0 = v
+    let .Some(f) = from else { x.put(p, v, s.kept); if p == .FontSize { x.t.size = std.f32.clamp(x.t.size, 0.0, 10000.0) }; return }
+    if p == .All {
+        let (vars, rtl) = (x.t.vars, x.t.rtl)
+        x = f
+        x.t.vars = vars
+        x.t.rtl = rtl
+        return
+    }
+    let v = f.get(p, mut s.kept)
+    x.put(p, v, s.kept)
+    if p == .FontSize { x.t.said = f.t.said; if v0 is .Initial { x.t.size *= c.units.zoom } }
+    if p == .DecoLine { x.o.deco_said = v != Val.Word(0) }
+}
+
+/// A border as it is drawn: at least one whole point, else whole points.
+fn rim(v: f32) -> f32 { if v > 0.0 && v < 1.0 { 1.0 } else { std.f32.floor(std.f32.max(v, 0.0)) } }
+
+/// Works out a value as far as it can be without a layout.
+fn settle(p: Prop, v: Val, mut x: Style, c: Cx, from: Store, mut to: Store) -> Val {
+    match v { .Inherit | .Initial | .Unset | .Revert | .RevertLayer => return v, _ => {} }
+    let u = c.units
+    u.em = x.t.size
+    if c.is_root { u.rem = if is_early(p) { 16.0 } else { x.t.size / x.t.zoom } }
+    match p {
+        .FontSize => {
+            let old = c.up.t.size
+            u.em = old
+            match v {
+                .Num(n) => { x.t.said = false; .Num(n * u.zoom) }
+                .Word(w) => .Num(if w == 0 { old / 1.2 } else { old * 1.2 })
+                .Len(l) => {
+                    if l.unit == .Px || l.unit == .Rem || l.unit == .Vw || l.unit == .Vh || l.unit == .Vmin || l.unit == .Vmax { x.t.said = true }
+                    let q = l.settle(u, from, mut to)
+                    .Num(std.f32.max(to.points(q, old), 0.0))
+                }
+                _ => .Num(old)
+            }
+        }
+        .FontWeight => match v {
+            .Word(0) => .Num(if c.up.t.weight < 350.0 { 400.0 } else if c.up.t.weight < 550.0 { 700.0 } else { 900.0 })
+            .Word(_) => .Num(if c.up.t.weight < 550.0 { 100.0 } else if c.up.t.weight < 750.0 { 400.0 } else { 700.0 })
+            _ => v
+        }
+        .LineHeight => match v {
+            .Num(n) => .Len(Len { unit: .P, v: n })
+            .Len(l) if l.unit != .Auto => { let q = l.settle(u, from, mut to); .Len(px(std.f32.max(to.points(q, x.t.size), 0.0))) }
+            _ => v
+        }
+        .LetterSpacing | .WordSpacing | .OutlineOffset | .Filter | .BackdropFilter | .SpacingX | .SpacingY => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(to.points(q, x.t.size)) }, _ => v }
+        .TabSize => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Len(px(std.f32.max(to.points(q, 0.0), 0.0))) }, _ => v }
+        .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth | .BorderStartWidth | .BorderEndWidth | .OutlineWidth => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(rim(to.points(q, 0.0))) }, _ => v }
+        .DecoThickness | .UnderlineOffset => match v { .Len(l) if l.unit != .Auto => { let q = l.settle(u, from, mut to); .Len(px(to.points(q, x.t.size))) }, _ => v }
+        .Color => match v { .Ink(k) => .Ink(.Is(k.over(c.up.t.color))), _ => v }
+        _ => settle_any(v, u, from, mut to)
+    }
+}
+
+fn settle_any(v: Val, u: Units, from: Store, mut to: Store) -> Val {
+    match v {
+        .Len(l) => .Len(l.settle(u, from, mut to))
+        .List(n) => {
+            let items: Vec<Val> = Vec.with_capacity(from.get(n).len)
+            for i in 0u64..from.get(n).len { items.push(settle_any(from.item(n, i), u, from, mut to)) }
+            .List(to.add(items.view_of()))
+        }
+        _ => v
+    }
+}
+
+/// What hangs on several properties at once.
+fn Styles.finish(mut s: Styles, mut x: Style, up: Style, is_root: bool) {
+    let d = up.o.seen()
+    let in_row = !is_root && (d == FLEX || d == INLINE_FLEX || d == GRID || d == INLINE_GRID) && !(up.o.old_box & 1 != 0 && is_inline(x.o.display))
+    if x.o.old_box & 1 != 0 { x.o.flex_way = if x.o.old_box & 2 != 0 { 2 } else { 0 } }
+    if x.o.clamp > 0 {
+        // Lines are counted only in boxes of the old kind whose children stand below each other.
+        if x.o.old_box & 3 == 3 { x.o.display = if x.o.display == INLINE_FLEX { INLINE_BLOCK } else { FLOW_ROOT } } else if x.o.old_box & 4 == 0 { x.o.clamp = 0 }
+    }
+    x.o.was_inline = is_inline(x.o.display)
+    if in_row || x.o.is_out() { x.o.float = 0 }
+    if in_row || x.o.is_out() || x.o.float != 0 || is_root { x.o.display = blocked(x.o.display) }
+    if x.o.display == CONTENTS { x.o.around = d }
+    if x.o.position == STICKY { s.some_stick = true }
+    if x.o.line != 0 && x.o.anims[0] != 0 { s.some_line = true }
+    if x.o.lends[0] | x.o.lends[1] | x.o.lends[3] != 0 { s.some_lend = true }
+    if x.o.shown != 0 { x.o.contain |= if x.o.shown == 2 { 15 } else { 11 }; s.some_wait = s.some_wait || x.o.shown == 1 }
+    if x.o.contain != 0 {
+        // Parts of a line and of a table cannot be shut off.
+        if x.o.display == INLINE || x.o.display == CONTENTS || x.o.display >= ROWS && x.o.display <= ROW { x.o.contain = 0; x.o.shown = 0 }
+        if x.o.contain & 1 != 0 { if x.o.over_x == VISIBLE { x.o.over_x = CLIP }; if x.o.over_y == VISIBLE { x.o.over_y = CLIP } }
+    }
+    let free_x = x.o.over_x == VISIBLE || x.o.over_x == CLIP
+    let free_y = x.o.over_y == VISIBLE || x.o.over_y == CLIP
+    if free_x != free_y { if free_x { x.o.over_x = if x.o.over_x == CLIP { HIDDEN } else { SCROLL } } else { x.o.over_y = if x.o.over_y == CLIP { HIDDEN } else { SCROLL } } }
+    // Lines under text reach into what stands inside, but not into boxes with a flow of their own.
+    if x.o.is_out() || x.o.float != 0 || x.o.display == INLINE_BLOCK || x.o.display == INLINE_TABLE || x.o.display == INLINE_FLEX || x.o.display == INLINE_GRID { x.t.rules = 0 }
+    if x.o.deco != 0 {
+        let all: Vec<Val> = []
+        for v in s.kept.get(x.t.rules) { all.push(v) }
+        let thick = if x.o.deco_thick.unit == .Auto { std.f32.max(x.t.size / 16.0, 1.0) } else { x.o.deco_thick.v }
+        if all.len() < 80 {
+            for v in [Val.Word(x.o.deco), Val.Ink(.Is(x.o.deco_ink.over(x.t.color))), Val.Word(x.o.deco_style), Val.Num(std.f32.max(std.f32.floor(thick + 0.5), 1.0)), Val.Len(x.t.under)] { all.push(v) }
+            x.t.rules = s.kept.add(all.view_of())
+        }
+    }
+}

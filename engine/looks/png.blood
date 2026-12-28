@@ -1,0 +1,314 @@
+/// Writes pictures as PNG, some rows at a time: a long page never lies in memory as a whole.
+namespace looks.png
+
+const HASHES: u64 = 32768
+/// How far back a repeated part may lie.
+const WINDOW: u64 = 32768
+/// Signs of one block; each block gets its own codes.
+const BLOCK: u64 = 32768
+
+/// The file so far is in `out`; it can be taken away between two calls.
+pub struct Writer {
+    pub out: Vec<u8> = []
+    w: u64
+    rows: u64
+    /// The row before, and the one now, three bytes for each point.
+    before: Vec<u8> = []
+    now: Vec<u8> = []
+    line: Vec<u8> = []
+    /// Bytes to be packed: up to a window of old ones, then the new ones from `at` on.
+    raw: Vec<u8> = []
+    at: u64 = 0
+    /// Where bytes like these were seen last, plus one.
+    seen: Vec<u32> = []
+    /// Single bytes, or a length and a distance: `length << 16 | distance`.
+    signs: Vec<u32> = []
+    packed: Vec<u8> = []
+    bits: u64 = 0
+    count: u64 = 0
+    adler: u32 = 1
+}
+
+priv fn word(mut out: Vec<u8>, v: u32) { out.push((v >> 24).to_u8()); out.push((v >> 16).to_u8()); out.push((v >> 8).to_u8()); out.push(v.to_u8()) }
+
+priv fn chunk(mut out: Vec<u8>, name: [u8], data: [u8]) {
+    word(mut out, data.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(data)
+    word(mut out, std.hash.crc32_from(std.hash.crc32(name), data))
+}
+
+/// Begins a picture without cover: 8 bits each for red, green and blue. None if it has no points or too many.
+pub fn Writer.start(w: u64, h: u64) -> Option<Writer> {
+    if w == 0 || h == 0 || w > 1048576 || h > 1048576 { return .None }
+    let p = Writer { w, rows: h }
+    p.out.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    let head: Vec<u8> = []
+    word(mut head, w.to_u32())
+    word(mut head, h.to_u32())
+    head.push_bytes([8, 2, 0, 0, 0])
+    chunk(mut p.out, b"IHDR", head)
+    p.packed.push_bytes([0x78, 0x01])
+    p.before.resize_u8(w * 3, 0)
+    p.now.resize_u8(w * 3, 0)
+    p.line.resize_u8(w * 3, 0)
+    p.seen = Vec.filled(HASHES, 0)
+    .Some(p)
+}
+
+/// Adds rows; more than the picture has are left out. After the last one the file is whole.
+pub fn Writer.add(mut p: Writer, points: [u32]) {
+    let y: u64 = 0
+    while (y + 1) * p.w <= points.len() && p.rows > 0 {
+        let row = points[y * p.w..(y + 1) * p.w]
+        for i in 0..row.len() {
+            let c = row[i]
+            p.now[i * 3] = c.to_u8()
+            p.now[i * 3 + 1] = (c >> 8).to_u8()
+            p.now[i * 3 + 2] = (c >> 16).to_u8()
+        }
+        let how = filter(p.now, p.before, mut p.line)
+        p.raw.push(how)
+        p.raw.push_bytes(p.line)
+        std.mem.swap(mut p.now, mut p.before)
+        p.rows -= 1
+        y += 1
+        if p.raw.len() - p.at > 262144 || p.rows == 0 { pack(mut p) }
+    }
+    if p.rows == 0 && p.seen.len() > 0 {
+        block(mut p, true)
+        while p.count > 0 { p.packed.push(p.bits.to_u8()); p.bits >>= 8; p.count = if p.count > 8 { p.count - 8 } else { 0 } }
+        word(mut p.packed, p.adler)
+        p.seen = []
+    }
+    if p.packed.len() > 0 {
+        chunk(mut p.out, b"IDAT", p.packed)
+        p.packed.clear()
+        if p.rows == 0 { chunk(mut p.out, b"IEND", []) }
+    }
+}
+
+/// Puts the row as differences to the one above it, to the point left of it, or as it is; what is smallest.
+@overflow(wrap)
+priv fn filter(now: [u8], before: [u8], mut line: [u8]) -> u8 {
+    let n = line.len()
+    if now.len() != n || before.len() != n || n < 3 { return 0 }
+    let (none, left, up) = (0u32, 0u32, 0u32)
+    for i in 0..n { let v = now[i].to_u32(); none += if v < 128 { v } else { 256 - v } }
+    for i in 0..n { let v = (now[i] - before[i]).to_u32(); up += if v < 128 { v } else { 256 - v } }
+    let (a, b) = (now[3..n], now[0..n - 3])
+    for i in 0..std.num.min(a.len(), b.len()) { let v = (a[i] - b[i]).to_u32(); left += if v < 128 { v } else { 256 - v } }
+    if up <= left && up <= none {
+        for i in 0..n { line[i] = now[i] - before[i] }
+        return 2
+    }
+    if left < none {
+        for i in 0..n { line[i] = if i < 3 { now[i] } else { now[i] - now[i - 3] } }
+        return 1
+    }
+    let _ = std.slice.copy_bytes(mut line, now)
+    0
+}
+
+@inline @overflow(wrap)
+priv fn hash(v: u32) -> u64 { ((v * 2654435761) >> 17).to_u64() }
+
+@inline
+priv fn four(b: [u8], i: u64) -> u32 { b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24 }
+
+/// Looks for repeated parts in the new bytes.
+priv fn pack(mut p: Writer) {
+    p.adler = std.compress.deflate.adler32_from(p.adler, p.raw.view_of()[p.at..p.raw.len()])
+    let (i, n) = (p.at, p.raw.len())
+    // Steps grow where nothing repeats.
+    let missed: u64 = 0
+    while i < n {
+        let long: u64 = 0
+        if i + 4 <= n {
+            let v = four(p.raw, i)
+            let h = hash(v)
+            let from = p.seen[h].to_u64()
+            p.seen[h] = (i + 1).to_u32()
+            if from > 0 && i + 1 - from <= WINDOW && i + 1 > from && four(p.raw, from - 1) == v {
+                long = 4
+                let most = std.num.min(n - i, 258)
+                while long < most && p.raw[from - 1 + long] == p.raw[i + long] { long += 1 }
+                p.signs.push((long << 16 | (i + 1 - from)).to_u32())
+            }
+        }
+        if long == 0 {
+            missed += 1
+            let step = std.num.min(1 + missed / 64, n - i)
+            for k in 0..step { p.signs.push(p.raw[i + k].to_u32()) }
+            i += step
+        } else {
+            missed = 0
+            i += long
+        }
+        if p.signs.len() >= BLOCK { block(mut p, false) }
+    }
+    // Only the window stays, and all places move with it.
+    let keep = std.num.min(n, WINDOW)
+    let gone = n - keep
+    let all = p.raw.view_of_mut()
+    std.slice.copy_within(mut all, 0, gone, keep)
+    p.raw.truncate(keep)
+    p.at = keep
+    for i in 0..p.seen.len() { let s = p.seen[i].to_u64(); p.seen[i] = if s > gone { (s - gone).to_u32() } else { 0 } }
+}
+
+@inline
+priv fn bits(mut p: Writer, v: u64, n: u64) {
+    p.bits |= v << p.count
+    p.count += n
+    while p.count >= 8 { p.packed.push(p.bits.to_u8()); p.bits >>= 8; p.count -= 8 }
+}
+
+const LENGTHS: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const LENGTH_BITS: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+priv fn length_code(long: u64) -> u64 {
+    let c: u64 = 28
+    while c > 0 && LENGTHS[c].to_u64() > long { c -= 1 }
+    c
+}
+
+/// The code of a distance, how many more bits it has, and these.
+priv fn distance(d: u64) -> (u64, u64, u64) {
+    let v = d - 1
+    if v < 4 { return (v, 0, 0) }
+    let top = 63 - std.u64.leading_zeros(v)
+    let more = top - 1
+    (2 * top + ((v >> more) & 1), more, v & ((1u64 << more) - 1))
+}
+
+/// Writes the signs so far with codes made for them.
+priv fn block(mut p: Writer, is_last: bool) {
+    let codes: Vec<u64> = []
+    for n in 3u64..259 { codes.push(length_code(n)) }
+    let many: Vec<u32> = Vec.filled(286, 0)
+    let far: Vec<u32> = Vec.filled(30, 0)
+    many[256] = 1
+    for s in p.signs {
+        if s < 65536 { many[s.to_u64()] += 1 } else {
+            many[257 + codes[(s >> 16).to_u64() - 3]] += 1
+            far[distance((s & 65535).to_u64()).0] += 1
+        }
+    }
+    let (a, b) = (sizes(many, 15), sizes(far, 15))
+    let (x, y) = (words(a), words(b))
+    // The sizes of all codes, packed by codes of their own; runs of nothing are shortened.
+    let all: Vec<u64> = []
+    let few: Vec<u32> = Vec.filled(19, 0)
+    for list in [a.clone(), b.clone()] {
+        let i: u64 = 0
+        while i < list.len() {
+            let run: u64 = 1
+            while i + run < list.len() && list[i + run] == list[i] && run < 138 { run += 1 }
+            if list[i] == 0 && run >= 11 { all.push(18 | (run - 11) << 8) } else if list[i] == 0 && run >= 3 { all.push(17 | (run - 3) << 8) } else { all.push(list[i].to_u64()); run = 1 }
+            few[all[all.len() - 1] & 255] += 1
+            i += run
+        }
+
+    }
+    let c = sizes(few, 7)
+    let z = words(c)
+    bits(mut p, if is_last { 5 } else { 4 }, 3)
+    bits(mut p, 286 - 257, 5)
+    bits(mut p, 30 - 1, 5)
+    bits(mut p, 19 - 4, 4)
+    for i in ORDER { bits(mut p, c[i].to_u64(), 3) }
+    for v in all {
+        let s = v & 255
+        bits(mut p, z[s], c[s].to_u64())
+        if s == 17 { bits(mut p, v >> 8, 3) }
+        if s == 18 { bits(mut p, v >> 8, 7) }
+    }
+    let signs = std.mem.take(mut p.signs)
+    for s in signs {
+        if s < 65536 { bits(mut p, x[s.to_u64()], a[s.to_u64()].to_u64()); continue }
+        let long = (s >> 16).to_u64()
+        let k = codes[long - 3]
+        bits(mut p, x[257 + k], a[257 + k].to_u64())
+        bits(mut p, long - LENGTHS[k].to_u64(), LENGTH_BITS[k].to_u64())
+        let (d, more, rest) = distance((s & 65535).to_u64())
+        bits(mut p, y[d], b[d].to_u64())
+        bits(mut p, rest, more)
+    }
+    bits(mut p, x[256], a[256].to_u64())
+    signs.clear()
+    p.signs = signs
+}
+
+/// How many bits each sign gets, by how often it is there; none has more than `most`.
+priv fn sizes(many: [u32], most: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(many.len(), 0)
+    // Signs by how often they are there, rarest first, with their number below.
+    let order: Vec<u64> = []
+    for i in 0..many.len() { if many[i] > 0 { order.push(many[i].to_u64() << 16 | i) } }
+    // A code needs two signs.
+    let extra: u64 = 0
+    while order.len() < 2 { if many[extra] == 0 { order.push(1u64 << 16 | extra) }; extra += 1 }
+    order.sort()
+    let n = order.len()
+    // Pairs of the rarest become one, again and again; `up` leads to the pair.
+    let weight: Vec<u64> = []
+    for o in order { weight.push(o >> 16) }
+    let up: Vec<u64> = Vec.filled(2 * n - 1, 0)
+    let (leaf, pair) = (0u64, n)
+    for _ in 1..n {
+        let sum: u64 = 0
+        for _ in 0u64..2 {
+            let take = if leaf < n && (pair >= weight.len() || weight[leaf] <= weight[pair]) { leaf += 1; leaf - 1 } else { pair += 1; pair - 1 }
+            sum += weight[take]
+            up[take] = weight.len()
+        }
+        weight.push(sum)
+    }
+    let deep: Vec<u64> = Vec.filled(2 * n - 1, 0)
+    let count: Vec<u64> = Vec.filled(most + 1, 0)
+    for k in 1..2 * n - 1 {
+        let i = 2 * n - 2 - k
+        deep[i] = deep[up[i]] + 1
+        if i < n { count[std.num.min(deep[i], most)] += 1 }
+    }
+    // Cut to `most` bits, the codes are too many: longer ones make room.
+    let used: u64 = 0
+    for i in 1..most + 1 { used += count[i] << (most - i) }
+    while used > 1u64 << most {
+        let i = most - 1
+        while count[i] == 0 { i -= 1 }
+        count[i] -= 1
+        count[i + 1] += 2
+        count[most] -= 1
+        used -= 1
+    }
+    // The rarest get the longest.
+    let at: u64 = 0
+    for k in 0..most {
+        let size = most - k
+        for _ in 0..count[size] { out[order[at] & 65535] = size.to_u8(); at += 1 }
+    }
+    out
+}
+
+/// The codes for these sizes, lowest bit first as they are written.
+priv fn words(size: [u8]) -> Vec<u64> {
+    let count: [u64; 17] = [0; 17]
+    for s in size { count[s.to_u64()] += 1 }
+    count[0] = 0
+    let next: [u64; 17] = [0; 17]
+    for i in 1u64..17 { next[i] = (next[i - 1] + count[i - 1]) << 1 }
+    let out: Vec<u64> = []
+    for s in size {
+        let v: u64 = 0
+        let n = s.to_u64()
+        if n > 0 {
+            for i in 0..n { v |= ((next[n] >> i) & 1) << (n - 1 - i) }
+            next[n] += 1
+        }
+        out.push(v)
+    }
+    out
+}

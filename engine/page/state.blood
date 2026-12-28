@@ -1,0 +1,88 @@
+/// What the page process remembers from one call to the next.
+///
+/// A function that JavaScriptCore calls gets one number, and Blood has no variables outside of functions. So here are only numbers, in memory
+/// from `malloc`, and that number is their address. What is longer lies where somebody else already looks after it: tables in an object of
+/// JavaScriptCore that no script can reach, texts as bytes from `malloc`.
+namespace owl.world.state
+
+pub const SIGN: u64 = 0x6F77_6C2D_7061_6765
+
+@repr(C) @derive(Copy)
+pub struct State {
+    /// Always `SIGN`: whoever reads through a wrong address finds something else, and the process ends.
+    pub sign: u64
+    pub c: owl.world.jsc.Ctx
+    /// The functions of the world that are called from here. Protected.
+    pub owl: owl.world.jsc.Val
+    /// Our tables, protected. `m ADDRESS`: a module that somebody asked for: its text, an error, or `true` when it is on its way or taken.
+    /// `d NUMBER`: a decoder that goes on. `e NUMBER`: a message that came while a script waited for another one.
+    pub desk: owl.world.jsc.Val
+    /// The JSContext of Objective-C, and an NSMutableArray of who waits for modules.
+    pub context: u64
+    pub waiting: u64
+    /// When the page began, in ns.
+    pub begun: u64
+    pub decoders: u64
+    /// How many messages came too early, and how many of them were heard since. Both only grow: while one is heard, more can come.
+    pub early: u64
+    pub heard: u64
+    /// The page as it was sent, until it is read, and its encoding, see `ENCODINGS`.
+    pub page: owl.world.jsc.Room
+    pub encoding: u64
+    /// Our own code as a JSScript, which all worlds of a page share: JavaScriptCore would copy a text each time.
+    pub code: u64
+    /// The import map as JSON.
+    pub map: owl.world.jsc.Room
+    /// When the script that runs now began, in ms, or 0.
+    pub running: u64
+    /// The longest time of a script in ms, and the most memory in MB.
+    pub longest: u64
+    pub memory: u64
+    pub stopped: u64
+    /// How often our own code failed. The first time it gets back what the page took from it, see `heal`.
+    pub failed: u64
+    /// The closure that has the nodes, see `far.blood`.
+    pub far: u64
+    pub far_own: u64
+    /// The `State` of the page, in that of another world. 0: this is the page. `dead`: this world was let go.
+    pub main: u64
+    pub dead: u64
+    /// 1: this process draws a picture and has no page.
+    pub draws: u64
+    /// With the graphics card: when the keeper was last told that this process lives, in ms. Without it 0.
+    pub alive: u64
+    /// The box for letters, see `crew.blood`, or 0: a page without workers has none. `top`: in a worker the box of the page, in the page 0.
+    pub box: u64
+    pub top: u64
+}
+
+@derive(Copy)
+pub struct Home { pub at: u64 }
+pub fn make(s: State) -> Home needs { owl.world.jsc.Js, std.Unsafe } {
+    let at = owl.world.jsc.Js.malloc(std.mem.size_of<State>())
+    assert at != 0 && at < owl.world.natives.ABOVE
+    std.ffi.MutPtr.from_raw<State>(at).write(s)
+    Home { at }
+}
+pub fn Home.get(h: Home) -> State needs { std.Unsafe } {
+    let s = std.ffi.Ptr.from_raw<State>(h.at).read()
+    assert s.sign == SIGN
+    s
+}
+/// Nothing that runs scripts may lie between `get` and `put`: what they changed would be lost.
+pub fn Home.put(h: Home, s: State) needs { std.Unsafe } { assert h.get().sign == s.sign; std.ffi.MutPtr.from_raw<State>(h.at).write(s) }
+
+/// Where that is which belongs to all worlds of a thread.
+pub fn Home.main(h: Home) -> Home needs { std.Unsafe } { let m = h.get().main; if m == 0 { h } else { Home { at: m } } }
+
+/// In ms, never 0.
+pub fn ms() -> u64 { std.perf.now_ns() / 1_000_000 + 1 }
+
+/// Bytes that stay. Free them with `drop`.
+pub fn keep(b: [u8]) -> owl.world.jsc.Room needs { owl.world.jsc.Js } {
+    let r = owl.world.jsc.Room { at: owl.world.jsc.Js.malloc(std.num.max(b.len, 1u64)), len: b.len }
+    if r.at == 0 { return owl.world.jsc.Room { at: 0, len: 0 } }
+    let _ = owl.world.jsc.Js.fill(r.at, b, b.len)
+    r
+}
+pub fn drop(r: owl.world.jsc.Room) needs { owl.world.jsc.Js } { owl.world.jsc.Js.free(r.at) }

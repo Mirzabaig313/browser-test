@@ -1,0 +1,26 @@
+/// `--page`: the page process, which its keeper starts; `--page --draw`: the one that draws a picture. `--check-sandbox`: what that process can still do.
+namespace owl.world
+
+pub fn main() {
+    provide { owl.world.stage.Load, std.sys.Host, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, looks.letters.Letters, owl.world.far.Inside, owl.world.sandbox.Tries, owl.world.frame.Sys, std.Unsafe } {
+        let a = std.os.args()
+        let what = if a.len() > 0 { a[0].clone() } else { "" }
+        if what == "--page" {
+            let kind = owl.world.sandbox.kind_of(a.view_of()[1..])
+            let draws = kind is .Draw
+            let code = if draws { owl.world.code.drawer() } else { owl.world.code.world() }
+            if owl.world.code.FOR_TESTS && !draws && std.sys.Env.var_non_empty("OWL_WORLD_JS") is .Some(folder) {
+                code = "(function(native,owl,host,kin){'use strict';"
+                for name in owl.world.code.PARTS { code.push(std.sys.Fs.read_text("$folder/$name.js") catch { _ => "" }); code.push("\n") }
+                code.push("\n})")
+            }
+            owl.world.page.serve(move code, kind)
+        }
+        if what == "--check-sandbox" {
+            let kind = owl.world.sandbox.kind_of(a.view_of()[1..])
+            let runs = owl.world.sandbox.runs_written(kind)
+            let why = owl.world.sandbox.close(kind)
+            owl.world.page.complain(if why.is_empty() { "${owl.world.sandbox.check(std.sys.Env.var_non_empty("HOME") ?? "/Users")}, run memory that was written: ${if runs { "yes" } else { "no" }}" } else { why })
+        }
+    }
+}

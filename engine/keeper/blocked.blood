@@ -1,0 +1,111 @@
+/// Hosts of advertising and trackers, for `--block-ads`. Made for this program from what pages really asked for; nothing was taken from a list of others.
+///
+/// What stays out, also in doubt: signing in, paying, windows that ask for consent, checks against robots, video, fonts, libraries on shared servers,
+/// whatever changes the text of a page, and hosts with pages that people read. The tests refuse doubles and names that are too wide.
+namespace owl.keeper.blocked
+
+pub const LIST: str = """
+# Selling and showing advertising
+doubleclick.net            # Google: advertising
+googlesyndication.com      # Google: advertising
+googletagservices.com      # Google: loads advertising
+2mdn.net                   # Google: files of advertising
+adtrafficquality.google    # Google: checks who sees advertising
+amazon-adsystem.com        # Amazon: auctions for advertising
+adnxs.com                  # Xandr: auctions for advertising
+rubiconproject.com         # Magnite: auctions for advertising
+pubmatic.com               # PubMatic: auctions for advertising
+openx.net                  # OpenX: auctions for advertising
+openxcdn.net               # OpenX: its scripts
+casalemedia.com            # Index Exchange: auctions for advertising
+criteo.com                 # Criteo: advertising that follows people
+criteo.net                 # Criteo: its scripts
+rtbhouse.com               # RTB House: advertising that follows people
+creativecdn.com            # RTB House: its scripts
+adsrvr.org                 # The Trade Desk: buys advertising
+3lift.com                  # TripleLift: auctions for advertising
+teads.tv                   # Teads: advertising between paragraphs
+taboola.com                # Taboola: paid links below articles
+smartadserver.com          # Equativ: auctions for advertising
+stickyadstv.com            # FreeWheel: auctions for advertising
+smartyads.com              # SmartyAds: auctions for advertising
+media.net                  # Media.net: auctions for advertising
+gumgum.com                 # GumGum: advertising on pictures
+kargo.com                  # Kargo: auctions for advertising
+richaudience.com           # Rich Audience: auctions for advertising
+seedtag.com                # Seedtag: advertising on pictures
+presage.io                 # Ogury: auctions for advertising
+nexx360.io                 # Nexx360: auctions for advertising
+contextweb.com             # PulsePoint: auctions for advertising
+a-mo.net                   # AdaptMX: auctions for advertising
+the-ozone-project.com      # Ozone: auctions of news websites
+minutemedia-prebid.com     # Minute Media: auctions for advertising
+concert.io                 # Concert: advertising of Vox Media and others
+ay.delivery                # Assertive Yield: runs and measures advertising
+servebom.com               # Future: serves advertising
+adnami.io                  # Adnami: large advertising
+stackadapt.com             # StackAdapt: buys advertising
+fastclick.net              # Epsilon: advertising that follows people
+pbstck.com                 # Pubstack: measures advertising
+pbxai.com                  # PubX: prices of advertising
+ads-twitter.com            # X: tells which advertising was seen
+bounceexchange.com         # Wunderkind: windows with offers
+
+# Checking advertising
+doubleverify.com           # DoubleVerify: measures who sees advertising
+dv.tech                    # DoubleVerify: reports
+adsafeprotected.com        # IAS: measures who sees advertising
+geoedge.be                 # GeoEdge: checks advertising
+adlightning.com            # Ad Lightning: checks advertising
+webcontentassessor.com     # The Media Trust: checks advertising
+
+# Knowing people again on many websites
+id5-sync.com               # ID5: one number for a person everywhere
+id5-tech.io                # ID5: reports
+rlcdn.com                  # LiveRamp: knows people by their mail address
+crwdcntrl.net              # Lotame: collects interests
+liadm.com                  # LiveIntent: knows people by their mail address
+ml314.com                  # Bombora: collects interests of companies
+im-apps.net                # Intimate Merger: collects interests
+cpx.to                     # Captify: collects searches
+permutive.app              # Permutive: groups of readers for advertising
+permutive.com              # Permutive: groups of readers for advertising
+connectid.analytics.yahoo.com # Yahoo: one number for a person everywhere
+ups.analytics.yahoo.com    # Yahoo: one number for a person everywhere
+tr.snapchat.com            # Snapchat: tells which advertising led here
+sc-static.net              # Snapchat: the script for that
+ct.pinterest.com           # Pinterest: tells which advertising led here
+alb.reddit.com             # Reddit: tells which advertising led here
+pixel-config.reddit.com    # Reddit: tells which advertising led here
+analytics.twitter.com      # X: tells which advertising led here
+pixels.spotify.com         # Spotify: tells which advertising led here
+appsflyersdk.com           # AppsFlyer: tells which advertising led here
+
+# Counting visits and watching readers
+google-analytics.com       # Google: counts visits
+analytics.google.com       # Google: counts visits
+googletagmanager.com       # Google: loads advertising and counters
+scorecardresearch.com      # Comscore: counts visits
+quantserve.com             # Quantcast: counts visits
+quantcount.com             # Quantcast: counts visits
+chartbeat.com              # Chartbeat: watches how articles are read
+parsely.com                # Parse.ly: watches how articles are read
+cxense.com                 # Piano: watches how articles are read
+newsroom.bi                # Marfeel: watches how articles are read
+mrf.io                     # Marfeel: watches how articles are read
+dotmetrics.net             # Ipsos: counts visits
+brandmetrics.com           # Brand Metrics: questions about advertising
+crazyegg.com               # Crazy Egg: records movements of the mouse
+contentsquare.net          # Contentsquare: records what people do
+amplitude.com              # Amplitude: counts what people do
+hightouch-events.com       # Hightouch: collects what people do
+sail-horizon.com           # Sailthru: collects what people read
+sail-track.com             # Sailthru: collects what people read
+stats.wp.com               # WordPress: counts visits
+pdst.fm                    # Podsights: counts listeners for advertising
+go-mpulse.net              # Akamai: measures how fast pages are
+akstat.io                  # Akamai: reports of that
+speedcurve.com             # SpeedCurve: measures how fast pages are
+js-agent.newrelic.com      # New Relic: watches pages for faults
+datadoghq-browser-agent.com # Datadog: watches pages for faults
+"""

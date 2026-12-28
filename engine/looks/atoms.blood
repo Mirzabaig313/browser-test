@@ -1,0 +1,176 @@
+/// Names as numbers: each text is kept once, so that two names are equal when their numbers are.
+namespace looks.atoms
+
+/// Where a text lies in `bytes`.
+@derive(Copy)
+pub struct Span { pub at: u32 = 0, pub len: u32 = 0 }
+
+/// Number 0 is the empty text. The texts come from strangers, so the places in the table hang on a secret `seed`.
+pub struct Atoms {
+    bytes: Vec<u8>
+    spans: Vec<Span>
+    hashes: Vec<u32>
+    table: Vec<u32>
+    seed: u64
+}
+
+@overflow(wrap)
+@inline
+priv fn mix(h: u64, v: u64) -> u64 {
+    let x = (h ^ v) * 0x9E37_79B9_7F4A_7C15
+    x ^ (x >> 29)
+}
+
+/// A number for a text that cannot be guessed without `seed`.
+pub fn hash(seed: u64, text: [u8]) -> u64 {
+    let h = mix(seed, text.len)
+    let i: u64 = 0
+    while i + 8 <= text.len {
+        let v: u64 = 0
+        for k in 0u64..8 { v = v << 8 | text[i + k].to_u64() }
+        h = mix(h, v)
+        i += 8
+    }
+    let v: u64 = 0
+    while i < text.len { v = v << 8 | text[i].to_u64(); i += 1 }
+    let x = mix(h, v)
+    x ^ (x >> 32)
+}
+
+/// Joins one more number to a hash.
+@inline
+pub fn join(h: u64, v: u64) -> u64 { mix(h, v) }
+
+pub fn Atoms.with_seed(seed: u64) -> Atoms {
+    let a = Atoms { bytes: [], spans: [], hashes: [], table: Vec.filled(1024, 0u32), seed }
+    a.spans.push(Span {})
+    a.hashes.push(0)
+    a
+}
+
+pub fn Atoms.new() -> Atoms { Atoms.with_seed(mix(std.perf.now_ns(), 0x5851_F42D_4C95_7F2D)) }
+
+@inline
+pub fn Atoms.text(a: Atoms, n: u32) -> [u8] {
+    let s = a.spans[n.to_u64()]
+    a.bytes.view_range(s.at.to_u64(), (s.at + s.len).to_u64())
+}
+
+pub fn Atoms.len(a: Atoms) -> u64 { a.spans.len() }
+
+pub fn Atoms.weight(a: Atoms) -> u64 { a.bytes.cap() + a.spans.cap() * 8 + a.hashes.cap() * 4 + a.table.cap() * 4 }
+
+@inline
+pub fn equal(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0u64..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+/// The number of a text that may be known, or None.
+pub fn Atoms.find(a: Atoms, text: [u8]) -> Option<u32> {
+    if text.len == 0 { return .Some(0) }
+    let h = hash(a.seed, text)
+    let mask = a.table.len() - 1
+    let i = h & mask
+    loop {
+        let n = a.table[i]
+        if n == 0 { return .None }
+        if a.hashes[n.to_u64()] == (h >> 32).to_u32() && equal(a.text(n), text) { return .Some(n) }
+        i = (i + 1) & mask
+    }
+}
+
+/// The number of a text; a new one if it is not known yet.
+pub fn Atoms.add(mut a: Atoms, text: [u8]) -> u32 {
+    if text.len == 0 { return 0 }
+    let h = hash(a.seed, text)
+    let high = (h >> 32).to_u32()
+    let mask = a.table.len() - 1
+    let i = h & mask
+    loop {
+        let n = a.table[i]
+        if n == 0 { break }
+        if a.hashes[n.to_u64()] == high && equal(a.text(n), text) { return n }
+        i = (i + 1) & mask
+    }
+    let n = a.spans.len().to_u32()
+    a.spans.push(Span { at: a.bytes.len().to_u32(), len: text.len.to_u32() })
+    a.bytes.push_bytes(text)
+    a.hashes.push(high)
+    a.table[i] = n
+    if a.spans.len() * 2 > a.table.len() { a.widen() }
+    n
+}
+
+/// The same with capital letters of the Latin alphabet made small.
+pub fn Atoms.add_small(mut a: Atoms, text: [u8]) -> u32 {
+    if !has_capitals(text) { return a.add(text) }
+    let low = small(text)
+    a.add(low.view_of())
+}
+
+pub fn has_capitals(text: [u8]) -> bool {
+    for c in text { if c >= 'A' && c <= 'Z' { return true } }
+    false
+}
+
+@inline
+pub fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+pub fn small(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len)
+    for c in text { out.push(low(c)) }
+    out
+}
+
+/// Are they the same, however they are capitalised?
+pub fn alike(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0u64..a.len { if low(a[i]) != low(b[i]) { return false } }
+    true
+}
+
+priv fn Atoms.widen(mut a: Atoms) {
+    let size = a.table.len() * 2
+    let mask = size - 1
+    let table: Vec<u32> = Vec.filled(size, 0u32)
+    for n in 1u64..a.spans.len() {
+        let i = hash(a.seed, a.text(n.to_u32())) & mask
+        while table[i] != 0 { i = (i + 1) & mask }
+        table[i] = n.to_u32()
+    }
+    a.table = table
+}
+
+/// The place of a word in a list such as "none solid dashed", or None. Capitals do not count.
+pub fn pick(list: str, word: [u8]) -> Option<u8> {
+    let all: [u8] = list
+    let (i, place) = (0u64, 0u8)
+    while i < all.len {
+        let k: u64 = 0
+        while i + k < all.len && k < word.len && all[i + k] == low(word[k]) { k += 1 }
+        if k == word.len && (i + k == all.len || all[i + k] == ' ') { return .Some(place) }
+        while i < all.len && all[i] != ' ' { i += 1 }
+        i += 1
+        place += 1
+    }
+    .None
+}
+
+/// The word at a place in such a list.
+pub fn word_at(list: str, place: u8) -> [u8] {
+    let all: [u8] = list
+    let (i, k) = (0u64, 0u8)
+    while i < all.len {
+        let start = i
+        while i < all.len && all[i] != ' ' { i += 1 }
+        if k == place { return all[start..i] }
+        i += 1
+        k += 1
+    }
+    all[0..0]
+}
+
+/// Does a text end like this?
+pub fn ends(a: [u8], end: [u8]) -> bool { a.len >= end.len && equal(a[a.len - end.len..a.len], end) }

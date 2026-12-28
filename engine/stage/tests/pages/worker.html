@@ -1,0 +1,42 @@
+<canvas id="c" width="64" height="64"></canvas>
+<script src="check.js"></script>
+<script type="module">
+// Copies of values
+const round = structuredClone;
+const date = new Date(5), loop = { a: [1, , 'x', undefined, null, -0, NaN, 10n], date, r: /a+/gi, m: new Map([[{ k: 1 }, new Set([1, 'b'])]]), e: new RangeError('far'), v: new Float32Array([1, 2, 3]).subarray(1), o: Object(3) };
+loop.self = loop; loop.again = date;
+const l = round(loop);
+check('loops', l.self === l && l !== loop && l.again === l.date); check('holes', !(1 in l.a) && l.a.length === 8 && 3 in l.a && Object.is(l.a[5], -0) && Number.isNaN(l.a[6]) && l.a[7] === 10n);
+check('kinds', +l.date === 5 && l.r.flags === 'gi' && l.m instanceof Map && [...l.m.values()][0].has('b') && l.e instanceof RangeError && l.e.message === 'far' && l.o instanceof Number);
+check('views', l.v.length === 2 && l.v[0] === 2 && l.v.buffer.byteLength === 12);
+const proto = round(JSON.parse('{"__proto__":{"bad":1}}')); check('no foreign prototype', proto.bad === undefined && Object.hasOwn(proto, '__proto__'));
+for (const x of [() => 1, Symbol(), document.body, new WeakMap(), c]) throws('not a value', () => round(x), 'DataCloneError');
+const b = new ArrayBuffer(8), moved = round(b, { transfer: [b] }); check('moved', b.byteLength === 0 && moved.byteLength === 8);
+throws('moved already', () => round(b, { transfer: [b] }), 'DataCloneError'); throws('twice', () => round(moved, { transfer: [moved, moved] }), 'DataCloneError'); check('still here', moved.byteLength === 8);
+{ const g = round({ get x() { return 7; } }); same('getters', g.x, 7); }
+
+// Workers: an old one from a Blob, and a module
+const answer = (w) => new Promise((yes, no) => { w.onmessage = (e) => yes(e.data); w.onerror = (e) => no(new Error(e.message)); });
+const from = (text, o) => new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })), o);
+const w = from(`onmessage = async (e) => {
+  const wasm = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);
+  const { instance } = await WebAssembly.instantiate(wasm);
+  postMessage({ sum: instance.exports.add(e.data.a, 2), names: [typeof document, typeof window, typeof self, self.name], n: e.data.big.length, big: e.data.big }, [e.data.big.buffer]);
+};`, { name: 'first' });
+const big = new Float32Array(1000).fill(3); const first = answer(w); w.postMessage({ a: 40, big }, [big.buffer]); const r = await first;
+same('WebAssembly in a worker', r.sum, 42); same('no document there', r.names, ['undefined', 'undefined', 'object', 'first']); check('moved there and back', big.length === 0 && r.big[999] === 3 && r.n === 1000);
+w.terminate();
+await answer(from('throw new Error("on purpose")')).then(() => check('an error arrives', false), (e) => check('an error arrives', /on purpose/.test(e.message)));
+
+// A canvas of the document, drawn by the worker; and a picture from it
+const m = new Worker(new URL('worker.js', import.meta.url), { type: 'module' });
+throws('not before it is moved', () => m.postMessage(c.transferControlToOffscreen.call(document.createElement('canvas'))), 'DataCloneError');
+const off = c.transferControlToOffscreen(), painted = answer(m); m.postMessage({ canvas: off }, [off]); const p = await painted;
+check('a module', p.module === 5); check('a picture', p.picture instanceof ImageBitmap && p.picture.width === 8);
+throws('it is gone here', () => c.getContext('2d'), 'InvalidStateError');
+const look = document.createElement('canvas'); look.width = look.height = 64; const t = look.getContext('2d', { willReadFrequently: true });
+t.drawImage(c, 0, 0); same('the worker\'s picture', [...t.getImageData(32, 32, 1, 1).data], [255, 128, 0, 255]);
+t.drawImage(p.picture, 0, 0); same('the picture', [...t.getImageData(2, 2, 1, 1).data], [0, 0, 255, 255]);
+m.terminate();
+end();
+</script>

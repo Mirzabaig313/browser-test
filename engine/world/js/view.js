@@ -1,0 +1,64 @@
+// ---- The process that draws a picture of a page. It has no page and no scripts of strangers, only what the one of the page has packed: see still.js.
+
+const WIDTH = 1280, HEIGHT = 800, VIEW_WAIT = 12000, VIEW_ROUNDS = 6, VIEW_ROWS = 256, OwnPromise = Promise;
+/** The picture that this process is there for. `open`: its requests, number to what is done with the answer. */
+let view = null;
+const laterView = () => new OwnPromise((f) => { view.next = f; });
+/** In place of `step` as long as there is a picture to be made. */
+const stepView = () => {
+  if (view.over) return -1;
+  const f = view.next; if (f) { view.next = null; f(); return 0; }
+  const left = view.until - native.now(); if (left > 0) return Math.max(1, left);
+  for (const [id, done] of [...view.open]) { view.open.delete(id); letGo(id); done({ error: 'it took too long' }); }
+  return 0;
+};
+/** Fetches a file; `null`: it cannot be had. */
+const fileFor = (url, kind, cors, nonce = '') => new OwnPromise((yes) => {
+  const done = (j, b) => { const type = lower((j.head ?? []).find((h) => lower(h[0]) === 'content-type')?.[1] ?? ''); yes(j.error !== undefined || !b || (kind !== 'image' && j.status >= 400) ? null : { bytes: b, type, url: j.url || url }); };
+  if (!url) { yes(null); return; }
+  const near = nearby(url); if (near) { done({ status: 200, url: '', ...near }, near.body); return; }
+  if (!/^https?:/.test(url) || view.until <= native.now()) { yes(null); return; }
+  const id = send({ url, mode: kind === 'font' || cors ? 'cors' : 'no-cors', for: kind, credentials: cors === 'use-credentials' ? 'include' : 'same-origin', nonce }, undefined, (j, b) => { view.open.delete(id); done(j, b); });
+  view.open.set(id, done);
+});
+
+/** Gives a sheet to Blood, those before it that it asks for first. One after the other, as their layers count in the order in which they come. */
+const giveSheet = async (part, numbers, layer, above, set) => {
+  if (part.file) { const f = await part.file; if (!f) { view.missing++; return; } [part, set] = ((r) => [{ text: r[0], base: f.url }, r[1]])(sheetText(f, set)); }
+  const all = native.pImports(part.text, part.base), next = [];
+  for (let i = 0; i < all.length && view.sheets + next.length < 500; i += 3) { const url = join(all[i], all[i + 1] || part.base); if (url && !above.includes(url) && above.length < 6) next.push([url, all[i + 2], fileFor(url, 'style')]); }
+  for (const [url, layer, file] of next) await giveSheet({ file }, numbers, layer, [...above, url], set);
+  const n = ++view.sheets; numbers.push(n); native.pSheet(n, part.text, part.base, layer);
+};
+
+/** Makes the picture of a page that came as one piece. */
+const makePicture = async (j, piece) => {
+  const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, v = j.view ?? {}, w0 = n(v.w, 200, 4096, WIDTH), h0 = n(v.h, 200, 4096, HEIGHT);
+  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true), { base, sheets, set, bases, window } = parseJson(about);
+  // A telephone may show a page that is laid out wider than it is, so its picture has fewer points for each of the page.
+  if (v.touch === true && window) { const w = n(window[0], 1, 10000, w0), h = n(window[1], 1, 90000, h0); native.pWindow(w, h, n(v.scale, 1, 4, 1) * w0 / w); }
+  for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));
+  const roots = ids.trim().split(' ').map(Number), parts = roots.map((_, i) => (sheets[i] ?? []).map((p) => p.url === undefined ? p : { file: fileFor(String(p.url), 'style', p.cors, String(p.nonce)) }));
+  for (let i = 0; i < roots.length; i++) { native.pDoc(roots[i]); const numbers = []; for (const p of parts[i]) await giveSheet(p, numbers, 0, [], set || 'utf-8'); native.pSheets(roots[i], numbers.join(' ')); }
+  native.pDoc(1); if (j.large) native.pSize(true);
+  for (let round = 0; round < VIEW_ROUNDS; round++) {
+    const list = native.pDraw(!!j.full, j.part, mark, ...(j.area ?? [])), files = [], same = new Map();
+    for (let i = 0; i < list.length; i += 5) { const kind = list[i], url = join(list[i + 2], list[i + 3] || (bases?.[roots.indexOf(list[i + 4])] ?? base)), key = kind + ' ' + url; let f = same.get(key); if (!f) same.set(key, f = fileFor(url, kind ? 'font' : 'image')); files.push([kind, list[i + 1], f, list[i + 4]]); }
+    if (!files.length) break;
+    for (const [kind, atom, file, doc] of files) { const f = await file; if (!native.pFile(kind, atom, f?.bytes, !kind && !!f && isDrawing(f), doc)) view.missing++; }
+  }
+  for (;;) {
+    const done = native.pPaint(VIEW_ROWS); if (typeof done === 'number') { await laterView(); continue; }
+    const [width, height, from, total, parts, cut, roomless, scale, shown, covering, left, top] = native.pSize(); if (shown || roomless) log('picture', `numbers: ${shown} shown, ${covering} of them on another item, ${roomless} without room`); return [{ places: native.pWhere(), left, top, width, height: Math.round(height * 1000 / scale), scale, from, total, parts, cut: !!cut, roomless, missing: view.missing }, done];
+  }
+};
+const isDrawing = (f) => f.type.startsWith('image/svg') || /^\s*<(\?xml|svg|!--|!doctype svg)/i.test(String.fromCharCode(...new Uint8Array(f.bytes, 0, Math.min(200, f.bytes.byteLength))).replace(/^\xef\xbb\xbf/, ''));
+/** What this process does when it is there for a picture only. */
+owl.draw = (head, piece) => {
+  const j = parseJson(head); view = { open: new Map(), next: null, until: native.now() + VIEW_WAIT, sheets: 0, missing: 0, over: false };
+  const end = (o, png) => { view.over = true; say({ do: 'answer', n: j.n, ...o }, png); };
+  then.call(makePicture(j, piece), ([value, png]) => end({ value }, png), (e) => end({ error: e.message }));
+};
+owl.step = () => view ? stepView() : -1;
+owl.hear = (head, buffer) => { const j = parseJson(head); if (j.do === 'got') arrived(j, buffer); };
+owl.rejected = owl.stopped = () => {};

@@ -1,0 +1,71 @@
+<script src="common.js"></script>
+<script type="module">
+// WebGPU: lists and numbers as a stranger would write them, and calls that cross each other, on two devices.
+// Changed lists are never sent when a device has pipelines: a changed number could be 2^32 points or groups, and that would keep the
+// graphics card busy. The third device has none, so all may be sent there.
+const a = await navigator.gpu.requestAdapter(), D = [await a.requestDevice(), await a.requestDevice(), await a.requestDevice()], B = GPUBufferUsage, U = GPUTextureUsage, format = 'rgba8unorm';
+let heard = 0; D.forEach((d) => { d.onuncapturederror = (e) => { heard++; e.preventDefault(); }; });
+const code = `struct S { a: array<vec4f> } @group(0) @binding(0) var<uniform> u: array<vec4f, 4>; @group(0) @binding(1) var<storage, read_write> s: S;
+@vertex fn v(@builtin(vertex_index) i: u32, @location(0) p: vec2f) -> @builtin(position) vec4f { return vec4f(p + vec2f(f32(i % 3u), f32(i % 2u)) - .5, u[i % 4u].x, 1); }
+@fragment fn f() -> @location(0) vec4f { return u[1]; } @compute @workgroup_size(1) fn c(@builtin(global_invocation_id) i: vec3u) { s.a[i.x] = s.a[i.y + 7u] + u[i.x % 4u]; }`;
+// The lists and descriptions of right calls, to be changed.
+const seen = [[], [], []], made = [], packs = [], bundle = native.bundle, encode = native.encode, make = native.make;
+native.encode = (v, u, n, id) => { if (seen[v].length < 40) seen[v].push([...u.subarray(0, n)]); else if (rnd(9) === 0) seen[v][rnd(40)] = [...u.subarray(0, n)]; return encode(v, u, n, id); };
+native.bundle = (v, j, u, n) => { if (packs.length < 40) packs.push([v, j, [...u.subarray(0, n)]]); return bundle(v, j, u, n); };
+native.make = (v, k, j) => { if (made.length < 60) made.push([k, j]); return make(v, k, j); };
+const usages = [B.UNIFORM, B.STORAGE, B.VERTEX, B.INDEX, B.QUERY_RESOLVE], sets = D.map((d, v) => {
+  const x = { d, v, b: [], t: [], r: [], w: [], done: [], bundles: [] };
+  x.newBuffer = (i) => x.b[i] = d.createBuffer({ size: 256, usage: usages[i % 5] | B.COPY_DST | B.COPY_SRC }); for (let i = 0; i < 10; i++) x.newBuffer(i);
+  x.newTexture = (i) => x.t[i] = d.createTexture({ size: [16, 16], format: i > 3 ? 'depth24plus-stencil8' : format, sampleCount: i % 2 ? 4 : 1, usage: U.RENDER_ATTACHMENT | (i % 2 || i > 3 ? 0 : U.TEXTURE_BINDING | U.COPY_SRC | U.COPY_DST) }); for (let i = 0; i < 6; i++) x.newTexture(i);
+  x.newRead = (i) => { x.r[i] = d.createBuffer({ size: 4096, usage: B.COPY_DST | B.MAP_READ }); x.w[i] = d.createBuffer({ size: 256, usage: B.COPY_SRC | B.MAP_WRITE, mappedAtCreation: rnd(2) === 1 }); }; for (let i = 0; i < 3; i++) x.newRead(i);
+  if (v < 2) {
+    const m = d.createShaderModule({ code }), layout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: 7, buffer: {} }, { binding: 1, visibility: 4, buffer: { type: 'storage' } }] }), pl = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+    x.draw = [1, 4].map((count) => d.createRenderPipeline({ layout: pl, vertex: { module: m, buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] }, fragment: { module: m, targets: [{ format }] }, multisample: { count }, depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' } }));
+    x.compute = d.createComputePipeline({ layout: pl, compute: { module: m } }); x.group = () => d.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: x.b[rnd(2) * 5] } }, { binding: 1, resource: { buffer: x.b[1 + rnd(2) * 5] } }] });
+  }
+  x.q = d.createQuerySet({ type: 'occlusion', count: 4 });
+  return x;
+});
+const few = () => one([0, 1, 3, 4, 6, 30]), data = (n) => new (one([Uint32Array, Float32Array, Uint8Array]))(4 * n).fill(rnd(3));
+const use = (x, p, n) => { if (!x.draw) return; for (let k = 3; k--;) { p.setPipeline(x.draw[n > 1 ? 1 : 0]); p.setBindGroup(0, x.group()); p.setVertexBuffer(0, x.b[2 + rnd(2) * 5], rnd(4) ? 0 : 4 * small()); if (rnd(2)) p.draw(few(), few(), odd() & 255); else { p.setIndexBuffer(x.b[3 + rnd(2) * 5], one(['uint16', 'uint32']), 0, rnd(3) ? undefined : 4 * small()); p.drawIndexed(few(), few(), few(), one([0, 1, -1]), 0); } } };
+const steps = {
+  pass(x, e) { const n = rnd(2) ? 4 : 1, i = n > 1 ? 1 : 0, p = e.beginRenderPass({ colorAttachments: [{ view: x.t[i + 2 * rnd(2)].createView(), resolveTarget: n > 1 && rnd(2) ? x.t[2 * rnd(2)].createView() : undefined, loadOp: rnd(4) ? 'clear' : 'load', storeOp: rnd(3) ? 'store' : 'discard' }], depthStencilAttachment: { view: x.t[4 + i].createView(), depthLoadOp: rnd(4) ? 'clear' : 'load', depthStoreOp: one(['store', 'discard']), depthClearValue: 1, stencilLoadOp: 'clear', stencilStoreOp: 'discard' }, occlusionQuerySet: x.q });
+    if (rnd(4) === 0) { const b = x.d.createRenderBundleEncoder({ colorFormats: [format], depthStencilFormat: 'depth24plus-stencil8', sampleCount: n }); use(x, b, n); x.bundles[n] = b.finish(); } if (x.bundles[n] && rnd(3) === 0) p.executeBundles([x.bundles[n]]);
+    if (rnd(3) === 0) { p.beginOcclusionQuery(rnd(5)); use(x, p, n); p.endOcclusionQuery(); } else use(x, p, n); if (rnd(20)) p.end(); },
+  compute(x, e) { const p = e.beginComputePass(); if (x.compute) { p.setPipeline(x.compute); p.setBindGroup(0, x.group()); p.dispatchWorkgroups(few(), few(), few()); } p.end(); },
+  copies(x, e) { e.copyBufferToBuffer(one(x.b), 4 * small(), one([...x.b, ...x.r]), 4 * small(), rnd(3) ? 4 * small() : one(ODD)); e.copyTextureToBuffer({ texture: x.t[2 * rnd(2)] }, { buffer: one(x.r), bytesPerRow: one([256, 64, 0, 512]), offset: rnd(3) ? 0 : small() }, [1 + rnd(17), 1 + rnd(17)]); e.copyTextureToTexture({ texture: x.t[0] }, { texture: x.t[2] }, [16, one([16, 1, 0, 17])]); e.clearBuffer(one(x.b), 4 * small()); e.resolveQuerySet(x.q, rnd(4), rnd(4), x.b[4], 256 * rnd(2)); },
+};
+const change = (j) => { let o; try { o = JSON.parse(j); } catch { return j; } const walk = (v) => { if (v && typeof v === 'object') { const k = Object.keys(v); if (!k.length) return v; const i = one(k); if (rnd(3)) v[i] = walk(v[i]); else if (rnd(3) === 0) delete v[i]; else v[i] = one([null, -1, 0, small(), odd(), 1e300, '', 'uint32', true, [], {}, [1, 2, 3, 4, 5], 'float32x4', 'bgra8unorm']); return v; } if (typeof v === 'string' && v.length > 99) { const i = rnd(v.length), c = rnd(4); return c === 0 ? v.slice(0, i) : c === 1 ? v.slice(0, i) + one(['(', ')', '4294967296', '<', '[[', '/*', 'ptr<', '@', '-']) + v.slice(i) : c === 2 ? v.replace(/\d+/, odd()) : v.slice(0, i) + v.slice(i + small()); } return typeof v === 'number' ? (rnd(2) ? small() : one([-1, odd(), .5, 1e300])) : one(['uint32', 'load', 'store', 'cube', 'all', '3d', 'float', 'comparison', 'r32float', 'depth24plus']); };
+  // Bodies of `make` may be large on paper: --graphics keeps them small.
+  return JSON.stringify(walk(o)); };
+const moves = {
+  record(x) { const e = x.d.createCommandEncoder(); for (let n = rnd(4) + 1; n--;) steps[one(Object.keys(steps))](x, e); x.done.push(e.finish()); },
+  submit(x) { const n = rnd(3) + 1; x.d.queue.submit(x.done.splice(0, n)); },
+  again(x) { if (rnd(5) === 0 && x.done.length) x.d.queue.submit([x.done[0], x.done[0]]); },
+  other(x) { if (rnd(9) === 0) x.d.queue.submit(sets[1].done.slice(0, 1)); },
+  write(x) { for (let n = rnd(20); n--;) x.d.queue.writeBuffer(one(x.b), rnd(5) ? 4 * small() : one(ODD), data(rnd(9))); },
+  writeMany(x) { if (rnd(12) === 0) for (let n = 3000; n--;) x.d.queue.writeBuffer(one(x.b), 4 * small(), data(1)); },
+  writeLarge(x) { if (rnd(9) === 0) { const b = x.d.createBuffer({ size: 1 << 19, usage: B.COPY_DST }); x.d.queue.writeBuffer(b, 0, new Uint8Array(1 << 19)); if (rnd(2)) b.destroy(); } },
+  destroy(x) { const i = rnd(10), l = rnd(3); if (l === 0) { x.b[i].destroy(); if (rnd(3)) x.newBuffer(i); } else if (l === 1) { x.t[i % 6].destroy(); if (rnd(4)) x.newTexture(i % 6); } else { x.r[i % 3].destroy(); x.newRead(i % 3); } },
+  map(x) { const b = one([...x.r, ...x.w]); b.mapAsync(x.r.includes(b) ? 1 : 2, rnd(3) ? 0 : 8 * small(), rnd(3) ? undefined : 4 * small()).then(() => { const m = b.getMappedRange(rnd(2) ? 0 : 8 * small(), rnd(2) ? undefined : 4 * small()); new Uint8Array(m).fill(1); if (rnd(4)) b.unmap(); }).catch(() => {}); if (rnd(5) === 0) b.unmap(); },
+  scope(x) { if (START % 3) return; /* with an open scope nothing goes to the other thread */ x.d.pushErrorScope(one(['validation', 'out-of-memory', 'internal'])); x.open = (x.open ?? 0) + 1; }, unscope(x) { if (x.open && rnd(4)) { x.open--; x.d.popErrorScope().catch(() => {}); } },
+  wait(x) { x.d.queue.onSubmittedWorkDone(); },
+  texture(x) { x.d.queue.writeTexture({ texture: x.t[2 * rnd(2)], mipLevel: rnd(5) ? 0 : odd(), origin: rnd(3) ? undefined : [small(), small()] }, new Uint8Array(rnd(2048)), { bytesPerRow: one([64, 256, 0, odd()]), offset: rnd(4) ? 0 : odd() }, [rnd(18), rnd(18)]); },
+  // ---- Straight into Rust
+  words(x) { const l = rnd(4) && seen[x.v].length ? mutate(one(seen[x.v])) : Array.from({ length: rnd(40) }, () => rnd(2) ? small() : odd()), id = 1e6 + rnd(50); last = l.join().slice(0, 1500); encode(x.v, words(l), rnd(9) ? l.length : one(HUGE), id); if (x.v === 2 && rnd(2)) native.submit(2, id, rnd(9) ? id : odd()); },
+  longWords() { if (rnd(9)) return; let l = []; const s = seen[2].slice(0, 9).flat(); if (!s.length) return; while (l.length < 9000) l.push(...s); encode(2, words(mutate(l)), l.length, 2e6); native.submit(2, 2e6); },
+  writes(x) { const l = []; for (let n = rnd(20); n--;) { const k = rnd(6); l.push(rnd(9) ? one(x.b)._id : odd(), rnd(4) ? 4 * small() : odd(), k); for (let i = k; i--;) l.push(odd()); } native.writes(x.v, words(rnd(2) ? mutate(l) : l), rnd(9) ? l.length : one(HUGE)); },
+  bundle(x) { if (!packs.length) return; const [v, j, l] = one(packs); last = l.join(); native.watch(v, bundle(v, rnd(3) ? j : change(j), words(rnd(2) ? mutate(l) : l), rnd(9) ? 1e6 : one(HUGE))); },
+  make(x) { if (!made.length) return; const [k, j] = one(made); last = j.slice(0, 900); const n = make(x.v, k, change(j)); if (rnd(3)) native.watch(x.v, n); },
+  numbers(x) { const id = () => rnd(3) ? rnd(60) : one(HUGE), o = () => rnd(2) ? 8 * small() : one(HUGE), k = one(['map', 'readMap', 'fillMap', 'unmap', 'destroy', 'viewRight', 'shaderMessages', 'writeBuffer', 'makeBuffer', 'gpuPicture', 'workDone', 'popScope']);
+    const b = new Uint8Array(rnd(200)); if (k === 'map') return; ({ readMap: () => native.readMap(x.v, id(), o(), o()), fillMap: () => native.fillMap(x.v, id(), o(), b), unmap: () => native.unmap(x.v, id(), rnd(2)), destroy: () => rnd(5) || native.destroy(x.v, id()), viewRight: () => native.viewRight(one([x.v, 9, -1]), id()), shaderMessages: () => native.shaderMessages(x.v, id()), writeBuffer: () => native.writeBuffer(x.v, id(), o(), b, o(), o()), makeBuffer: () => native.watch(x.v, native.makeBuffer(x.v, o(), odd(), rnd(2))), gpuPicture: () => native.pictureFree(native.gpuPicture(x.v, id(), 0)), workDone: () => {}, popScope: () => {} })[k](); },
+};
+const names = Object.keys(moves);
+while (performance.now() < until && !globalThis.done) { for (let i = 0; i < 25; i++) { const m = one(names); go(m, () => moves[m](one(sets))); } if (rnd(3) === 0) await rest(); else await 0; if (sets.some((x) => x.done.length > 30)) sets.forEach((x) => x.done.splice(0)); }
+// It must still work after all that.
+const d = D[2], w = d.createBuffer({ size: 16, usage: B.COPY_SRC | B.COPY_DST }), r = d.createBuffer({ size: 16, usage: B.COPY_DST | B.MAP_READ });
+while (sets[2].open-- > 0) await d.popErrorScope();
+d.queue.writeBuffer(w, 0, new Uint32Array([1, 2, 3, START])); const e = d.createCommandEncoder(); e.copyBufferToBuffer(w, 0, r, 0, 16); d.queue.submit([e.finish()]); await r.mapAsync(1);
+if (new Uint32Array(r.getMappedRange())[3] !== START) globalThis.done ??= { fault: 'the device does not work any more' };
+counts.errors = [heard, 0]; finish();
+</script>

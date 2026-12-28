@@ -1,0 +1,1325 @@
+/// Draws the boxes of a page: it writes the list of marks that the painter fills in.
+///
+/// The order is the one CSS describes: what is raised or lowered waits, then backgrounds, floating boxes and text.
+namespace looks.lay
+
+/// What is kept from one picture of a page to the next: the shapes of letters, pictures, and the list itself.
+pub struct Draw {
+    pub l: looks.list.List = looks.list.List {}
+    /// Pictures that were read, by address and size, and letters that are pictures.
+    ready: std.Map<u64, Ready> = std.Map.new()
+    ready_keys: Vec<u64> = []
+    ready_points: u64 = 0
+    round: u64 = 1
+    reading: u64 = 0
+    shapes: u64 = 0
+    letters: std.Map<u64, u32> = std.Map.new()
+    curves: Vec<Vec<u8>> = []
+    numbers: Vec<f32> = []
+    cuts: Vec<Cut> = []
+    /// For each box the cut that it makes; 0: none yet.
+    cut_of: Vec<u32> = []
+    /// Cuts that hold now. Those below `floor` were there before the group began.
+    on: Vec<u32> = []
+    floor: u64 = 0
+    /// The box whose background covers the whole picture.
+    canvas: u32 = 0
+    /// Elements with a name inside of drawings; made when it is asked for.
+    ids: std.Map<u64, u32> = std.Map.new()
+    /// The documents whose names are in `ids`, and the one that is drawn now: 0 for the page, or a file.
+    named: Vec<u32> = []
+    drawing: u32 = 0
+    uses: u32 = 0
+    /// Nothing is drawn: only what lies under a point is looked for.
+    probe: Option<Probe> = .None
+}
+
+/// Only what lies inside is seen: a box with round corners, or the shape of `clip-path`.
+struct Cut { up: u32, m: looks.geom.Affine, r: looks.geom.Rect, radii: looks.path.Radii = looks.path.Radii {}, path: Option<looks.path.Path> = .None }
+
+/// Where drawing goes on: the way to the page, and the cuts for boxes in the flow, out of it, and fixed ones.
+@derive(Copy)
+struct State { m: looks.geom.Affine = looks.geom.Affine {}, cut: u32 = 0, cut_out: u32 = 0, cut_fixed: u32 = 0, ink: Option<u32> = .None }
+
+@derive(Copy, Eq)
+priv enum Phase { Gather, Backs, Floats, Text }
+
+@derive(Copy)
+priv struct Later { b: u32, z: i32, whole: bool, s: State }
+
+/// A box in points of the picture, if it stands upright: then `m` is nothing, and the sides count `kx` and `ky` times.
+@derive(Copy)
+priv struct Spot { m: looks.geom.Affine, r: looks.geom.Rect, kx: f32 = 1.0, ky: f32 = 1.0 }
+
+/// Letters kept from picture to picture take no more bytes than this.
+const MOST_LETTERS: u64 = 16777216
+const NOTHING: u32 = 0xFFFFFFFF
+/// A repeated picture is drawn so many times one by one; more often it becomes a pattern.
+const MOST_COPIES: f32 = 12.0
+const BLUE: u32 = 0xFFFF7500
+const GREY: u32 = 0xFF767676
+
+fn color(c: u32) -> looks.pixels.Color { looks.pixels.Color { r: c.to_u8(), g: (c >> 8).to_u8(), b: (c >> 16).to_u8(), a: (c >> 24).to_u8() } }
+
+fn plain(c: u32) -> looks.ink.Fill { .Color(color(c).point()) }
+
+fn spot(m: looks.geom.Affine, r: looks.geom.Rect) -> Spot {
+    if !m.is_upright() { return Spot { m, r } }
+    let a = m.around(r)
+    let flat = looks.geom.Rect { x0: std.f32.round(a.x0), y0: std.f32.round(a.y0), x1: std.f32.round(a.x1), y1: std.f32.round(a.y1) }
+    Spot { m: looks.geom.Affine {}, r: flat, kx: m.a, ky: m.d }
+}
+
+fn shrunk(r: looks.geom.Rect, by: [f32; 4]) -> looks.geom.Rect {
+    let (x0, y0) = (r.x0 + by[3], r.y0 + by[0])
+    looks.geom.Rect { x0, y0, x1: std.f32.max(r.x1 - by[1], x0), y1: std.f32.max(r.y1 - by[2], y0) }
+}
+
+/// Draws the part of the page from `x`, `y` on into the list, which is emptied before.
+pub fn Page.draw(mut p: Page, mut d: Draw, w: u64, h: u64, x: f32, y: f32) needs { looks.letters.Letters } { p.draw_at(mut d, w, h, x, y, 1.0) }
+
+/// The same with `k` points of the picture for each point of the page, 1 to 4: `w` and `h` count the picture, `x` and `y` the page.
+/// Letters, edges and pictures are drawn at that size; where things stand and which rules hold does not change.
+pub fn Page.draw_at(mut p: Page, mut d: Draw, w: u64, h: u64, x: f32, y: f32, k: f32) needs { looks.letters.Letters } {
+    let k = if k >= 1.0 && k <= 4.0 { k } else { 1.0 }
+    if d.l.masks.data.len() > MOST_LETTERS { d.l.masks = looks.list.Masks {}; d.letters.clear() }
+    d.l.clear(w, h)
+    d.tidy()
+    d.cuts.clear()
+    d.cuts.push(Cut { up: 0, m: looks.geom.Affine {}, r: looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) })
+    d.on.clear()
+    d.floor = 0
+    d.canvas = 0
+    d.uses = 0
+    d.named.clear()
+    d.ids.clear()
+    d.cut_of.clear()
+    for _ in 0u64..p.boxes.len() { d.cut_of.push(0) }
+    while d.curves.len() < 4 { d.curves.push(looks.list.curve(d.curves.len())) }
+    if p.root == 0 { return }
+    let s = State { m: looks.geom.Affine { a: k, d: k, e: -x * k, f: -y * k } }
+    if d.probe.is_none() { p.ground(mut d, w, h, s) }
+    p.whole(mut d, p.root, s)
+    d.reach(0)
+    d.l.place = looks.geom.Affine {}
+}
+
+/// The background of the page is that of its root or, if that has none, of its body.
+fn Page.ground(mut p: Page, mut d: Draw, w: u64, h: u64, s: State) needs { looks.letters.Letters } {
+    let b = p.root
+    if !p.has_ground(b) {
+        let c = p.t.shown_first(p.boxes[b.to_u64()].node)
+        b = 0
+        let left = p.t.steps()
+        while c != 0 { left -= 1; if p.t.tag(c) == looks.word.BODY { b = p.box_of[c.to_u64()]; break }; c = p.t.shown_next(c) }
+        if b == 0 || !p.has_ground(b) { return }
+    }
+    d.canvas = b
+    let x = p.boxes[b.to_u64()]
+    if p.text_of(x.look).hidden { return }
+    let all = looks.geom.Rect.sized(0.0, 0.0, w.to_f32(), h.to_f32())
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    d.l.place = looks.geom.Affine {}
+    d.l.fill_box(all, looks.path.Radii {}, plain(p.s.owns[o].back.over(p.text_of(x.look).color)))
+    let r = p.boxes[p.root.to_u64()]
+    let at = Spot { m: looks.geom.Affine {}, r: s.m.around(looks.geom.Rect.sized(r.x - p.view_at.0, r.y - p.view_at.1, r.w, std.f32.max(r.h, 1.0))) }
+    let e = p.sides(r.look, r.room.whole_w)
+    p.backs(mut d, x.look, at, e.b, e.p, looks.path.Radii {}, .Some(all))
+}
+
+fn Page.has_ground(p: Page, b: u32) -> bool {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    p.s.owns[o].back != looks.css.CLEAR || p.has_pictures(p.s.owns[o].backs[0])
+}
+
+fn Page.has_pictures(p: Page, list: u32) -> bool { for v in p.s.kept.get(list) { if v is .List(_) { return true } }; false }
+
+// Cuts.
+
+/// Makes the cuts of `to` hold, and no others.
+fn Draw.reach(mut d: Draw, to: u32) {
+    let path: Vec<u32> = []
+    let c = to
+    while c != 0 { path.push(c); c = d.cuts[c.to_u64()].up }
+    let n = path.len()
+    let k = d.floor
+    while k < d.on.len() && k < n && d.on[k] == path[n - 1 - k] { k += 1 }
+    while d.on.len() > k { let _ = d.on.try_pop(); d.l.uncut() }
+    while k < n {
+        let i = path[n - 1 - k]
+        let v = i.to_u64()
+        let place = d.l.place
+        d.l.place = d.cuts[v].m
+        if d.cuts[v].path is .Some(s) { d.l.cut_path(s) } else { d.l.cut_box(d.cuts[v].r, d.cuts[v].radii) }
+        d.l.place = place
+        d.on.push(i)
+        k += 1
+    }
+}
+
+fn Draw.add_cut(mut d: Draw, move c: Cut) -> u32 { d.cuts.push(move c); (d.cuts.len() - 1).to_u32() }
+
+fn Draw.start_group(mut d: Draw, g: looks.list.Group) -> u64 { let f = d.floor; d.l.group(g); d.floor = d.on.len(); f }
+
+fn Draw.end_group(mut d: Draw, floor: u64) {
+    while d.on.len() > d.floor { let _ = d.on.try_pop(); d.l.uncut() }
+    d.l.end_group()
+    d.floor = floor
+}
+
+// Boxes in their order.
+
+fn Page.enter(p: Page, b: u32, s: State) -> State {
+    let x = p.boxes[b.to_u64()]
+    let s = s
+    let by = p.slide(b)
+    s.m = s.m.after(looks.geom.Affine.moved(x.x + by.0, x.y + by.1))
+    if x.kind != .Lines { s.m = s.m.after(p.matrix(x.look, x.w, x.h)) }
+    s
+}
+
+/// A box that is drawn as one picture with all that is raised in it.
+fn Page.whole(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
+    let s = p.enter(b, s)
+    let x = p.boxes[b.to_u64()]
+    let k = p.s.looks[x.look.to_u64()].own.to_u64()
+    let (alpha, blur, mix, clip, mask) = (p.s.owns[k].opacity, p.s.owns[k].blur, p.s.owns[k].mix, p.s.owns[k].clip, p.has_pictures(p.s.owns[k].masks[0]))
+    if p.s.owns[k].away && p.s.owns[k].is_out() || alpha <= 0.0 && d.probe.is_none() { return }
+    if clip != 0 {
+        if p.clip_path(clip, x.w, x.h) is .Some(path) {
+            let c = d.add_cut(Cut { up: s.cut, m: s.m, r: looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), path: .Some(path) })
+            s.cut = c
+            s.cut_out = c
+            s.cut_fixed = c
+        }
+    }
+    let clip = p.s.owns[k].clip_box
+    if clip != 0 && p.s.owns[k].is_out() {
+        let c = d.add_cut(Cut { up: s.cut, m: s.m, r: p.clip_box(clip, x.w, x.h) })
+        s.cut = c
+        s.cut_out = c
+        s.cut_fixed = c
+    }
+    if d.probe.is_some() || !(alpha < 1.0 || blur > 0.0 || mix != 0 || mask) { p.ordered(mut d, b, s); return }
+    d.reach(s.cut)
+    let g = looks.list.Group { alpha, blend: blend_of(mix) }
+    if blur > 0.0 { g.effects.push(.Blur(blur * s.m.stretch())) }
+    let floor = d.start_group(g)
+    p.ordered(mut d, b, s)
+    if mask {
+        d.reach(s.cut)
+        let inner = d.start_group(looks.list.Group { blend: .Keep })
+        p.layers(mut d, x.look, Spot { m: s.m, r: looks.geom.Rect.sized(0.0, 0.0, x.w, x.h) }, p.s.owns[k].masks, .None)
+        d.end_group(inner)
+    }
+    d.end_group(floor)
+}
+
+fn blend_of(n: u8) -> looks.blend.Blend {
+    match n { 1 => .Multiply, 2 => .Screen, 3 => .Overlay, 4 => .Darken, 5 => .Lighten, 6 => .ColorDodge, 7 => .ColorBurn, 8 => .HardLight, 9 => .SoftLight, 10 => .Difference, 11 => .Exclusion, 12 => .Hue, 13 => .Saturation, 14 => .Color, 15 => .Luminosity, _ => .Normal }
+}
+
+fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
+    p.own(mut d, b, s)
+    let inner = p.inner(mut d, b, s)
+    let later: Vec<Later> = []
+    p.walk(mut d, b, inner, .Gather, mut later)
+    later.sort_by({ a, b => a.z.cmp(b.z) })
+    let i: u64 = 0
+    while i < later.len() && later[i].z < 0 { p.late(mut d, later[i]); i += 1 }
+    let none: Vec<Later> = []
+    p.walk(mut d, b, inner, .Backs, mut none)
+    p.walk(mut d, b, inner, .Floats, mut none)
+    p.walk(mut d, b, inner, .Text, mut none)
+    while i < later.len() { p.late(mut d, later[i]); i += 1 }
+}
+
+fn Page.late(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters } { if x.whole { p.whole(mut d, x.b, x.s) } else { p.piece(mut d, x.b, x.s) } }
+
+/// A box drawn whole, whose raised parts belong to a box around it.
+fn Page.piece(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
+    let s = p.enter(b, s)
+    let k = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    if p.s.owns[k].away && p.s.owns[k].is_out() { return }
+    p.own(mut d, b, s)
+    let inner = p.inner(mut d, b, s)
+    let none: Vec<Later> = []
+    p.walk(mut d, b, inner, .Backs, mut none)
+    p.walk(mut d, b, inner, .Floats, mut none)
+    p.walk(mut d, b, inner, .Text, mut none)
+}
+
+/// What holds inside of a box: it may hide what reaches out of it.
+fn Page.inner(p: Page, mut d: Draw, b: u32, s: State) -> State {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Lines { return s }
+    let s = s
+    let k = p.s.looks[x.look.to_u64()].own.to_u64()
+    let (ox, oy) = (p.s.owns[k].over_x, p.s.owns[k].over_y)
+    if (ox != looks.css.VISIBLE || oy != looks.css.VISIBLE) && b != p.root && !(b == d.canvas || p.t.tag(x.node) == looks.word.BODY) {
+        let old = d.cut_of[b.to_u64()]
+        if old != 0 && d.cuts[old.to_u64()].up == s.cut { s.cut = old } else {
+            let e = p.s.owns[k].borders()
+            let at = spot(s.m, shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e))
+            let radii = p.radii(k, x.w, x.h)
+            let own = p.s.owns[k]
+            if (own.clip_room > 0.0 || own.clip_from != 0) && ox == looks.css.CLIP && oy == looks.css.CLIP {
+                // The edge that cuts lies further out, or further in.
+                let z = p.sides(x.look, x.w)
+                let by = [0.0f32, 0.0, 0.0, 0.0]
+                for i in 0u64..4 { by[i] = (match own.clip_from { 1 => e[i] + z.p[i], 2 => 0.0, _ => e[i] }) - own.clip_room }
+                at = spot(s.m, shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), by))
+                e = by
+            }
+            if ox == looks.css.VISIBLE { at.r.x0 = -1.0e6; at.r.x1 = 1.0e6; radii = looks.path.Radii {} }
+            if oy == looks.css.VISIBLE { at.r.y0 = -1.0e6; at.r.y1 = 1.0e6; radii = looks.path.Radii {} }
+            // A line of nothing hides all: the box may not be empty for the painter.
+            if !radii.is_none() { radii = radii.fitted(x.w, x.h).less(e[0], e[1], e[2], e[3]).scaled(at.kx, at.ky) }
+            let c = d.add_cut(Cut { up: s.cut, m: at.m, r: at.r, radii })
+            d.cut_of[b.to_u64()] = c
+            s.cut = c
+        }
+    }
+    let moved = p.is_moved(k) || p.s.owns[k].blur > 0.0
+    if moved || p.s.owns[k].position != looks.css.STATIC { s.cut_out = s.cut }
+    if moved { s.cut_fixed = s.cut }
+    s
+}
+
+fn Page.walk(mut p: Page, mut d: Draw, b: u32, s: State, phase: Phase, mut later: Vec<Later>) needs { looks.letters.Letters } {
+    let x = p.boxes[b.to_u64()]
+    if p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].shown == 2 { return }
+    let is_row = x.kind == .Flex || x.kind == .Grid
+    if x.kind == .Table && phase == .Backs && d.probe.is_none() { p.rows(mut d, x, s) }
+    if x.kind == .Lines && phase == .Text { p.text(mut d, x, s) }
+    let c = x.first
+    while c != 0 {
+        let k = p.s.looks[p.boxes[c.to_u64()].look.to_u64()].own.to_u64()
+        let kind = p.boxes[c.to_u64()].kind
+        let next = p.boxes[c.to_u64()].next
+        let is_out = p.boxes[c.to_u64()].is_out
+        let z = p.s.owns[k].z
+        let is_raised = kind != .Lines && (p.s.owns[k].position != looks.css.STATIC || p.s.owns[k].is_stack() || is_row && z.is_some())
+        if is_raised {
+            if phase == .Gather {
+                let to = s
+                if is_out { to.cut = if p.s.owns[k].position == looks.css.FIXED { s.cut_fixed } else { s.cut_out } }
+                let whole = p.s.owns[k].is_stack() || z.is_some()
+                later.push(Later { b: c, z: z ?? 0, whole, s: to })
+                if !whole { p.raise(mut d, c, to, mut later) }
+            }
+        } else if phase == .Gather {
+            p.raise(mut d, c, s, mut later)
+        } else if kind != .Lines && p.s.owns[k].float != 0 && !is_row {
+            if phase == .Floats { p.piece(mut d, c, s) }
+        } else if x.kind == .Lines || is_row {
+            if phase == .Text { p.piece(mut d, c, s) }
+        } else {
+            let own = p.enter(c, s)
+            if phase == .Backs { p.own(mut d, c, own) }
+            let inner = p.inner(mut d, c, own)
+            p.walk(mut d, c, inner, phase, mut later)
+        }
+        c = next
+    }
+    if x.kind == .Table && phase == .Backs && d.probe.is_none() { p.seams(mut d, x, s) }
+}
+
+fn Page.raise(mut p: Page, mut d: Draw, b: u32, s: State, mut later: Vec<Later>) needs { looks.letters.Letters } {
+    if p.boxes[b.to_u64()].first == 0 { return }
+    let own = p.enter(b, s)
+    let inner = p.inner(mut d, b, own)
+    p.walk(mut d, b, inner, .Gather, mut later)
+}
+
+// One box.
+
+fn Page.radii(p: Page, k: u64, w: f32, h: f32) -> looks.path.Radii {
+    let r = looks.path.Radii {}
+    for i in 0u64..4 {
+        let c = p.s.owns[k].radius[i]
+        if c.x.v != 0.0 || c.y.v != 0.0 { r.c[i] = looks.path.Corner { x: std.f32.max(p.s.kept.points(c.x, w), 0.0), y: std.f32.max(p.s.kept.points(c.y, h), 0.0) } }
+    }
+    r
+}
+
+/// Background, frame, shadows and what the box itself shows.
+fn Page.own(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
+    if d.probe.is_some() { let x = p.boxes[b.to_u64()]; p.probe_box(mut d, x, s); return }
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Lines || p.text_of(x.look).hidden || s.ink.is_some() { return }
+    let e = p.sides(x.look, x.room.whole_w)
+    let r = looks.geom.Rect.sized(0.0, 0.0, x.w, x.h)
+    if x.kind == .Table { let t = x.data.to_u64(); r = looks.geom.Rect.sized(0.0, p.tables[t].top, x.w, p.tables[t].high) }
+    d.reach(s.cut)
+    p.decorate(mut d, b, x.look, r, e, s, true, true)
+    let inside = shrunk(shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e.b), e.p)
+    if x.kind == .Picture { p.show(mut d, x, inside, s) }
+    if x.kind == .Mark { p.draw_mark(mut d, x, inside, s) }
+    if x.sign != 0 { p.draw_sign(mut d, x, e, s) }
+}
+
+fn faint(l: looks.css.Len) -> bool { l.unit == .Px && l.v == 0.0 }
+
+fn Page.decorate(mut p: Page, mut d: Draw, b: u32, look: u32, r: looks.geom.Rect, e: Sides, s: State, first: bool, last: bool) needs { looks.letters.Letters } {
+    let k = p.s.looks[look.to_u64()].own.to_u64()
+    let o = p.s.owns[k]
+    let current = p.text_of(look).color
+    let back = o.back.over(current)
+    let has_border = e.b[0] > 0.0 || e.b[1] > 0.0 || e.b[2] > 0.0 || e.b[3] > 0.0
+    let has_line = o.outline_style != 0 && o.outline > 0.0
+    if back >> 24 == 0 && !has_border && o.backs[0] == 0 && o.shadows == 0 && !has_line { return }
+    let at = spot(s.m, r)
+    if at.r.is_empty() && o.shadows == 0 && !has_line { return }
+    let radii = p.radii(k, r.w(), r.h())
+    if !first { radii.c[0] = looks.path.Corner {}; radii.c[3] = looks.path.Corner {} }
+    if !last { radii.c[1] = looks.path.Corner {}; radii.c[2] = looks.path.Corner {} }
+    radii = radii.scaled(at.kx, at.ky).fitted(at.r.w(), at.r.h())
+    // Borders are whole points, and never vanish.
+    let line = e.b
+    for i in 0u64..4 { if line[i] > 0.0 { line[i] = std.f32.max(std.f32.floor(line[i] * (if i % 2 == 0 { at.ky } else { at.kx }) + 0.01), 1.0) } }
+    if !first { line[3] = 0.0 }
+    if !last { line[1] = 0.0 }
+    d.l.place = at.m
+    if o.shadows != 0 {
+        let n = p.s.kept.get(o.shadows).len / 6
+        while n > 0 {
+            n -= 1
+            let v = p.shadow(o.shadows, n, current)
+            if v.inside { continue }
+            let to = looks.geom.Rect { x0: at.r.x0 + (v.x - v.grow) * at.kx, y0: at.r.y0 + (v.y - v.grow) * at.ky, x1: at.r.x1 + (v.x + v.grow) * at.kx, y1: at.r.y1 + (v.y + v.grow) * at.ky }
+            let g = v.grow * at.kx
+            d.l.shadow(to, radii.less(-g, -g, -g, -g), v.blur * at.kx / 2.0, color(v.ink), if back >> 24 == 255 && b != d.canvas { .None } else { .Some((at.r, radii)) })
+        }
+    }
+    let text_back = false
+    if b != d.canvas || b == 0 {
+        let clips = p.s.kept.get(o.backs[6])
+        let clip: u8 = if clips.len == 0 { 0 } else { match clips[clips.len - 1] { .Word(w) => w, _ => 0 } }
+        text_back = clip == 3
+        if !text_back {
+            let less = if clip == 0 { [0.0f32, 0.0, 0.0, 0.0] } else if clip == 1 { line } else { sum(line, e.p, at) }
+            let c = radii.less(less[0], less[1], less[2], less[3])
+            // Under a whole frame the edge would shine through at round corners.
+            let whole = clip == 0 && !radii.is_none() && line[0] > 0.0 && line[1] > 0.0 && line[2] > 0.0 && line[3] > 0.0
+            let u = if whole { [0.5f32, 0.5, 0.5, 0.5] } else { less }
+            if whole { for i in 0u64..4 { if o.border_style[i] != 1 || o.border_ink[i].over(current) >> 24 != 255 { u = less } } }
+            if back >> 24 != 0 { d.l.fill_box(shrunk(at.r, u), if whole { radii.less(u[0], u[1], u[2], u[3]) } else { c }, plain(back)) }
+            if o.backs[0] != 0 { p.backs(mut d, look, at, line, e.p, radii, .None) }
+        }
+    }
+    if text_back && b != 0 { p.text_backs(mut d, b, look, at, back, s); d.reach(s.cut); d.l.place = at.m }
+    if o.shadows != 0 {
+        let n = p.s.kept.get(o.shadows).len / 6
+        while n > 0 {
+            n -= 1
+            let v = p.shadow(o.shadows, n, current)
+            if !v.inside { continue }
+            let inside = shrunk(at.r, line)
+            let round = radii.less(line[0], line[1], line[2], line[3])
+            let g = v.grow * at.kx
+            let light = shrunk(looks.geom.Rect { x0: inside.x0 + v.x * at.kx, y0: inside.y0 + v.y * at.ky, x1: inside.x1 + v.x * at.kx, y1: inside.y1 + v.y * at.ky }, [g, g, g, g])
+            d.l.inner_shadow(inside, round, light, round.less(g, g, g, g), v.blur * at.kx / 2.0, color(v.ink))
+        }
+    }
+    if has_border { frame(mut d, o, at.r, radii, line, current) }
+    if has_line {
+        let g = o.outline_at * at.kx
+        let w = std.f32.max(std.f32.floor(o.outline * at.kx), 1.0)
+        if o.outline_style == looks.css.LINE_AUTO {
+            // The ring of what has the focus: two points wide, on the edge itself for fields and buttons.
+            w = std.f32.floor(2.0 * at.kx)
+            g -= if b != 0 && p.shrinks(b) { w } else { at.kx }
+            if radii.is_none() { radii = looks.path.Radii.all(std.f32.max(2.0 * at.kx - g - w, 0.0) + at.kx) }
+        }
+        let (inside, outside) = (at.r.grown(g), at.r.grown(g + w))
+        if !inside.is_empty() { d.l.fill_ring(outside, radii.less(-g - w, -g - w, -g - w, -g - w), inside, radii.less(-g, -g, -g, -g), plain(o.outline_ink.over(current))) }
+    }
+}
+
+fn sum(a: [f32; 4], b: [f32; 4], at: Spot) -> [f32; 4] { [a[0] + b[0] * at.ky, a[1] + b[1] * at.kx, a[2] + b[2] * at.ky, a[3] + b[3] * at.kx] }
+
+@derive(Copy)
+priv struct Shade { x: f32, y: f32, blur: f32, grow: f32, ink: u32, inside: bool }
+
+fn Page.shadow(p: Page, list: u32, n: u64, current: u32) -> Shade {
+    let v = p.s.kept.get(list)
+    let i = n * 6
+    let ink = match v[i + 4] { .Ink(c) => c.over(current), _ => current }
+    Shade { x: points_in(v[i]), y: points_in(v[i + 1]), blur: std.f32.max(points_in(v[i + 2]), 0.0), grow: points_in(v[i + 3]), ink, inside: v[i + 5] == looks.css.Val.Word(1) }
+}
+
+/// The points of a settled length.
+fn points_in(v: looks.css.Val) -> f32 { match v { .Len(l) => l.v, _ => 0.0 } }
+
+/// The length at place `i` of a list, in points.
+fn Page.share_at(p: Page, v: [looks.css.Val], i: u64, whole: f32) -> f32 { match v[i] { .Len(l) => p.s.kept.points(l, whole), _ => 0.0 } }
+
+/// Lists of layers begin again when they are shorter than the list of pictures.
+fn Page.item(p: Page, list: u32, i: u64) -> looks.css.Val { let v = p.s.kept.get(list); if v.len == 0 { .Unset } else { v[i % v.len] } }
+
+fn word_of(v: looks.css.Val, or: u8) -> u8 { match v { .Word(w) => w, _ => or } }
+
+// Frames.
+
+fn darker(c: u32) -> u32 { (c & 0xFF000000) | ((c >> 16 & 255) * 3 / 5) << 16 | ((c >> 8 & 255) * 3 / 5) << 8 | (c & 255) * 3 / 5 }
+
+/// The two sides of a box that seems raised or sunk: the brightest part of the colour goes down or up by a third, and very
+/// dark colours only go up.
+fn bevel(c: u32, dark: bool) -> u32 {
+    let (r, g, b) = (c & 255, c >> 8 & 255, c >> 16 & 255)
+    if r * r + g * g + b * b <= 3072 { let one = lit_by(c, 0.33); return if dark { one } else { lit_by(one, 0.33) } }
+    if dark { return lit_by(c, -0.33) }
+    let (x, y, z) = (255 - r, 255 - g, 255 - b)
+    if x * x + y * y + z * z > 1200 { lit_by(c, 0.33) } else { c }
+}
+
+fn lit_by(c: u32, by: f32) -> u32 {
+    let v = std.num.max(std.num.max(c & 255, c >> 8 & 255), c >> 16 & 255).to_f32() / 255.0
+    let to = std.f32.clamp(v + by, 0.0, 1.0)
+    let out = c & 0xFF000000
+    for i in [0u32, 8, 16] {
+        let x = if v > 0.0 { (c >> i & 255).to_f32() / 255.0 / v * to } else { to }
+        out |= std.num.min((x * 255.999).to_u32(), 255) << i
+    }
+    out
+}
+
+fn frame(mut d: Draw, o: looks.css.Own, r: looks.geom.Rect, radii: looks.path.Radii, line: [f32; 4], current: u32) {
+    let ink = [0u32, 0, 0, 0]
+    let native = !o.plain_look && (o.border_style[0] == 7 || o.border_style[0] == 8) && o.border_ink[0].over(current) == GREY
+    let w = line
+    if native { for i in 0u64..4 { w[i] = std.f32.min(w[i], 1.0) } }
+    let (same, sides) = (true, 0u32)
+    for i in 0u64..4 {
+        ink[i] = o.border_ink[i].over(current)
+        // Two sides of a box that seems raised or sunk are darker.
+        let style = o.border_style[i]
+        let is_dark = if style == 7 || style == 5 { i == 0 || i == 3 } else { (style == 8 || style == 6) && (i == 1 || i == 2) }
+        if (style == 7 || style == 8) && !native {
+            // The colour of the text would be too strong here: a light grey takes its place, as in Chrome.
+            if o.border_ink[i] == looks.css.Ink.Current(1.0) && ink[i] >> 24 != 0 { ink[i] = 0xFFEEEEEE }
+            ink[i] = bevel(ink[i], is_dark)
+        } else if is_dark && !native { ink[i] = darker(ink[i]) }
+        if w[i] > 0.0 { sides += 1 }
+        same = same && (w[i] == 0.0 || ink[i] == ink[0] && (style == o.border_style[0] || native))
+    }
+    // The first side may be the one that is missing.
+    if !same && w[0] == 0.0 {
+        same = true
+        let f: u64 = 9
+        for i in 0u64..4 { if w[i] > 0.0 { if f == 9 { f = i } else { same = same && ink[i] == ink[f] && o.border_style[i] == o.border_style[f] } } }
+    }
+    let inside = shrunk(r, w)
+    let small = radii.less(w[0], w[1], w[2], w[3])
+    let style: u8 = 0
+    let one = CLEAR_INK
+    for i in 0u64..4 { if w[i] > 0.0 && style == 0 { style = o.border_style[i]; one = ink[i] } }
+    if same && (native || style != 2 && style != 3 && style != 4) {
+        if inside.is_empty() { d.l.fill_box(r, radii, plain(one)) } else { d.l.fill_ring(r, radii, inside, small, plain(one)) }
+        return
+    }
+    if same && sides == 4 && !radii.is_none() && (style == 2 || style == 3) {
+        // Dashes that run around the corners.
+        let t = w[0]
+        let h = t / 2.0
+        let path = looks.path.Path.from_box(shrunk(r, [h, h, h, h]), radii.less(h, h, h, h))
+        let dots = if style == 3 { path.dashed(t, 0.0, 2.0 * t, true) } else { path.dashed(t, 2.0 * t, t, false) }
+        d.l.fill_path(dots, plain(one))
+        return
+    }
+    for i in 0u64..4 {
+        if w[i] <= 0.0 || ink[i] >> 24 == 0 { continue }
+        let mitred = !radii.is_none() || w[(i + 1) % 4] > 0.0 && (ink[(i + 1) % 4] != ink[i] || style_of(o, i + 1) != style_of(o, i)) || w[(i + 3) % 4] > 0.0 && (ink[(i + 3) % 4] != ink[i] || style_of(o, i + 3) != style_of(o, i))
+        if mitred { d.l.cut_path(corner(r, inside, i)) }
+        side(mut d, r, inside, radii, small, i, w[i], o.border_style[i], ink[i])
+        if mitred { d.l.uncut() }
+    }
+}
+
+const CLEAR_INK: u32 = 0
+
+fn style_of(o: looks.css.Own, i: u64) -> u8 { o.border_style[i % 4] }
+
+/// The part of a frame that belongs to one side.
+fn corner(r: looks.geom.Rect, n: looks.geom.Rect, i: u64) -> looks.path.Path {
+    let outer = [looks.geom.Point { x: r.x0, y: r.y0 }, looks.geom.Point { x: r.x1, y: r.y0 }, looks.geom.Point { x: r.x1, y: r.y1 }, looks.geom.Point { x: r.x0, y: r.y1 }]
+    let inner = [looks.geom.Point { x: n.x0, y: n.y0 }, looks.geom.Point { x: n.x1, y: n.y0 }, looks.geom.Point { x: n.x1, y: n.y1 }, looks.geom.Point { x: n.x0, y: n.y1 }]
+    let j = (i + 1) % 4
+    // With round corners the inner edge bends inwards: the part reaches to the middle.
+    let (a, b) = (inner[i], inner[j])
+    let (cx, cy) = ((n.x0 + n.x1) / 2.0, (n.y0 + n.y1) / 2.0)
+    let far = std.f32.min(n.w(), n.h()) / 2.0
+    let (e, f) = (drawn_in(a, outer[i], cx, cy, far), drawn_in(b, outer[j], cx, cy, far))
+    looks.path.Path.polygon([outer[i], outer[j], b, f, e, a])
+}
+
+/// The inner corner `q` moved on, away from the outer one, but not over the middle.
+fn drawn_in(q: looks.geom.Point, o: looks.geom.Point, cx: f32, cy: f32, far: f32) -> looks.geom.Point {
+    if q.x == o.x && q.y == o.y { return q }
+    let (dx, dy) = (q.x - o.x, q.y - o.y)
+    let k = far / std.f32.max(std.f32.max(std.f32.abs(dx), std.f32.abs(dy)), 0.001)
+    looks.geom.Point { x: if q.x < cx { std.f32.min(q.x + dx * k, cx) } else { std.f32.max(q.x + dx * k, cx) }, y: if q.y < cy { std.f32.min(q.y + dy * k, cy) } else { std.f32.max(q.y + dy * k, cy) } }
+}
+
+fn side(mut d: Draw, r: looks.geom.Rect, n: looks.geom.Rect, radii: looks.path.Radii, small: looks.path.Radii, i: u64, t: f32, style: u8, c: u32) {
+    let bar = match i {
+        0 => looks.geom.Rect { x0: r.x0, y0: r.y0, x1: r.x1, y1: n.y0 }
+        1 => looks.geom.Rect { x0: n.x1, y0: r.y0, x1: r.x1, y1: r.y1 }
+        2 => looks.geom.Rect { x0: r.x0, y0: n.y1, x1: r.x1, y1: r.y1 }
+        _ => looks.geom.Rect { x0: r.x0, y0: r.y0, x1: n.x0, y1: r.y1 }
+    }
+    let across = i % 2 == 0
+    if style == 4 && t >= 3.0 {
+        let k = std.f32.max(std.f32.round(t / 3.0), 1.0)
+        let (a, b) = (bar, bar)
+        if across { a.y1 = bar.y0 + k; b.y0 = bar.y1 - k } else { a.x1 = bar.x0 + k; b.x0 = bar.x1 - k }
+        d.l.fill_box(a, looks.path.Radii {}, plain(c))
+        d.l.fill_box(b, looks.path.Radii {}, plain(c))
+        return
+    }
+    if style == 2 || style == 3 {
+        let long = if across { bar.w() } else { bar.h() }
+        let dash = if style == 3 { t } else if t >= 3.0 { 2.0 * t } else { 3.0 * t }
+        let gap = if style == 3 { t } else if t >= 3.0 { t } else { 2.0 * t }
+        let count = std.f32.clamp(std.f32.round((long + gap) / (dash + gap)), 1.0, 4000.0)
+        let step = if count > 1.0 { (long - dash) / (count - 1.0) } else { 0.0 }
+        let round = if style == 3 && t > 2.0 { looks.path.Radii.all(t / 2.0) } else { looks.path.Radii {} }
+        for k in 0u64..count.to_u64() {
+            let at = k.to_f32() * step
+            if style == 3 && t <= 2.0 { at = std.f32.round(at) }
+            let q = if across { looks.geom.Rect.sized(bar.x0 + at, bar.y0, dash, t) } else { looks.geom.Rect.sized(bar.x0, bar.y0 + at, t, dash) }
+            d.l.fill_box(q, round, plain(c))
+        }
+        return
+    }
+    if radii.is_none() { d.l.fill_box(bar, looks.path.Radii {}, plain(c)) } else { d.l.fill_ring(r, radii, n, small, plain(c)) }
+}
+
+fn by_side(v: looks.css.Val, a: f32, z: f32) -> f32 { if v == looks.css.Val.Word(1) { std.f32.max(a, z) } else { std.f32.min(a, z) } }
+
+/// `clip-path` as an outline in the box; what cannot be read cuts nothing.
+/// `rect(top right bottom left)`, all from the upper left corner.
+fn Page.clip_box(p: Page, list: u32, w: f32, h: f32) -> looks.geom.Rect {
+    let v = p.s.kept.get(list)
+    if v.len < 5 { return looks.geom.Rect.sized(0.0, 0.0, w, h) }
+    let (x0, y0) = (p.edge_at(v[4], w, 0.0), p.edge_at(v[1], h, 0.0))
+    looks.geom.Rect { x0, y0, x1: std.f32.max(p.edge_at(v[2], w, w), x0), y1: std.f32.max(p.edge_at(v[3], h, h), y0) }
+}
+
+fn Page.edge_at(p: Page, v: looks.css.Val, whole: f32, or: f32) -> f32 { match v { .Len(l) if l.unit != .Auto => p.s.kept.points(l, whole), _ => or } }
+
+fn Page.clip_path(p: Page, list: u32, w: f32, h: f32) -> Option<looks.path.Path> {
+    let v = p.s.kept.get(list)
+    if v.len < 3 { return .None }
+    let .Word(kind) = v[0] else { return .None }
+    if kind == 4 { return .Some(looks.path.Path.from_box(p.clip_box(list, w, h), looks.path.Radii {})) }
+    if kind == 0 && v.len >= 5 {
+        let r = shrunk(looks.geom.Rect.sized(0.0, 0.0, w, h), [p.share_at(v, 1, h), p.share_at(v, 2, w), p.share_at(v, 3, h), p.share_at(v, 4, w)])
+        return .Some(looks.path.Path.from_box(r, looks.path.Radii {}))
+    }
+    if kind == 1 && v.len >= 4 || kind == 2 && v.len >= 5 {
+        let n = v.len
+        let (x, y) = (p.share_at(v, n - 2, w), p.share_at(v, n - 1, h))
+        let (l, r, t, b) = (std.f32.abs(x), std.f32.abs(w - x), std.f32.abs(y), std.f32.abs(h - y))
+        let (rx, ry) = if kind == 1 {
+            let k = if v[1] is .Len(q) { p.s.kept.points(q, std.f32.sqrt((w * w + h * h) / 2.0)) } else if v[1] == looks.css.Val.Word(1) { std.f32.max(by_side(v[1], l, r), by_side(v[1], t, b)) } else { std.f32.min(by_side(v[1], l, r), by_side(v[1], t, b)) }
+            (k, k)
+        } else { (if v[1] is .Len(q) { p.s.kept.points(q, w) } else { by_side(v[1], l, r) }, if v[2] is .Len(q) { p.s.kept.points(q, h) } else { by_side(v[2], t, b) }) }
+        return .Some(looks.path.Path.from_box(looks.geom.Rect { x0: x - rx, y0: y - ry, x1: x + rx, y1: y + ry }, looks.path.Radii { c: [looks.path.Corner { x: rx, y: ry }, looks.path.Corner { x: rx, y: ry }, looks.path.Corner { x: rx, y: ry }, looks.path.Corner { x: rx, y: ry }] }))
+    }
+    if kind == 3 {
+        let all: Vec<looks.geom.Point> = []
+        let i: u64 = 1
+        while i + 1 < v.len { all.push(looks.geom.Point { x: p.share_at(v, i, w), y: p.share_at(v, i + 1, h) }); i += 2 }
+        return .Some(looks.path.Path.polygon(all.view_of()))
+    }
+    .None
+}
+
+/// Backgrounds of the rows of a table.
+fn Page.rows(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.Letters } {
+    if s.ink.is_some() { return }
+    let k = x.data.to_u64()
+    let (left, wide) = (p.tables[k].left, p.tables[k].wide)
+    let e = Sides { m: [0.0, 0.0, 0.0, 0.0], b: [0.0, 0.0, 0.0, 0.0], p: [0.0, 0.0, 0.0, 0.0] }
+    d.reach(s.cut)
+    if p.tables[k].rows.len() > 0 && p.has_columns(k) {
+        // Columns show only behind the cells that begin in them.
+        let (first, last) = (p.tables[k].rows[0], p.tables[k].rows[p.tables[k].rows.len() - 1])
+        for i in 0u64..p.tables[k].cells.len() {
+            let c = p.tables[k].cells[i]
+            let at = c.column.to_u64()
+            if at >= p.tables[k].columns.len() { continue }
+            let q = p.boxes[c.b.to_u64()]
+            let cell = looks.geom.Rect.sized(q.x, q.y, q.w, q.h)
+            let own = p.tables[k].columns[at]
+            for g in 0u64..p.tables[k].column_groups.len() {
+                let z = p.tables[k].column_groups[g]
+                if z.from > c.column || z.to <= c.column { continue }
+                let (a, b) = (p.column_at(k, z.from.to_u64()), p.column_at(k, z.to.to_u64() - 1))
+                p.behind_cell(mut d, z.look, looks.geom.Rect { x0: std.f32.min(a.0, b.0), y0: first.y, x1: std.f32.max(a.1, b.1), y1: last.y + last.h }, cell, e, s)
+                if own == z.look { own = 0 }
+            }
+            if own != 0 { let a = p.column_at(k, at); p.behind_cell(mut d, own, looks.geom.Rect { x0: a.0, y0: first.y, x1: a.1, y1: last.y + last.h }, cell, e, s) }
+        }
+    }
+    for i in 0u64..p.tables[k].groups.len() { let g = p.tables[k].groups[i]; if g.look != 0 { if !p.text_of(g.look).hidden { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
+    for i in 0u64..p.tables[k].rows.len() { let g = p.tables[k].rows[i]; if g.look != 0 { if !p.text_of(g.look).hidden { p.decorate(mut d, 0, g.look, looks.geom.Rect.sized(left + g.x, g.y, wide, g.h), e, s, true, true) } } }
+}
+
+fn Page.has_columns(p: Page, k: u64) -> bool {
+    for l in p.tables[k].columns { if p.is_painted(l) { return true } }
+    for g in p.tables[k].column_groups { if p.is_painted(g.look) { return true } }
+    false
+}
+
+fn Page.is_painted(p: Page, look: u32) -> bool { let o = p.s.looks[look.to_u64()].own.to_u64(); p.s.owns[o].back != looks.css.CLEAR || p.s.owns[o].backs[0] != 0 }
+
+fn Page.column_at(p: Page, k: u64, i: u64) -> (f32, f32) { if i < p.tables[k].lefts.len() { (p.tables[k].lefts[i], p.tables[k].lefts[i] + p.tables[k].widths[i]) } else { (0.0, 0.0) } }
+
+fn Page.behind_cell(mut p: Page, mut d: Draw, look: u32, r: looks.geom.Rect, cell: looks.geom.Rect, e: Sides, s: State) needs { looks.letters.Letters } {
+    if !p.is_painted(look) || p.text_of(look).hidden { return }
+    let to = looks.geom.Rect { x0: std.f32.min(r.x0, cell.x0), y0: r.y0, x1: std.f32.max(r.x1, cell.x1), y1: r.y1 }
+    let at = spot(s.m, cell)
+    d.l.place = at.m
+    d.l.cut_box(at.r, looks.path.Radii {})
+    p.decorate(mut d, 0, look, to, e, s, true, true)
+    d.l.uncut()
+}
+
+/// The lines that cells share, over the backgrounds of all of them. The stronger ones lie above.
+fn Page.seams(mut p: Page, mut d: Draw, x: Box, s: State) {
+    let k = x.data.to_u64()
+    let (rows, n) = (p.tables[k].rows.len(), p.tables[k].lefts.len())
+    if s.ink.is_some() || p.text_of(x.look).hidden || rows == 0 || n == 0 || p.tables[k].level.len() != (rows + 1) * n { return }
+    d.reach(s.cut)
+    let rtl = p.text_of(x.look).rtl
+    let at: Vec<f32> = Vec.with_capacity(n + 1)
+    for i in 0u64..n { at.push(p.tables[k].lefts[if rtl { n - 1 - i } else { i }]) }
+    at.push(at[n - 1] + p.tables[k].widths[if rtl { 0 } else { n - 1 }])
+    let down: Vec<f32> = Vec.with_capacity(rows + 1)
+    for r in p.tables[k].rows { down.push(r.y) }
+    down.push(p.tables[k].rows[rows - 1].y + p.tables[k].rows[rows - 1].h)
+    // Equal lines in a row are one. Each reaches to the outer edge of those that it meets.
+    let all: Vec<Bar> = []
+    for i in 0u64..rows + 1 {
+        let j: u64 = 0
+        while j < n {
+            let (a, from) = (p.tables[k].level[i * n + j], j)
+            j += 1
+            while j < n && p.tables[k].level[i * n + j] == a { j += 1 }
+            if a.w <= 0.0 || a.ink >> 24 == 0 { continue }
+            let (y, h) = (down[i] - a.w / 2.0, a.w)
+            all.push(Bar { seam: a, is_level: true, r: looks.geom.Rect { x0: at[from] - p.met_upright(k, i, from) / 2.0, y0: y, x1: at[j] + p.met_upright(k, i, j) / 2.0, y1: y + h } })
+        }
+    }
+    for j in 0u64..n + 1 {
+        let i: u64 = 0
+        while i < rows {
+            let (a, from) = (p.tables[k].upright[i * (n + 1) + j], i)
+            i += 1
+            while i < rows && p.tables[k].upright[i * (n + 1) + j] == a { i += 1 }
+            if a.w <= 0.0 || a.ink >> 24 == 0 { continue }
+            let x = at[j] - a.w / 2.0
+            all.push(Bar { seam: a, is_level: false, r: looks.geom.Rect { x0: x, y0: down[from] - p.met_level(k, from, j) / 2.0, x1: x + a.w, y1: down[i] + p.met_level(k, i, j) / 2.0 } })
+        }
+    }
+    all.sort_by({ a, b => a.seam.rank.cmp(b.seam.rank) })
+    for b in all {
+        let to = spot(s.m, b.r)
+        d.l.place = to.m
+        let r = to.r
+        // Whole points, and never nothing.
+        let w = std.f32.max(std.f32.floor(b.seam.w * (if b.is_level { to.ky } else { to.kx }) + 0.01), 1.0)
+        if b.is_level { r.y1 = r.y0 + w } else { r.x1 = r.x0 + w }
+        side(mut d, r, looks.geom.Rect { x0: r.x1, y0: r.y1, x1: r.x1, y1: r.y1 }, looks.path.Radii {}, looks.path.Radii {}, if b.is_level { 0 } else { 3 }, w, b.seam.style, b.seam.ink)
+    }
+}
+
+@derive(Copy)
+struct Bar { seam: Seam, is_level: bool, r: looks.geom.Rect }
+
+/// How wide the lines are that stand on a crossing or hang from it.
+fn Page.met_upright(p: Page, k: u64, i: u64, j: u64) -> f32 {
+    let (rows, n) = (p.tables[k].rows.len(), p.tables[k].lefts.len() + 1)
+    std.f32.max(if i > 0 { p.tables[k].upright[(i - 1) * n + j].w } else { 0.0 }, if i < rows { p.tables[k].upright[i * n + j].w } else { 0.0 })
+}
+
+/// The same for those that lie beside it.
+fn Page.met_level(p: Page, k: u64, i: u64, j: u64) -> f32 {
+    let n = p.tables[k].lefts.len()
+    std.f32.max(if j > 0 { p.tables[k].level[i * n + j - 1].w } else { 0.0 }, if j < n { p.tables[k].level[i * n + j].w } else { 0.0 })
+}
+
+// Pictures behind boxes.
+
+/// A background that is seen only through the letters of the box.
+fn Page.text_backs(mut p: Page, mut d: Draw, b: u32, look: u32, at: Spot, back: u32, s: State) needs { looks.letters.Letters } {
+    let floor = d.start_group(looks.list.Group {})
+    if back >> 24 != 0 { d.l.fill_box(at.r, looks.path.Radii {}, plain(back)) }
+    p.backs(mut d, look, at, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], looks.path.Radii {}, .Some(at.r))
+    let inner = d.start_group(looks.list.Group { blend: .Keep })
+    let to = s
+    to.ink = .Some(looks.css.BLACK)
+    let none: Vec<Later> = []
+    p.walk(mut d, b, to, .Floats, mut none)
+    p.walk(mut d, b, to, .Text, mut none)
+    d.end_group(inner)
+    d.end_group(floor)
+}
+
+/// How far an area lies inside of the box: 0 the box itself, 1 without its borders, 2 without its padding too.
+fn inset_by(kind: u8, line: [f32; 4], padding: [f32; 4], at: Spot) -> [f32; 4] { if kind == 1 { line } else if kind == 2 { sum(line, padding, at) } else { [0.0, 0.0, 0.0, 0.0] } }
+
+/// The pictures of a background, the last one first. `all`: they are seen there, and not only in the box.
+fn Page.backs(mut p: Page, mut d: Draw, look: u32, at: Spot, line: [f32; 4], padding: [f32; 4], radii: looks.path.Radii, all: Option<looks.geom.Rect>) needs { looks.letters.Letters } {
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let b = p.s.owns[o].backs
+    let n = p.s.kept.get(b[0]).len
+    while n > 0 {
+        n -= 1
+        let place = shrunk(at.r, inset_by(word_of(p.item(b[5], n), 1), line, padding, at))
+        if p.s.owns[o].back_fixed && at.m.is_upright() { place = looks.geom.Rect.sized(0.0, 0.0, d.l.w.to_f32(), d.l.h.to_f32()) }
+        let l = inset_by(word_of(p.item(b[6], n), 0), line, padding, at)
+        let seen = all ?? shrunk(at.r, l)
+        p.layer(mut d, look, Spot { m: at.m, r: place, kx: at.kx, ky: at.ky }, [b[0], b[1], b[2], b[3], b[4]], n, seen, if all.is_some() { looks.path.Radii {} } else { radii.less(l[0], l[1], l[2], l[3]) })
+    }
+}
+
+fn Page.layers(mut p: Page, mut d: Draw, look: u32, at: Spot, lists: [u32; 5], all: Option<looks.geom.Rect>) needs { looks.letters.Letters } {
+    let n = p.s.kept.get(lists[0]).len
+    while n > 0 { n -= 1; p.layer(mut d, look, at, lists, n, all ?? at.r, looks.path.Radii {}) }
+}
+
+/// The largest size of these proportions that fits, or the smallest that covers all.
+fn fitting(cover: bool, ratio: f32, pw: f32, ph: f32) -> (f32, f32) { if ratio <= 0.0 { (pw, ph) } else if (pw / ph > ratio) == cover { (pw, pw / ratio) } else { (ph * ratio, ph) } }
+
+/// One side of `background-size` in points of the picture; below nothing: not said.
+fn Page.tile_side(p: Page, list: u32, i: u64, whole: f32, k: f32) -> f32 {
+    let .Len(x) = p.s.kept.item(list, i) else { return -1.0 }
+    if x.unit == .Auto { -1.0 } else { std.f32.max(p.s.kept.points(x, whole / k) * k, 0.0) }
+}
+
+/// Where a picture lies: `free` is the room that is left beside it.
+fn Page.lies(p: Page, v: looks.css.Val, free: f32, k: f32) -> f32 { match v { .Len(l) => p.s.kept.points(l, free / k) * k, _ => 0.0 } }
+
+/// One picture: `lists` say which one, where it lies across and down, how large it is and how it is repeated.
+fn Page.layer(mut p: Page, mut d: Draw, look: u32, at: Spot, lists: [u32; 5], i: u64, seen: looks.geom.Rect, radii: looks.path.Radii) needs { looks.letters.Letters } {
+    let pics = p.s.kept.get(lists[0])
+    let .List(pic) = pics[i] else { return }
+    if seen.is_empty() || at.r.is_empty() { return }
+    let kind = p.s.kept.item(pic, 0)
+    let (nw, nh, ratio, number, file) = (0.0f32, 0.0f32, 0.0f32, NOTHING, 0u32)
+    if kind == looks.css.Val.Word(looks.css.PIC_ADDRESS) {
+        let .Text(a) = p.s.kept.item(pic, 1) else { return }
+        let v = p.view(a)
+        if p.files.lookup(a).is_none() { return }
+        file = a
+        nw = v.w * at.kx
+        nh = v.h * at.ky
+        ratio = if v.w > 0.0 && v.h > 0.0 { v.w / v.h } else { v.ratio }
+    }
+    let (pw, ph) = (at.r.w(), at.r.h())
+    let own = if nw > 0.0 && nh > 0.0 { (nw, nh) } else { fitting(false, ratio, pw, ph) }
+    let (w, h) = match p.item(lists[3], i) {
+        .Word(1) => fitting(true, ratio, pw, ph)
+        .Word(2) => fitting(false, ratio, pw, ph)
+        .List(l) => {
+            let (a, b) = (p.tile_side(l, 0, pw, at.kx), p.tile_side(l, 1, ph, at.ky))
+            if a >= 0.0 && b >= 0.0 { (a, b) } else if a >= 0.0 { (a, if ratio > 0.0 { a / ratio } else if nh > 0.0 { nh } else { ph }) } else if b >= 0.0 { (if ratio > 0.0 { b * ratio } else if nw > 0.0 { nw } else { pw }, b) } else { own }
+        }
+        _ => own
+    }
+    if !(w >= 0.5) || !(h >= 0.5) { return }
+    let repeat: u8 = match p.item(lists[4], i) { .Word(r) => r, _ => 0 }
+    let (rx, ry) = (repeat / 4, repeat % 4)
+    if rx == 3 { w = pw / std.f32.max(std.f32.round(pw / w), 1.0) }
+    if ry == 3 { h = ph / std.f32.max(std.f32.round(ph / h), 1.0) }
+    let (x, y) = (at.r.x0 + p.lies(p.item(lists[1], i), pw - w, at.kx), at.r.y0 + p.lies(p.item(lists[2], i), ph - h, at.ky))
+    // With `space` the rest is spread between the copies.
+    let (step_x, step_y) = (w, h)
+    if rx == 2 { let n = std.f32.floor(pw / w); if n > 1.0 { step_x = w + (pw - n * w) / (n - 1.0); x = at.r.x0 } else { rx = 1 } }
+    if ry == 2 { let n = std.f32.floor(ph / h); if n > 1.0 { step_y = h + (ph - n * h) / (n - 1.0); y = at.r.y0 } else { ry = 1 } }
+    let (x0, x1) = if rx == 1 { (0.0f32, 1.0f32) } else { (std.f32.floor((seen.x0 - x) / step_x), std.f32.ceil((seen.x1 - x) / step_x - 0.001)) }
+    let (y0, y1) = if ry == 1 { (0.0f32, 1.0f32) } else { (std.f32.floor((seen.y0 - y) / step_y), std.f32.ceil((seen.y1 - y) / step_y - 0.001)) }
+    let count = (x1 - x0) * (y1 - y0)
+    if !(count > 0.0) { return }
+    d.l.place = at.m
+    if !d.l.sees(seen) { return }
+    let drawing = if file != 0 { p.drawing_at(file) } else { 0 }
+    if file != 0 && drawing == 0 {
+        let k = at.m.stretch()
+        let .Some(n) = p.points_of(mut d, file, w * k, h * k) else { return }
+        number = n
+        d.l.place = at.m
+    }
+    if number == NOTHING && count > MOST_COPIES {
+        // One copy is drawn apart and becomes a pattern.
+        let (tw, th) = (std.f32.clamp(std.f32.round(w), 1.0, 1024.0), std.f32.clamp(std.f32.round(h), 1.0, 1024.0))
+        let one = looks.list.List.sized(tw.to_u64(), th.to_u64())
+        if drawing != 0 {
+            // The copy has a list of its own for as long as it is drawn.
+            let apart = Draw { l: one, ready: std.Map.new() }
+            apart.cuts.push(Cut { up: 0, m: looks.geom.Affine {}, r: looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) })
+            while apart.curves.len() < 4 { apart.curves.push(looks.list.curve(apart.curves.len())) }
+            p.drawn(mut apart, drawing, looks.geom.Rect.sized(0.0, 0.0, tw, th), State {}, true)
+            one = apart.l
+        } else if p.wash(mut one, pic, looks.geom.Rect.sized(0.0, 0.0, tw, th), p.text_of(look).color) is .Some(f) { one.fill_box(looks.geom.Rect.sized(0.0, 0.0, tw, th), looks.path.Radii {}, f) }
+        let .Some(points) = looks.band.to_pixels(mut one) else { return }
+        number = d.l.add_picture(move points)
+        nw = tw
+        nh = th
+    } else if number != NOTHING { let k = d.l.inks.pictures[number.to_u64()]; nw = k.w.to_f32(); nh = k.h.to_f32() }
+    if number != NOTHING && (rx == 1 || step_x == w) && (ry == 1 || step_y == h) {
+        let to = seen
+        if rx == 1 { to.x0 = std.f32.max(to.x0, x); to.x1 = std.f32.min(to.x1, x + w) }
+        if ry == 1 { to.y0 = std.f32.max(to.y0, y); to.y1 = std.f32.min(to.y1, y + h) }
+        if to.is_empty() { return }
+        let whole_x = if at.m.is_upright() { std.f32.round(x) } else { x }
+        let whole_y = if at.m.is_upright() { std.f32.round(y) } else { y }
+        let fill = d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: w / nw, d: h / nh, e: whole_x, f: whole_y }, across: rx != 1, down: ry != 1 })
+        let is_all = to == seen
+        if is_all { d.l.fill_box(seen, radii, fill) } else if radii.is_none() { d.l.fill_box(to, radii, fill) } else { d.l.cut_box(seen, radii); d.l.fill_box(to, looks.path.Radii {}, fill); d.l.uncut() }
+        return
+    }
+    let is_cut = !radii.is_none() || count > 1.0
+    if is_cut { d.l.cut_box(seen, radii) }
+    let (rows, columns) = (std.f32.min(y1 - y0, 200.0).to_u64(), std.f32.min(x1 - x0, 200.0).to_u64())
+    for j in 0u64..rows {
+        for k in 0u64..columns {
+            let r = looks.geom.Rect.sized(x + (x0 + k.to_f32()) * step_x, y + (y0 + j.to_f32()) * step_y, w, h)
+            let to = looks.geom.Rect { x0: std.f32.max(r.x0, seen.x0), y0: std.f32.max(r.y0, seen.y0), x1: std.f32.min(r.x1, seen.x1), y1: std.f32.min(r.y1, seen.y1) }
+            if to.is_empty() { continue }
+            if number != NOTHING {
+                let fill = d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: w / nw, d: h / nh, e: r.x0, f: r.y0 } })
+                d.l.fill_box(to, looks.path.Radii {}, fill)
+            } else if drawing != 0 { p.show_file(mut d, file, Spot { m: at.m, r }, to, looks.path.Radii {}) } else if p.wash(mut d.l, pic, r, p.text_of(look).color) is .Some(f) { d.l.fill_box(to, looks.path.Radii {}, f) }
+        }
+    }
+    if is_cut { d.l.uncut() }
+}
+
+/// A gradient over the box `r`.
+fn Page.wash(p: Page, mut l: looks.list.List, pic: u32, r: looks.geom.Rect, current: u32) -> Option<looks.ink.Fill> {
+    let v = p.s.kept.get(pic)
+    if v.len < 5 { return .None }
+    let .Word(kind) = v[0] else { return .None }
+    let (w, h) = (r.w(), r.h())
+    let (way, long, first): (looks.ink.Way, f32, u64) = if kind == looks.css.PIC_LINE {
+        let (dx, dy) = match v[2] {
+            .Num(deg) => { let a = deg * 3.1415927 / 180.0; (std.f32.sin(a), -std.f32.cos(a)) }
+            // Into a corner: the middle colour runs through the two others.
+            .Word(c) => { let (x, y) = (if c / 3 == 0 { -h } else { h }, if c % 3 == 0 { -w } else { w }); let k = std.f32.max(std.f32.hypot(x, y), 0.0001); (x / k, y / k) }
+            _ => (0.0f32, 1.0f32)
+        }
+        let long = std.f32.abs(dx * w) + std.f32.abs(dy * h)
+        let (cx, cy) = (r.x0 + w / 2.0, r.y0 + h / 2.0)
+        (looks.ink.Way.Line { x0: cx - dx * long / 2.0, y0: cy - dy * long / 2.0, x1: cx + dx * long / 2.0, y1: cy + dy * long / 2.0 }, long, 3)
+    } else if kind == looks.css.PIC_ROUND && v.len >= 9 {
+        let circle = v[2] == looks.css.Val.Word(1)
+        let far: u8 = match v[3] { .Word(f) => f, _ => 3 }
+        let (x, y) = (p.share_at(v, 6, w), p.share_at(v, 7, h))
+        let (a, b, c, e) = (std.f32.abs(x), std.f32.abs(w - x), std.f32.abs(y), std.f32.abs(h - y))
+        let (sx, sy) = if far % 2 == 0 { (std.f32.min(a, b), std.f32.min(c, e)) } else { (std.f32.max(a, b), std.f32.max(c, e)) }
+        let (rx, ry) = if v[4] is .Len(_) { (p.share_at(v, 4, w), p.share_at(v, 5, h)) } else if circle {
+            let k = if far == 0 { std.f32.min(sx, sy) } else if far == 1 { std.f32.max(sx, sy) } else { std.f32.hypot(sx, sy) }
+            (k, k)
+        } else if far < 2 { (sx, sy) } else { (sx * 1.4142135, sy * 1.4142135) }
+        (looks.ink.Way.Round { x: r.x0 + x, y: r.y0 + y, rx: std.f32.max(rx, 0.01), ry: std.f32.max(ry, 0.01) }, std.f32.max(rx, 0.01), 8)
+    } else if kind == looks.css.PIC_AROUND {
+        let from = match v[2] { .Num(x) => x, _ => 0.0f32 }
+        (looks.ink.Way.Around { x: r.x0 + p.share_at(v, 3, w), y: r.y0 + p.share_at(v, 4, h), start: from }, 360.0, 5)
+    } else { return .None }
+    if v.len < first + 2 { return .None }
+    let stops: Vec<looks.ink.Stop> = []
+    let open: Vec<bool> = []
+    let i = first
+    let most: f32 = -1.0e9
+    while i + 1 < v.len {
+        let c = match v[i] { .Ink(k) => k.over(current), _ => 0u32 }
+        let (place, said) = match v[i + 1] { .Len(x) => (p.s.kept.points(x, long) / std.f32.max(long, 0.0001), true), _ => (0.0f32, false) }
+        let is_end = i + 3 >= v.len
+        if !said && i == first { place = 0.0; said = true }
+        if !said && is_end { place = std.f32.max(1.0, most); said = true }
+        if said { place = std.f32.max(place, most); most = place }
+        stops.push(looks.ink.Stop { at: place, color: color(c) })
+        open.push(!said)
+        i += 2
+    }
+    // Colours without a place stand evenly between their neighbours.
+    let k: u64 = 0
+    while k < stops.len() {
+        if !open[k] { k += 1; continue }
+        let end = k
+        while open[end] { end += 1 }
+        let (a, b) = (stops[k - 1].at, stops[end].at)
+        for j in k..end { stops[j].at = a + (b - a) * (j - k + 1).to_f32() / (end - k + 1).to_f32() }
+        k = end
+    }
+    // Colours that let light through keep their own colour on the way.
+    .Some(l.gradient(looks.ink.Gradient { way, stops, repeats: v[1] == looks.css.Val.Word(1) }, 1.0))
+}
+
+// What a box shows.
+
+/// A picture, fitted into its place.
+fn Page.show(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
+    if r.is_empty() { return }
+    let v = p.views[x.data.to_u64()]
+    let shot = p.shot_of(x.node)
+    if v.address == 0 && shot.is_none() { if x.node != 0 && p.t.svg_tag(x.node) == looks.word.SVG { p.drawn(mut d, x.node, r, s, false) }; return }
+    let number = NOTHING
+    if shot is .Some(k) {
+        let (w, h) = (p.shot_list[k].w.to_u64(), p.shot_list[k].h.to_u64())
+        if p.shot_list[k].points.len() == 0 { return }
+        let data = p.shot_list[k].points.view_of().to_vec()
+        number = d.l.add_picture(looks.pixels.Pixels { w, h, data, is_opaque: false })
+    } else if p.files.lookup(v.address).is_none() { return }
+    let k = p.s.looks[x.look.to_u64()].own.to_u64()
+    let (pw, ph) = if number == NOTHING { (r.w(), r.h()) } else { (d.l.inks.pictures[number.to_u64()].w.to_f32(), d.l.inks.pictures[number.to_u64()].h.to_f32()) }
+    let (nw, nh) = if v.w > 0.0 && v.h > 0.0 { (v.w, v.h) } else { (pw, ph) }
+    let (kx, ky) = (r.w() / nw, r.h() / nh)
+    let (a, b) = match p.s.owns[k].fit {
+        1 => (std.f32.min(kx, ky), std.f32.min(kx, ky))
+        2 => (std.f32.max(kx, ky), std.f32.max(kx, ky))
+        3 => (1.0f32, 1.0f32)
+        4 => { let m = std.f32.min(std.f32.min(kx, ky), 1.0); (m, m) }
+        _ => (kx, ky)
+    }
+    let (w, h) = (nw * a, nh * b)
+    let (left, top) = (r.x0 + p.s.kept.points(p.s.owns[k].fit_x, r.w() - w), r.y0 + p.s.kept.points(p.s.owns[k].fit_y, r.h() - h))
+    let (at, to) = (spot(s.m, looks.geom.Rect.sized(left, top, w, h)), spot(s.m, r))
+    if at.r.is_empty() { return }
+    let e = p.sides(x.look, x.room.whole_w)
+    let radii = p.radii(k, x.w, x.h).fitted(x.w, x.h).less(e.b[0] + e.p[0], e.b[1] + e.p[1], e.b[2] + e.p[2], e.b[3] + e.p[3]).scaled(to.kx, to.ky)
+    if number == NOTHING { p.show_file(mut d, v.address, at, to.r, radii); return }
+    d.l.place = at.m
+    let fill = d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: at.r.w() / pw, d: at.r.h() / ph, e: at.r.x0, f: at.r.y0 } })
+    let seen = looks.geom.Rect { x0: std.f32.max(at.r.x0, to.r.x0), y0: std.f32.max(at.r.y0, to.r.y0), x1: std.f32.min(at.r.x1, to.r.x1), y1: std.f32.min(at.r.y1, to.r.y1) }
+    if seen.is_empty() { return }
+    if radii.is_none() || seen == to.r { d.l.fill_box(seen, radii, fill) } else { d.l.cut_box(to.r, radii); d.l.fill_box(seen, looks.path.Radii {}, fill); d.l.uncut() }
+}
+
+/// Ticks, dots and arrows of fields.
+fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) {
+    let (w, h) = (r.w(), r.h())
+    let (l, t) = (r.x0, r.y0)
+    let path = looks.path.Path {}
+    d.l.place = s.m
+    if x.data <= DOT && !p.own_of(x.look).plain_look {
+        let on = x.data != EMPTY
+        let radii = looks.path.Radii.all(if p.t.value(x.node, looks.word.TYPE) is .Some(v) && looks.atoms.equal(v, "radio") { w / 2.0 } else { 2.5 })
+        d.l.fill_box(r, radii, plain(if on { BLUE } else { 0xFF767676 }))
+        if x.data != TICK { d.l.fill_box(looks.geom.Rect.sized(l + 1.0, t + 1.0, w - 2.0, h - 2.0), radii.less(1.0, 1.0, 1.0, 1.0), plain(0xFFFFFFFF)) }
+    }
+    match x.data {
+        TICK => {
+            let k = w / 11.0
+            path.stroke(l + 2.0 * k, t + 5.8 * k, l + 4.4 * k, t + 8.2 * k, 1.8 * k, true)
+            path.stroke(l + 4.4 * k, t + 8.2 * k, l + 9.0 * k, t + 2.8 * k, 1.8 * k, true)
+            d.l.fill_path(path, plain(0xFFFFFFFF))
+        }
+        DOT => { let c = w * 0.7; d.l.fill_box(looks.geom.Rect.sized(l + (w - c) / 2.0, t + (h - c) / 2.0, c, c), looks.path.Radii.all(c / 2.0), plain(BLUE)) }
+        ARROW => {
+            let (a, b) = (l + 1.0, t + h / 2.0 - 2.0)
+            path.stroke(a, b, a + 4.0, b + 4.0, 1.5, true)
+            path.stroke(a + 4.0, b + 4.0, a + 8.0, b, 1.5, true)
+            d.l.fill_path(path, plain(p.text_of(x.look).color))
+        }
+        SLIDER => {
+            let m = t + h / 2.0
+            d.l.fill_box(looks.geom.Rect.sized(l, m - 3.0, w, 6.0), looks.path.Radii.all(3.0), plain(0xFFE1E1E1))
+            let part = p.share(x.node, 0.0, 100.0, 0.5)
+            let at = l + 8.0 + (w - 16.0) * part
+            d.l.fill_box(looks.geom.Rect { x0: l, y0: m - 3.0, x1: at, y1: m + 3.0 }, looks.path.Radii.all(3.0), plain(BLUE))
+            d.l.fill_box(looks.geom.Rect.sized(at - 8.0, m - 8.0, 16.0, 16.0), looks.path.Radii.all(8.0), plain(BLUE))
+        }
+        BAR => {
+            let part = p.share(x.node, 0.0, 1.0, 0.0)
+            d.l.fill_box(looks.geom.Rect.sized(l, t, w, h), looks.path.Radii.all(h / 2.0), plain(0xFFE1E1E1))
+            d.l.fill_box(looks.geom.Rect.sized(l, t, w * part, h), looks.path.Radii.all(h / 2.0), plain(BLUE))
+        }
+        _ => {}
+    }
+}
+
+fn Page.number_at(p: Page, n: u32, name: str, or: f32) -> f32 {
+    let .Some(a) = p.t.atoms.find(name) else { return or }
+    let .Some(v) = p.t.attr(n, a) else { return or }
+    let i: u64 = 0
+    next_number(v, mut i) ?? or
+}
+
+/// Where the value of a slider or bar lies between its ends, from 0 to 1.
+fn Page.share(p: Page, n: u32, least: f32, most: f32, or: f32) -> f32 {
+    if n == 0 { return or }
+    let (a, b) = (p.number_at(n, "min", least), p.number_at(n, "max", most))
+    if !(b > a) || !p.t.said(n, looks.word.VALUE) { return or }
+    std.f32.clamp((p.number_at(n, "value", a) - a) / (b - a), 0.0, 1.0)
+}
+
+/// The sign beside an item of a list.
+fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { looks.letters.Letters } {
+    let t = p.text_of(x.look)
+    let pen = p.pen(p.s.looks[x.look.to_u64()].text)
+    let up = pen.m.up
+    let base = if x.line != NO_LINE { x.line } else { e.b[0] + e.p[0] + up }
+    let (left, right) = (e.b[3] + e.p[3], x.w - e.b[1] - e.p[1])
+    let third = std.f32.floor(up * 2.0 / 3.0)
+    let size = std.f32.max(std.f32.floor((third + 1.0) / 2.0), 1.0)
+    match p.signs[x.sign.to_u64()] {
+        .Text(a) => {
+            let text = p.t.atoms.text(a).to_vec()
+            let parts: Vec<(u32, u32)> = []
+            p.f.split(p.t.atoms, t, text.view_of(), mut parts)
+            let words: Vec<(u32, f32)> = []
+            let (from, wide) = (0u64, 0.0f32)
+            for q in parts {
+                let h = p.f.how(p.t.atoms, t, q.1, t.rtl)
+                let one = text.view_range(from, q.0.to_u64()).to_vec()
+                let n = p.f.word(h, one.view_of())
+                let w = p.f.all[n.to_u64()].w * t.size
+                words.push((n, w))
+                wide += w
+                from = q.0.to_u64()
+            }
+            let at = if t.rtl { right } else { left - wide }
+            for w in words { p.word(mut d, w.0, t, at, base, t.color, s); at += w.1 }
+        }
+        .Picture(a) => {
+            let v = p.view(a)
+            let (w, h) = if v.w > 0.0 { (v.w, v.h) } else { (size, size) }
+            let at = spot(s.m, looks.geom.Rect.sized(if t.rtl { right + 7.0 } else { left - w - 7.0 }, base - h, w, h))
+            p.show_file(mut d, a, at, at.r, looks.path.Radii {})
+        }
+        kind => {
+            let a = if t.rtl { right + third + 8.0 - size } else { left - third - 8.0 }
+            let at = spot(s.m, looks.geom.Rect.sized(a, base - up + std.f32.floor(3.0 * (up - third) / 2.0), size, size))
+            let round = looks.path.Radii.all(at.r.w() / 2.0)
+            d.l.place = at.m
+            match kind {
+                .Circle => { let i = at.r.grown(-1.0); if !i.is_empty() { d.l.fill_ring(at.r, round, i, round.less(1.0, 1.0, 1.0, 1.0), plain(t.color)) } }
+                .Square => d.l.fill_box(at.r, looks.path.Radii {}, plain(t.color))
+                _ => d.l.fill_box(at.r, round, plain(t.color))
+            }
+        }
+    }
+}
+
+// Text.
+
+fn Page.text(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.Letters } {
+    if d.probe.is_some() { p.probe_lines(mut d, x, s); return }
+    let k = x.data.to_u64()
+    d.reach(s.cut)
+    if s.ink.is_none() {
+        for i in 0u64..p.lines[k].frames.len() {
+            let f = p.lines[k].frames[i]
+            if p.text_of(f.look).hidden { continue }
+            let e = p.sides(f.look, x.room.w)
+            p.decorate(mut d, 0, f.look, looks.geom.Rect.sized(f.x, f.y, f.w, f.h), e, s, f.first, f.last)
+            p.frame_text(mut d, x, f, s)
+        }
+    }
+    let (from, to) = (p.lines[k].at.to_u64(), (p.lines[k].at + p.lines[k].len).to_u64())
+    // Lines under and over the text, in one go for pieces that follow each other.
+    p.all_rules(mut d, from, to, s, false)
+    for i in from..to {
+        let c = p.toks[i]
+        if c.kind != WORD || c.gone { continue }
+        p.shaded(mut d, c, s)
+    }
+    for i in 0u64..p.lines[k].dots.len() { let c = p.lines[k].dots[i]; p.shaded(mut d, c, s) }
+    p.all_rules(mut d, from, to, s, true)
+}
+
+/// An inline element whose background is seen only through its letters.
+fn Page.frame_text(mut p: Page, mut d: Draw, x: Box, f: Frame, s: State) needs { looks.letters.Letters } {
+    let o = p.s.looks[f.look.to_u64()].own.to_u64()
+    let clips = p.s.kept.get(p.s.owns[o].backs[6])
+    if clips.len == 0 { return }
+    if clips[clips.len - 1] != looks.css.Val.Word(3) { return }
+    let at = spot(s.m, looks.geom.Rect.sized(f.x, f.y, f.w, f.h))
+    if at.r.is_empty() { return }
+    let floor = d.start_group(looks.list.Group {})
+    d.l.place = at.m
+    let back = p.s.owns[o].back.over(p.text_of(f.look).color)
+    if back >> 24 != 0 { d.l.fill_box(at.r, looks.path.Radii {}, plain(back)) }
+    p.backs(mut d, f.look, at, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], looks.path.Radii {}, .Some(at.r))
+    let inner = d.start_group(looks.list.Group { blend: .Keep })
+    let to = s
+    to.ink = .Some(looks.css.BLACK)
+    p.text(mut d, x, to)
+    d.end_group(inner)
+    d.end_group(floor)
+}
+
+/// A word with its shadows.
+fn Page.shaded(mut p: Page, mut d: Draw, c: Tok, s: State) needs { looks.letters.Letters } {
+    let t = p.text_of(c.look)
+    if t.hidden { return }
+    if t.shadows != 0 && s.ink.is_none() {
+        let n = p.s.kept.get(t.shadows).len / 6
+        while n > 0 {
+            n -= 1
+            let v = p.shadow(t.shadows, n, t.color)
+            if v.ink >> 24 == 0 { continue }
+            if v.blur <= 0.0 { p.word(mut d, c.a, t, c.x + v.x, c.y + v.y, v.ink, s); continue }
+            let g = looks.list.Group {}
+            g.effects.push(.Blur(v.blur * s.m.stretch() / 2.0))
+            let floor = d.start_group(g)
+            p.word(mut d, c.a, t, c.x + v.x, c.y + v.y, v.ink, s)
+            d.end_group(floor)
+        }
+    }
+    p.word(mut d, c.a, t, c.x, c.y, s.ink ?? t.color, s)
+}
+
+fn Page.all_rules(mut p: Page, mut d: Draw, from: u64, to: u64, s: State, through: bool) needs { looks.letters.Letters } {
+    let (look, x0, x1, y) = (0u32, 0.0f32, 0.0f32, 0.0f32)
+    for i in from..to {
+        let c = p.toks[i]
+        if (c.kind != WORD && c.kind != SPACE && c.kind != BLANK) || c.gone || c.w <= 0.0 { continue }
+        let t = p.text_of(c.look)
+        if t.rules == 0 || t.hidden { continue }
+        if c.look == look && c.y == y && std.f32.abs(c.x - x1) < 0.6 { x1 = c.x + c.w; continue }
+        if look != 0 { p.rules(mut d, look, x0, x1, y, s, through) }
+        // A space at the end of a line has no line under it.
+        if c.kind == BLANK { look = 0; continue }
+        look = c.look
+        x0 = c.x
+        x1 = c.x + c.w
+        y = c.y
+    }
+    if look != 0 { p.rules(mut d, look, x0, x1, y, s, through) }
+}
+
+fn Page.rules(mut p: Page, mut d: Draw, look: u32, from: f32, to: f32, base: f32, s: State, through: bool) needs { looks.letters.Letters } {
+    let t = p.text_of(look)
+    let up = p.pen(p.s.looks[look.to_u64()].text).m.up
+    let v = p.s.kept.get(t.rules)
+    let i: u64 = 0
+    let all: Vec<(f32, f32, u32, u8)> = []
+    while i + 4 < v.len {
+        let which = match v[i] { .Word(w) => w, _ => 0u8 }
+        let ink = match v[i + 1] { .Ink(k) => k.over(t.color), _ => t.color }
+        let kind = match v[i + 2] { .Word(w) => w, _ => 1u8 }
+        let thick = match v[i + 3] { .Num(n) => n, _ => 1.0f32 }
+        let far = match v[i + 4] { .Len(l) => if l.unit == .Auto { 0.0f32 } else { p.s.kept.points(l, t.size) }, _ => 0.0f32 }
+        if through && which & 4 != 0 { all.push((base - std.f32.round(up * 0.32) - std.f32.floor(thick / 2.0), thick, ink, kind)) }
+        if !through && which & 1 != 0 { all.push((base + std.f32.max(std.f32.ceil(thick / 2.0), 1.0) + far, thick, ink, kind)) }
+        if !through && which & 2 != 0 { all.push((base - up, thick, ink, kind)) }
+        i += 5
+    }
+    for r in all {
+        let at = spot(s.m, looks.geom.Rect.sized(from, r.0, to - from, r.1))
+        let h = std.f32.max(at.r.h(), 1.0)
+        let ink = plain(s.ink ?? r.2)
+        d.l.place = at.m
+        if r.3 == 2 || r.3 == 3 {
+            let dash = if r.3 == 3 { h } else { h * 3.0 }
+            let n = std.f32.min(std.f32.ceil(at.r.w() / (2.0 * dash)), 4000.0).to_u64()
+            for k in 0u64..n {
+                let x = at.r.x0 + k.to_f32() * 2.0 * dash
+                d.l.fill_box(looks.geom.Rect.sized(x, at.r.y0, std.f32.min(dash, at.r.x1 - x), h), looks.path.Radii {}, ink)
+            }
+        } else if r.3 == 9 {
+            let path = looks.path.Path {}
+            let (x, step, low) = (at.r.x0, h * 2.0, false)
+            for _ in 0u64..2000 {
+                if x >= at.r.x1 { break }
+                let (a, b) = if low { (h * 2.0, 0.0f32) } else { (0.0f32, h * 2.0) }
+                path.stroke(x, at.r.y0 + a, x + step, at.r.y0 + b, h, true)
+                x += step
+                low = !low
+            }
+            d.l.fill_path(path, ink)
+        } else {
+            d.l.fill_box(looks.geom.Rect.sized(at.r.x0, at.r.y0, at.r.w(), h), looks.path.Radii {}, ink)
+            if r.3 == 4 { d.l.fill_box(looks.geom.Rect.sized(at.r.x0, at.r.y0 + 2.0 * h, at.r.w(), h), looks.path.Radii {}, ink) }
+        }
+    }
+}
+
+/// One word, its first letter at `x`, its letters on the line `y`.
+fn Page.word(mut p: Page, mut d: Draw, n: u32, t: looks.css.Text, x: f32, y: f32, ink: u32, s: State) needs { looks.letters.Letters } {
+    let w = p.f.all[n.to_u64()]
+    if ink >> 24 == 0 || w.face == 0 || t.size < 0.1 { return }
+    let size = t.size * w.scale
+    let upright = s.m.is_upright() && std.f32.abs(s.m.a - s.m.d) < 0.001
+    let line = s.m.at(x, y)
+    if upright && (line.y + size * s.m.d < -20.0 || line.y - 2.0 * size * s.m.d > d.l.h.to_f32() + 20.0) { return }
+    let seen = size * s.m.stretch()
+    let slant = t.italic && !p.f.faces[w.face.to_u64()].italic
+    let is_small = upright && seen <= 200.0
+    let light = looks.list.lightness(color(ink))
+    // Made bold ones are drawn as their outlines are, too.
+    let is_plain = t.thin || w.bold
+    let reach: u64 = if is_plain { 0 } else { 256 }
+    let base = std.f32.round(line.y)
+    for i in 0u64..w.len.to_u64() {
+        let g = p.f.glyphs[w.at.to_u64() + i]
+        let gx = x + (g.x + g.dx) * t.size + t.letter * i.to_f32()
+        if p.f.faces[w.face.to_u64()].colors != 0 {
+            let gy = y - g.y * t.size
+            // Shadows and masks take the shape, not the colours: those of pictures are left out.
+            if p.f.faces[w.face.to_u64()].colors == 1 {
+                if ink != t.color && s.ink.is_none() { continue }
+                if p.sign_letter(mut d, w.face, g.id, size, s.m, gx, gy, (ink >> 24).to_f32() / 255.0) { continue }
+            } else if ink == t.color { if p.color_letter(mut d, w, g.id, s.m.after(looks.geom.Affine { a: size, d: -size, e: gx, f: gy }), ink) { continue } }
+        }
+        if is_small {
+            let px = s.m.a * gx + s.m.e
+            if px < -1000.0 || px > d.l.w.to_f32() + 1000.0 { continue }
+            let whole = std.f32.floor(px)
+            let part = std.f32.floor((px - whole) * 4.0)
+            let key = looks.atoms.join(w.face.to_u64() | g.id.to_u64() << 32, std.f32.to_bits(seen).to_u64() | std.f32.to_bits(w.weight).to_u64() << 32)
+            key = looks.atoms.join(key, part.to_u64() | (if is_plain { 256 } else { light << 4 }) | (if slant { 64 } else { 0 }) | (if w.bold { 128 } else { 0 }))
+            let mask = NOTHING
+            if d.letters.lookup(key) is .Some(m) { mask = m } else {
+                if p.outline(mut d, w, g.id, slant) is .Some(path) {
+                    if looks.list.letter(path, looks.geom.Affine { a: seen, d: -seen, e: part / 4.0 }, d.curves[light].view_of()[0..reach]) is .Some(l) { mask = d.l.keep_mask(l.x, l.y, l.w, l.h, l.cover.view_of()) ?? NOTHING }
+                }
+                d.letters.insert(key, mask)
+            }
+            if mask != NOTHING { d.l.mask(mask, whole.to_i32(), (base - std.f32.round(g.y * seen)).to_i32(), plain(ink)) }
+        } else if p.outline(mut d, w, g.id, slant) is .Some(path) {
+            d.l.place = s.m.after(looks.geom.Affine { a: size, d: -size, e: gx, f: y - g.y * t.size })
+            d.l.fill_path(path, plain(ink))
+        }
+    }
+}
+
+/// The outline of a letter in parts of its size; upwards counts above nothing.
+fn Page.outline(mut p: Page, mut d: Draw, w: looks.letters.Word, id: u32, slant: bool) -> Option<looks.path.Path> needs { looks.letters.Letters } {
+    if d.numbers.len() < 1024 { d.numbers = Vec.filled(1024, 0.0) }
+    let font = p.f.faces[w.face.to_u64()].id
+    let n = looks.letters.Letters.outline(font, w.weight, w.size, id, mut d.numbers)
+    if n > d.numbers.len() {
+        if n > 1048576 { return .None }
+        d.numbers = Vec.filled(n, 0.0)
+        n = std.num.min(looks.letters.Letters.outline(font, w.weight, w.size, id, mut d.numbers), n)
+    }
+    if n == 0 { return .None }
+    let path = looks.path.Path {}
+    let v = d.numbers.view_of()
+    let i: u64 = 0
+    while i < n {
+        let kind = v[i].to_u32()
+        let need: u64 = if kind == 1 || kind == 2 { 2 } else if kind == 3 { 4 } else if kind == 4 { 6 } else { 0 }
+        if i + need >= n && need > 0 { break }
+        match kind {
+            1 => path.start(v[i + 1], v[i + 2])
+            2 => path.line(v[i + 1], v[i + 2])
+            3 => path.steps.push(.Quad { ax: v[i + 1], ay: v[i + 2], x: v[i + 3], y: v[i + 4] })
+            4 => path.steps.push(.Cubic { ax: v[i + 1], ay: v[i + 2], bx: v[i + 3], by: v[i + 4], x: v[i + 5], y: v[i + 6] })
+            _ => {}
+        }
+        i += need + 1
+    }
+    // Weights and slants that a font does not have are made.
+    if w.bold { path = path.grown(0.006, 0.006) }
+    if slant { for k in 0u64..path.steps.len() { path.steps[k] = path.steps[k].moved(looks.geom.Affine { c: 0.25 }) } }
+    .Some(path)
+}

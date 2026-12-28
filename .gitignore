@@ -3,3 +3,7 @@ results/
 node_modules/
 __pycache__/
 .DS_Store
+engine-out/
+engine-target/
+engine.tar.gz
+source.tar.gz

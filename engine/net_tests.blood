@@ -1,0 +1,103 @@
+namespace owl.net
+
+priv fn empty() -> Net { Net {} }
+
+test "cookies go only where they belong" {
+    let n = empty()
+    let a = "https://www.example.com/shop/cart"
+    n.keep(a, "id=1; Path=/shop; Secure", 100)
+    n.keep(a, "all=2; Domain=example.com; Path=/", 100)
+    n.keep(a, "bad=3; Domain=com", 100)
+    n.keep(a, "other=4; Domain=evil.example", 100)
+    n.keep("https://me.github.io/", "wide=5; Domain=.GitHub.io", 100)
+    n.keep(a, "old=6; Max-Age=10; Path=/", 100)
+    assert n.cookies(a, "", false, 105) == "id=1; all=2; old=6"
+    assert n.cookies(a, "", false, 200) == "id=1; all=2"
+    assert n.cookies("http://www.example.com/shop/", "", false, 200) == "all=2"
+    assert n.cookies("https://example.com/", "", false, 200) == "all=2"
+    assert n.cookies("https://www.example.com/shopping", "", false, 200) == "all=2"
+    assert n.cookies("https://you.github.io/", "", false, 200) == "" && n.cookies("https://evil.example/", "", false, 200) == ""
+}
+
+test "another site does not get to use cookies that are not meant for it" {
+    let n = empty()
+    let a = "https://bank.example/"
+    n.keep(a, "strict=1; SameSite=Strict; Secure", 1)
+    n.keep(a, "lax=1; SameSite=Lax; Secure", 1)
+    n.keep(a, "plain=1; Secure", 1)
+    n.keep(a, "none=1; SameSite=None; Secure", 1)
+    assert n.cookies(a, "https://bank.example/x", true, 2) == "strict=1; lax=1; plain=1; none=1"
+    assert n.cookies(a, "https://evil.example/", false, 2) == "lax=1; plain=1; none=1"
+    assert n.cookies(a, "https://evil.example/", true, 2) == "none=1"
+}
+
+priv fn got(b: Vec<u8>, how: str) -> str { std.text.from_utf8_lossy(unpack(b, how) catch { Failed { text, .. } => return "! $text" }) }
+
+test "packed answers" {
+    assert got(std.compress.gzip.compress("hello"), "gzip") == "hello"
+    assert got(std.compress.deflate.deflate_zlib("hello"), "deflate") == "hello"
+    assert got(std.compress.deflate.deflate("hello"), "deflate") == "hello"
+    assert got(b"\x0b\x02\x80hello\x03", "br") == "hello"
+    assert got(b"nonsense", "gzip").starts_with("!") && got(b"x", "zstd").starts_with("!")
+}
+
+test "a small answer that unpacks to very much is refused" {
+    let zeros: Vec<u8> = Vec.filled(17_000_000, 0)
+    assert got(std.compress.gzip.compress_level(zeros, 1), "gzip").contains("larger than")
+}
+
+test "a value cannot become a header of its own" {
+    let r = owl.wire.Request { url: "https://a.example/", refuse_local: true, most: 1, first: 1, total: 1 }
+    assert r.set("Cookie", "a=1; b=ü") && !r.set("Cookie", "a=1\nX: y") && !r.set("Cookie", "a\r") && !r.set("Cookie", "a\0")
+    assert r.head == "Cookie: a=1; b=ü\n"
+}
+
+test "cookies have room, and a neighbour cannot push others out" {
+    let n = empty()
+    let a = "https://bank.example.com/"
+    for i in 0..9 { n.keep("https://other.example.com/", "big$i=${std.text.from_utf8_lossy(Vec.filled<u8>(3000, 'x'))}; Domain=example.com; Path=/", 1) }
+    n.keep(a, "session=1; Path=/", 2)
+    let c = n.cookies(a, "", false, 3)
+    assert c.contains("session=1") && c.contains("big0=") && c.len() > 9000 && c.len() <= COOKIES
+}
+
+priv fn to(n: Net, url: str) -> str { n.safer(url, "", 10) }
+
+test "who asked for encryption gets it" {
+    let n = empty()
+    n.secure("http://a.example/", "max-age=100", 1)
+    n.secure("https://localhost/", "max-age=100", 1)
+    n.secure("https://127.0.0.1/", "max-age=100", 1)
+    assert n.safe.len() == 0
+    n.secure("https://a.example/", "max-age=100", 1)
+    n.secure("https://b.example/", "Max-Age=\"100\" ; includeSubDomains; preload", 1)
+    assert to(n, "http://a.example/x?y") == "https://a.example/x?y" && to(n, "http://a.example:8080/") == "https://a.example:8080/"
+    assert to(n, "http://www.a.example/") == "http://www.a.example/" && to(n, "http://www.b.example/") == "https://www.b.example/" && to(n, "http://xb.example/") == "http://xb.example/"
+    assert n.safer("http://a.example/", "", 200) == "http://a.example/"
+    n.secure("https://a.example/", "max-age=0", 1)
+    n.secure("https://b.example/", "nonsense", 1)
+    assert to(n, "http://a.example/") == "http://a.example/" && to(n, "http://b.example/") == "https://b.example/"
+}
+
+test "a secure cookie shows that a website has encryption" {
+    let n = empty()
+    n.keep("https://c.example/", "id=1; Secure", 1)
+    assert n.safer("http://c.example/x", "", 2) == "https://c.example/x" && n.safer("http://c.example:8080/", "", 2) == "http://c.example:8080/" && n.safer("http://www.c.example/", "", 2) == "http://www.c.example/"
+    // It leads there itself.
+    assert n.safer("http://c.example/x", "https://c.example/", 2) == "http://c.example/x" && n.safer("http://c.example/x", "https://evil.example/", 2) == "https://c.example/x"
+}
+
+test "a tab in a cookie does no harm" {
+    let r = owl.wire.Request { url: "https://a.example/", refuse_local: true, most: 1, first: 1, total: 1 }
+    assert r.set("Cookie", "a=x\ty")
+}
+
+test "what a page wants to be told about it" {
+    let a = "https://a.example/one?secret=1#x"
+    assert refer(a, "https://a.example/two", "") == "https://a.example/one?secret=1" && refer(a, "https://b.example/", "") == "https://a.example/" && refer(a, "http://a.example/", "") == ""
+    for to in ["https://a.example/two", "https://b.example/"] { assert refer(a, to, "no-referrer") == "" && refer(a, to, "origin") == "https://a.example/" }
+    assert refer(a, "https://b.example/", "same-origin") == "" && refer(a, "https://b.example/", "unsafe-url") == "https://a.example/"
+    let kept = parted(source("https://a.example/x", "no-referrer"))
+    assert kept.0 == "https://a.example/x" && kept.1 == "no-referrer" && source("https://a.example/x", "unsafe-url") == "https://a.example/x" && parted("").0 == ""
+    assert policy_of("no-referrer, new-word", "origin") == "no-referrer" && policy_of("origin no-referrer", "") == ""
+}

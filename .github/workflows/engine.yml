@@ -1,0 +1,80 @@
+# Builds the engine in engine/ and runs its own checks on Macs of GitHub, which are free for public repositories. It changes nothing in
+# the repository and needs no secrets. A change can be tried without being committed: it is given as `patch`.
+name: Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: "Groups with spaces between: page look net 3d unit; empty for all"
+        default: ''
+        type: string
+      note:
+        description: What this run is for
+        default: ''
+        type: string
+      patch:
+        description: A change to engine/ that is only tried here (git diff, gzip, base64)
+        default: ''
+        type: string
+
+run-name: "Engine: ${{ inputs.note || 'all checks' }}"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - name: Stop unless the repository is public
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote -q "https://github.com/$GITHUB_REPOSITORY" > /dev/null
+      - id: plan
+        env:
+          CHECKS: ${{ inputs.checks }}
+        run: |
+          case "$CHECKS" in *[!a-z0-9\ ]*) echo "checks: only names with spaces"; exit 1;; esac
+          echo "groups=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:] or ["page","look","net","3d","unit"]))' $CHECKS)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/engine
+        with:
+          patch: ${{ inputs.patch }}
+      - run: tar czf source.tar.gz engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: |
+            engine.tar.gz
+            source.tar.gz
+          retention-days: 3
+
+  check:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.build.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine
+      - run: rm -rf engine; tar xzf source.tar.gz; tar xzf engine.tar.gz
+      - name: Check
+        run: bash engine/checks/group.sh ${{ matrix.group }} engine-out results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: checks-${{ matrix.group }}
+          path: results
+          retention-days: 14

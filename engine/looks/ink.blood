@@ -1,0 +1,282 @@
+/// What shapes are filled with: colours, gradients, pictures.
+namespace looks.ink
+
+/// A gradient has no more colours.
+pub const MOST_STOPS: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// From one place to another.
+    Line { x0: f32, y0: f32, x1: f32, y1: f32 }
+    /// From the middle outwards; the last colour stands on the ellipse with these half sides.
+    Round { x: f32, y: f32, rx: f32, ry: f32 }
+    /// Around the middle, clockwise from `start` degrees; 0 is up.
+    Around { x: f32, y: f32, start: f32 }
+}
+
+/// A colour, and where it stands: 0 to 1 along the way or beyond.
+@derive(Copy, Eq, Show)
+pub struct Stop { pub at: f32, pub color: looks.pixels.Color }
+
+/// Colours that go over into each other. The stops never fall.
+pub struct Gradient { pub way: Way, pub stops: Vec<Stop>, pub repeats: bool = false }
+
+/// How a picture lies: one unit for each of its points, moved by `place`. It is repeated across and down
+/// where asked; elsewhere its edge goes on.
+@derive(Copy)
+pub struct Lie { pub place: looks.geom.Affine, pub across: bool = false, pub down: bool = false, pub alpha: f32 = 1.0 }
+
+/// What fills a mark; the numbers are places in `Inks`.
+@derive(Copy)
+pub enum Fill { Color(u32), Wash(u32), Tile(u32) }
+
+/// A place on the way, and the colour there: its four parts, multiplied, 0 to 255.
+@derive(Copy)
+priv struct Mark { at: f32, color: simd<f32, 4> }
+
+priv struct Wash { way: Way, back: looks.geom.Affine, marks: Vec<Mark>, repeats: bool, is_opaque: bool }
+
+@derive(Copy)
+priv struct Tile {
+    picture: u32
+    back: looks.geom.Affine
+    across: bool
+    down: bool
+    alpha: u32
+    /// Its points lie exactly on those of the picture: where the first one is.
+    exact: Option<(i32, i32)>
+    is_opaque: bool
+}
+
+/// A picture made smaller: from which one, its size, and its number.
+@derive(Copy)
+priv struct Small { from: u32, w: u64, h: u64, number: u32 }
+
+pub struct Inks {
+    washes: Vec<Wash> = []
+    tiles: Vec<Tile> = []
+    pub pictures: Vec<looks.pixels.Pixels> = []
+    /// Which of them stay when the list is emptied, and numbers that are free.
+    stays: Vec<bool> = []
+    free: Vec<u32> = []
+    small: Vec<Small> = []
+    /// Points of all pictures made smaller.
+    made: u64 = 0
+}
+
+/// Points that all pictures made smaller may have together; more are drawn from the large ones.
+const MOST_MADE: u64 = 33554432
+
+/// Forgets the gradients and pictures of the last list, but not the pictures that stay.
+pub fn Inks.clear(mut k: Inks) {
+    k.washes.clear()
+    k.tiles.clear()
+    for i in 0u64..k.pictures.len() { if !k.stays[i] && k.pictures[i].w != 0 { k.drop(i.to_u32()) } }
+    k.small.clear()
+    k.made = 0
+}
+
+/// Takes a picture and gives its number.
+pub fn Inks.put(mut k: Inks, move p: looks.pixels.Pixels, stays: bool) -> u32 {
+    if k.free.try_pop() is .Some(n) { k.pictures[n.to_u64()] = p; k.stays[n.to_u64()] = stays; return n }
+    k.pictures.push(move p)
+    k.stays.push(stays)
+    (k.pictures.len() - 1).to_u32()
+}
+
+/// How much longer a point of this takes than one of a plain colour, about.
+pub fn Inks.cost(k: Inks, f: Fill) -> u64 {
+    match f {
+        .Color(_) => 0
+        .Wash(i) => match k.washes[i.to_u64()].way { .Around { .. } => 100, _ => 8 }
+        .Tile(_) => 4
+    }
+}
+
+/// Gives a picture back. Its number means nothing after that; no mark may use it.
+pub fn Inks.drop(mut k: Inks, n: u32) {
+    let i = n.to_u64()
+    if i >= k.pictures.len() || k.pictures[i].w == 0 { return }
+    k.pictures[i] = looks.pixels.Pixels { w: 0, h: 0, data: [], is_opaque: false }
+    k.stays[i] = false
+    k.free.push(n)
+}
+
+pub fn Inks.is_opaque(k: Inks, f: Fill) -> bool {
+    match f {
+        .Color(c) => c >> 24 == 255
+        .Wash(i) => k.washes[i.to_u64()].is_opaque
+        .Tile(i) => k.tiles[i.to_u64()].is_opaque
+    }
+}
+
+priv fn lit(c: looks.pixels.Color, alpha: f32) -> simd<f32, 4> {
+    let a = c.a.to_f32() * alpha
+    let k = a / 255.0
+    std.simd.f32x4.from_array([c.r.to_f32() * k, c.g.to_f32() * k, c.b.to_f32() * k, a])
+}
+
+@inline
+priv fn packed(v: simd<f32, 4>) -> u32 {
+    let c = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.add(v, std.simd.f32x4.splat(0.5))))
+    c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24
+}
+
+/// Takes a gradient that `place` puts into the picture. None if there is nothing to see.
+pub fn Inks.gradient(mut k: Inks, g: Gradient, place: looks.geom.Affine, fade: f32) -> Option<Fill> {
+    let alpha = if fade > 0.0 { std.f32.min(fade, 1.0) } else { 0.0 }
+    let n = g.stops.len()
+    if n == 0 || n > MOST_STOPS || alpha == 0.0 { return .None }
+    let marks: Vec<Mark> = Vec.with_capacity(n)
+    let (last, opaque) = (-std.f32.MAX, alpha == 1.0)
+    for s in g.stops {
+        if !(s.at >= last) || !std.f32.is_finite(s.at) { return .None }
+        last = s.at
+        opaque = opaque && s.color.a == 255
+        marks.push(Mark { at: s.at, color: lit(s.color, alpha) })
+    }
+    let is_flat = match g.way {
+        .Line { x0, y0, x1, y1 } => !(std.f32.hypot(x1 - x0, y1 - y0) > 0.000001)
+        .Round { rx, ry, .. } => !(rx > 0.0 && ry > 0.0)
+        .Around { .. } => false
+    }
+    let end = Fill.Color(packed(marks[n - 1].color))
+    let .Some(back) = place.back() else { return .Some(end) }
+    if n == 1 || is_flat || (g.repeats && !(marks[n - 1].at - marks[0].at > 0.000001)) { return .Some(end) }
+    k.washes.push(Wash { way: g.way, back, marks, repeats: g.repeats, is_opaque: opaque })
+    .Some(.Wash((k.washes.len() - 1).to_u32()))
+}
+
+/// Takes the picture with number `picture`.
+pub fn Inks.picture(mut k: Inks, picture: u32, lie: Lie) -> Option<Fill> {
+    if picture.to_u64() >= k.pictures.len() || k.pictures[picture.to_u64()].w == 0 || !lie.place.is_sound() { return .None }
+    let alpha = (std.f32.clamp(lie.alpha, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    if alpha == 0 { return .None }
+    let (number, m) = (picture, lie.place)
+    let (w, h) = (k.pictures[picture.to_u64()].w, k.pictures[picture.to_u64()].h)
+    // Drawn much smaller than it is: made smaller first, or points between would be lost.
+    let (kx, ky) = (std.f32.hypot(m.a, m.b), std.f32.hypot(m.c, m.d))
+    if kx < 0.6 || ky < 0.6 {
+        let sw = if kx < 0.6 { std.num.clamp(std.f32.round(w.to_f32() * kx).to_u64(), 1, w) } else { w }
+        let sh = if ky < 0.6 { std.num.clamp(std.f32.round(h.to_f32() * ky).to_u64(), 1, h) } else { h }
+        for s in k.small { if s.from == picture && s.w == sw && s.h == sh { number = s.number; break } }
+        if number == picture && k.made + sw * sh <= MOST_MADE {
+            k.made += sw * sh
+            let small = k.pictures[picture.to_u64()].smaller(sw, sh)
+            number = k.put(move small, false)
+            k.small.push(Small { from: picture, w: sw, h: sh, number })
+        }
+        if number != picture { m = m.after(looks.geom.Affine.scale(w.to_f32() / sw.to_f32(), h.to_f32() / sh.to_f32())) }
+    }
+    let .Some(b) = m.back() else { return .None }
+    let near = std.f32.abs(b.a - 1.0) < 0.001 && std.f32.abs(b.d - 1.0) < 0.001 && b.b == 0.0 && b.c == 0.0
+    let near = near && std.f32.abs(b.e - std.f32.round(b.e)) < 0.001 && std.f32.abs(b.f - std.f32.round(b.f)) < 0.001
+    let near = near && std.f32.abs(b.e) < looks.geom.FAR && std.f32.abs(b.f) < looks.geom.FAR
+    let exact: Option<(i32, i32)> = if near { .Some((std.f32.round(b.e).to_i32(), std.f32.round(b.f).to_i32())) } else { .None }
+    let is_opaque = alpha == 255 && k.pictures[number.to_u64()].is_opaque
+    k.tiles.push(Tile { picture: number, back: b, across: lie.across, down: lie.down, alpha, exact, is_opaque })
+    .Some(.Tile((k.tiles.len() - 1).to_u32()))
+}
+
+/// The colours of a row that starts at `x`, `y`.
+pub fn Inks.row(k: Inks, f: Fill, x: i32, y: i32, mut out: [u32]) {
+    match f {
+        .Color(c) => std.slice.fill(mut out, c)
+        .Wash(i) => wash(k.washes[i.to_u64()], x, y, mut out)
+        .Tile(i) => { let t = k.tiles[i.to_u64()]; tile(t, k.pictures[t.picture.to_u64()], x, y, mut out) }
+    }
+}
+
+/// The colour at `at`; `near` is the mark before the last one asked for, for neighbours mostly lie between the same two.
+@inline
+priv fn pick(w: Wash, at: f32, mut near: u64) -> u32 {
+    let n = w.marks.len()
+    let (first, last) = (w.marks[0].at, w.marks[n - 1].at)
+    let t = if w.repeats { first + std.f32.rem_euclid(at - first, last - first) } else { at }
+    if !(t >= first) { return packed(w.marks[0].color) }
+    if t >= last { return packed(w.marks[n - 1].color) }
+    if !(near + 1 < n && w.marks[near].at <= t && t < w.marks[near + 1].at) {
+        let (low, high) = (0u64, n - 1)
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if w.marks[mid].at <= t { low = mid } else { high = mid }
+        }
+        near = low
+    }
+    let (a, b) = (w.marks[near], w.marks[near + 1])
+    let f = std.simd.f32x4.splat((t - a.at) / (b.at - a.at))
+    packed(std.simd.f32x4.fma(std.simd.f32x4.sub(b.color, a.color), f, a.color))
+}
+
+priv fn wash(w: Wash, x: i32, y: i32, mut out: [u32]) {
+    let m = w.back
+    let s = m.at(x.to_f32() + 0.5, y.to_f32() + 0.5)
+    let near: u64 = 0
+    match w.way {
+        .Line { x0, y0, x1, y1 } => {
+            let (dx, dy) = (x1 - x0, y1 - y0)
+            let l = dx * dx + dy * dy
+            let t = ((s.x - x0) * dx + (s.y - y0) * dy) / l
+            let step = (m.a * dx + m.b * dy) / l
+            if std.f32.abs(step) * out.len().to_f32() <= 0.00001 {
+                std.slice.fill(mut out, pick(w, t, mut near))
+                return
+            }
+            for i in 0..out.len() { out[i] = pick(w, t + step * i.to_f32(), mut near) }
+        }
+        .Round { x: mx, y: my, rx, ry } => {
+            let (px, py, sx, sy) = ((s.x - mx) / rx, (s.y - my) / ry, m.a / rx, m.b / ry)
+            for i in 0..out.len() {
+                let (u, v) = (px + sx * i.to_f32(), py + sy * i.to_f32())
+                out[i] = pick(w, std.f32.sqrt(u * u + v * v), mut near)
+            }
+        }
+        .Around { x: mx, y: my, start } => {
+            for i in 0..out.len() {
+                let (u, v) = (s.x + m.a * i.to_f32() - mx, s.y + m.b * i.to_f32() - my)
+                let t = (std.f32.atan2(u, -v) * 180.0 / std.f32.PI - start) / 360.0
+                out[i] = pick(w, std.f32.rem_euclid(t, 1.0), mut near)
+            }
+        }
+    }
+}
+
+@inline
+priv fn wrap(v: i32, n: i32, again: bool) -> u64 {
+    if again { let r = v % n; (if r < 0 { r + n } else { r }).to_u64() } else { std.num.clamp(v, 0, n - 1).to_u64() }
+}
+
+/// Two neighbours of a place, and how near it is to the second, in 256 parts.
+@inline
+priv fn split(v: f32, n: i32, again: bool) -> (u64, u64, u32) {
+    let u = if again { std.f32.rem_euclid(v - 0.5, n.to_f32()) } else { std.f32.clamp(v - 0.5, -1.0, n.to_f32()) }
+    let f = std.f32.floor(u)
+    let i = f.to_i32()
+    (wrap(i, n, again), wrap(i + 1, n, again), std.num.min(((u - f) * 256.0).to_u32(), 255))
+}
+
+priv fn tile(t: Tile, p: looks.pixels.Pixels, x: i32, y: i32, mut out: [u32]) {
+    let (w, h, n) = (p.w.to_i32(), p.h.to_i32(), out.len())
+    let all = p.data.view_of()
+    if t.exact is .Some(d) {
+        let at = wrap(y + d.1, h, t.down) * p.w
+        let from = all[at..at + p.w]
+        let left = x + d.0
+        if left >= 0 && left.to_u64() + n <= p.w {
+            std.slice.copy_from(mut out, from[left.to_u64()..left.to_u64() + n])
+        } else {
+            for i in 0..n { out[i] = from[wrap(left + i.to_i32(), w, t.across)] }
+        }
+    } else {
+        let m = t.back
+        let s = m.at(x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let rows = split(s.y, h, t.down)
+        for i in 0..n {
+            if m.b != 0.0 { rows = split(s.y + m.b * i.to_f32(), h, t.down) }
+            let c = split(s.x + m.a * i.to_f32(), w, t.across)
+            let (r0, r1) = (rows.0 * p.w, rows.1 * p.w)
+            out[i] = looks.pixels.between(looks.pixels.between(all[r0 + c.0], all[r0 + c.1], c.2), looks.pixels.between(all[r1 + c.0], all[r1 + c.1], c.2), rows.2)
+        }
+    }
+    if t.alpha < 255 { for i in 0..n { out[i] = looks.pixels.fade(out[i], t.alpha) } }
+}

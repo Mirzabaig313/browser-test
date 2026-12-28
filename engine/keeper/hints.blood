@@ -1,0 +1,305 @@
+/// Reads the page while it arrives and finds the scripts that it will ask for, so that they come at the same time as the page and not after it.
+///
+/// This is no parser: what it misses is asked for a little later by the page itself, and what it finds too much was asked for in vain. What the
+/// page's own policy (CSP) forbids, or what is not clear in it, is not asked for ahead.
+namespace owl.keeper.hints
+
+/// Files for one page, and letters of one tag.
+pub const MOST: u64 = 60
+const TAG: u64 = 16_384
+
+/// `gate`: the policies that stand before it in the page. `Data`: `rel=preload as=fetch`, what `fetch` will ask for. `Policy`: what requests may say about this page, from here on.
+pub enum Hint {
+    Script { at: owl.keeper.place.Place, cors: bool, include: bool, gate: owl.keeper.policy.Gate }
+    Data { at: owl.keeper.place.Place, include: bool, gate: owl.keeper.policy.Gate }
+    Connect(owl.keeper.place.Place)
+    Policy(str)
+}
+
+/// Tags of a page that are looked at, whether something is asked for or not.
+const TAGS: u64 = 1000
+priv fn is_space(b: u8) -> bool { owl.keeper.policy.is_space(b) }
+priv fn words(s: str) -> Vec<str> { owl.keeper.policy.words(s) }
+
+pub struct Hints {
+    page: owl.keeper.place.Place
+    base: owl.keeper.place.Place
+    csp: Vec<owl.keeper.policy.Csp> = []
+    left: Vec<u8> = []
+    /// Text up to this end tag is no HTML.
+    until: str = ""
+    templates: u64 = 0
+    has_base: bool = false
+    found: u64 = 0
+    looked: u64 = 0
+    pub off: bool = false
+    /// Only the policies in the page are looked for.
+    only: bool = false
+    /// A script of the page says that it draws in 3D: a file of three.js, an address for it in the import map, or a question for the card. Then the
+    /// page is opened with the card at once, and not a second time. Rarely wrong; most 3D hides in larger files and is not seen here.
+    pub draws: bool = false
+    /// Then also the scripts so far: a policy counts from where it stands.
+    before: Vec<str> = []
+}
+/// Scripts before a policy that are remembered. Any more are held against it.
+const BEFORE: u64 = 200
+
+/// `policies`: the headers `content-security-policy` of the page.
+pub fn start(page: owl.keeper.place.Place, policies: Vec<str>) -> Hints {
+    let h = Hints { base: page.clone(), page: page.clone() }
+    for p in policies { owl.keeper.policy.read(p, false, mut h.csp) }
+    h
+}
+
+/// What requests of the page that were found here are held against.
+pub fn Hints.gate(h: Hints, what: owl.keeper.policy.What) -> owl.keeper.policy.Gate { owl.keeper.policy.gate(h.csp, what, h.page) }
+
+/// All policies of a document that is there as a whole: of its headers, and of the `meta` in its head as it was sent. What a script puts there
+/// later is not seen.
+pub fn policies(page: owl.keeper.place.Place, headers: Vec<str>, body: [u8]) -> Vec<owl.keeper.policy.Csp> {
+    let h = start(page, headers)
+    if names_policy(body) { h.only = true; let _ = h.feed(body) }
+    h.csp.clone()
+}
+pub fn names_policy(t: [u8]) -> bool {
+    let name = "content-security-policy"
+    let i: u64 = 0
+    while i + name.len() <= t.len() {
+        i = std.bytes.find_byte(t, i, t.len(), '-')
+        // The first line in the name stands after seven letters.
+        if i >= 7 && i - 7 + name.len() <= t.len() && std.bytes.eq_ignore_ascii_case(t, i - 7, i - 7 + name.len(), name) { return true }
+        i += 1
+    }
+    false
+}
+
+/// An attribute of a tag, with its name in small letters.
+struct Attribute { name: str, value: str }
+struct Tag { all: Vec<Attribute>, end: u64 }
+
+priv fn skip(t: [u8], from: u64, stop: u8 -> bool) -> Option<u64> {
+    let i = from
+    while i < t.len() { if stop(t[i]) { return .Some(i) }; i += 1 }
+    .None
+}
+
+/// The attributes of a tag and where it ends, from `from` on. `.None`: it has not ended yet.
+priv fn attributes(t: [u8], from: u64) -> Option<Tag> {
+    let all: Vec<Attribute> = []
+    let i = from
+    loop {
+        i = skip(t, i, { b => !is_space(b) && b != '/' })?
+        if t[i] == '>' { return .Some(Tag { all, end: i + 1 }) }
+        // A `=` at the beginning belongs to the name.
+        let end = skip(t, if t[i] == '=' { i + 1 } else { i }, { b => is_space(b) || b == '/' || b == '>' || b == '=' })?
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(t[i..end]))
+        i = skip(t, end, { b => !is_space(b) })?
+        let value = ""
+        if t[i] == '=' {
+            i = skip(t, i + 1, { b => !is_space(b) })?
+            let q = t[i]
+            let (a, z) = if q == '"' || q == '\'' { (i + 1, skip(t, i + 1, { b => b == q })?) } else { (i, skip(t, i, { b => is_space(b) || b == '>' })?) }
+            value = plain(std.text.from_utf8_lossy(t[a..z]))
+            i = if q == '"' || q == '\'' { z + 1 } else { z }
+        }
+        if all.len() < 40 && !all.any({ a => a.name == name }) { all.push(Attribute { name, value }) }
+    }
+}
+
+/// The few names of letters that addresses and policies are written with. With another one the address is wrong, and asked for in vain.
+priv fn plain(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = s.clone()
+    for p in [("&#38;", "&"), ("&#x26;", "&"), ("&#x2F;", "/"), ("&#x2f;", "/"), ("&#47;", "/"), ("&#39;", "'"), ("&#x27;", "'"), ("&quot;", "\""), ("&amp;", "&")] { out = out.replace(p.0, p.1) }
+    out
+}
+
+/// Is this address a file of a library that draws in 3D, by its name?
+pub fn is_3d(url: str) -> bool {
+    if is_three(url) { return true }
+    let path = "/${url[0..url.find("?") ?? url.len()]}"
+    let name = path[(path.rfind("/") ?? 0) + 1..path.len()].clone()
+    let end: u64 = if name.ends_with(".js") { 3 } else if name.ends_with(".mjs") { 4 } else { return false }
+    // Its own file is only called `dist.min.js`, in a folder with its name.
+    if path.contains("/deck.gl@") || path.contains("/deck.gl/") || path.contains("/@deck.gl/") { return true }
+    let name = name[0..name.len() - end].clone()
+    if name.ends_with(".min") { name = name[0..name.len() - 4].clone() }
+    for kind in ["babylon", "playcanvas", "deck.gl", "maplibre-gl", "mapbox-gl", "pixi"] {
+        if !name.starts_with(kind) { continue }
+        let rest = name[kind.len()..name.len()].clone()
+        for x in ["", ".min", ".max", ".module", ".prf", ".dbg", "-dev", "-csp", "-unminified", "-legacy", "-stable"] { if rest == x { return true } }
+        // The sum of a tool that builds websites. Without a number in it, it may be any word.
+        return (rest.starts_with("-") || rest.starts_with(".")) && rest.len() >= 7 && rest.len() <= 24 && std.bytes.of_str(rest).any({ b => b >= '0' && b <= '9' })
+    }
+    false
+}
+
+/// Is this address a file of three.js, by its name? Tools that build websites put a sum behind it: `three.module-f6sjagar.js`.
+pub fn is_three(url: str) -> bool {
+    let path = "/${url[0..url.find("?") ?? url.len()]}"
+    let name = path[(path.rfind("/") ?? 0) + 1..path.len()].clone()
+    if !name.ends_with(".js") { return false }
+    let name = name[0..name.len() - 3].clone()
+    for kind in ["three.module", "three.core", "three.webgpu", "three"] {
+        if !name.starts_with(kind) { continue }
+        let rest = name[kind.len()..name.len()].clone()
+        if rest == "" || rest == ".min" { return true }
+        if kind == "three" { return false }
+        if rest.starts_with(".min") { rest = rest[4..rest.len()].clone() }
+        return (rest.starts_with("-") || rest.starts_with(".")) && rest.len() >= 7 && rest.len() <= 40
+    }
+    false
+}
+
+/// Does the text of a script say that it draws in 3D? Only the ways in which people write it by hand.
+priv fn says_3d(t: [u8]) -> bool {
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t[i]
+        if b == '"' && std.bytes.starts_with(t[i..t.len()], b"\"three\"") {
+            // A key of an import map: a colon follows.
+            if skip(t, i + 7, { b => !is_space(b) }) is .Some(j) { if t[j] == ':' { return true } }
+        }
+        if b == 'g' && std.bytes.starts_with(t[i..t.len()], b"getContext(") {
+            if skip(t, i + 11, { b => !is_space(b) && b != '"' && b != '\'' }) is .Some(j) {
+                let r = t[j..t.len()]
+                if std.bytes.starts_with(r, b"webgl") || std.bytes.starts_with(r, b"experimental-webgl") { return true }
+            }
+        }
+        if b == 'n' && std.bytes.starts_with(t[i..t.len()], b"navigator.gpu") { return true }
+        i += 1
+    }
+    false
+}
+
+/// Takes the next piece of the page.
+pub fn Hints.feed(mut h: Hints, more: [u8]) -> Vec<Hint> {
+    let out: Vec<Hint> = []
+    if h.off { return out }
+    h.left.push_bytes(more)
+    let text: Vec<u8> = []
+    std.mem.swap(mut text, mut h.left)
+    let at: u64 = 0
+    while h.step(text.view_of()[at..text.len()], mut out) is .Some(used) {
+        at += used
+        if h.found >= MOST || h.off { h.off = true; return out }
+    }
+    // A tag that never ends is none.
+    if text.len() - at > TAG { h.off = true; return out }
+    text.drop_front(at)
+    h.left = text
+    out
+}
+
+/// Goes on by one tag or one piece of text. `.None`: more is needed.
+priv fn Hints.step(mut h: Hints, t: [u8], mut out: Vec<Hint>) -> Option<u64> {
+    if h.until.len() > 0 {
+        let n = h.until.len()
+        if t.len() < n { return .None }
+        let i: u64 = 0
+        while i + n <= t.len() {
+            if (t[i] == '<' || t[i] == '-') && std.bytes.eq_ignore_ascii_case(t, i, i + n, h.until) {
+                let is_tag = h.until.starts_with("<")
+                if h.until == "</script" && says_3d(t[0..i]) { h.draws = true }
+                h.until = ""
+                // An end tag is read like any other. The end of a comment is over.
+                return .Some(if is_tag { i } else { i + n })
+            }
+            i += 1
+        }
+        // Only what could be the beginning of the end has to stay. A word at the edge of two pieces is not seen.
+        if h.until == "</script" && says_3d(t) { h.draws = true }
+        return .Some(t.len() - n + 1)
+    }
+    if t.len() == 0 { return .None }
+    let open = std.bytes.find_byte(t, 0, t.len(), '<')
+    if open > 0 { return .Some(open) }
+    if t.len() < 4 { return .None }
+    if std.bytes.starts_with(t, b"<!--") { h.until = "-->"; return .Some(2) }
+    let close = t[1] == '/'
+    let from: u64 = if close { 2 } else { 1 }
+    if !std.text.is_ascii_alpha(t[from]) { return .Some(1) }
+    let to = skip(t, from, { b => is_space(b) || b == '>' || b == '/' })?
+    let tag = attributes(t, to)?
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(t[from..to]))
+    if h.only && (if close { name == "head" } else { name == "body" }) { h.off = true; return .Some(tag.end) }
+    if close {
+        if name == "template" && h.templates > 0 { h.templates -= 1 }
+        return .Some(tag.end)
+    }
+    match name {
+        // What is in them is text. `noscript` is, too, for whoever runs scripts.
+        "script" | "style" | "title" | "textarea" | "noscript" | "iframe" | "xmp" | "noembed" | "noframes" => h.until = "</$name"
+        "template" => h.templates += 1
+        "plaintext" => h.off = true
+        _ => ()
+    }
+    if h.templates == 0 && h.look(name, tag.all) is .Some(x) { h.found += 1; out.push(x.clone()) }
+    .Some(tag.end)
+}
+
+priv fn get(all: Vec<Attribute>, name: str) -> Option<str> { for a in all { if a.name == name { return .Some(a.value.clone()) } }; .None }
+
+priv fn Hints.address(h: Hints, all: Vec<Attribute>, name: str) -> Option<owl.keeper.place.Place> {
+    let v = get(all, name)?.trim()
+    // Other letters would have to be written in the encoding of the page.
+    if v.len() == 0 || !std.text.is_ascii(v) { return .None }
+    let p = h.base.join(v) catch { _ => return .None }
+    if p.is_web() { .Some(p) } else { .None }
+}
+/// What counts for a script at this place of the page.
+priv fn Hints.script_gate(h: Hints, all: Vec<Attribute>) -> owl.keeper.policy.Gate { let g = h.gate(.Script); g.nonce = get(all, "nonce") ?? ""; g }
+priv fn Hints.script(mut h: Hints, all: Vec<Attribute>, name: str) -> Option<owl.keeper.place.Place> {
+    let p = h.address(all, name)?
+    h.looked += 1
+    if h.looked > TAGS { h.off = true; return .None }
+    if h.script_gate(all).refuses(p, false) { return .None }
+    .Some(p)
+}
+
+priv fn Hints.look(mut h: Hints, name: str, all: Vec<Attribute>) -> Option<Hint> {
+    if h.only && name == "script" { if h.before.len() < BEFORE { h.before.push(h.address(all, "src")?.whole()) }; return .None }
+    if h.only && name != "meta" && name != "base" { return .None }
+    if name == "script" && is_3d(get(all, "src") ?? "") { h.draws = true }
+    let own = owl.keeper.rules.same_word(get(all, "crossorigin") ?? "", "use-credentials")
+    let cors = get(all, "crossorigin") is .Some(_)
+    match name {
+        "base" => {
+            if h.has_base { return .None }
+            h.base = h.address(all, "href")?
+            h.has_base = true
+            .None
+        }
+        "meta" => {
+            if owl.keeper.rules.same_word(get(all, "http-equiv") ?? "", "content-security-policy") {
+                let had = h.csp.len()
+                owl.keeper.policy.read(get(all, "content")?, true, mut h.csp)
+                for i in had..h.csp.len() { h.csp[i].before = h.before.clone() }
+                return .None
+            }
+            if h.only { return .None }
+            if owl.keeper.rules.same_word(get(all, "name") ?? "", "referrer") { return .Some(.Policy(std.text.ascii_lower_str(get(all, "content")?.trim()))) }
+            .None
+        }
+        "script" => match std.text.ascii_lower_str((get(all, "type") ?? "").trim()) {
+            "module" => .Some(.Script { at: h.script(all, "src")?, cors: true, include: false, gate: h.script_gate(all) })
+            "" | "text/javascript" | "application/javascript" | "application/x-javascript" => if get(all, "nomodule") is .Some(_) { .None } else { .Some(.Script { at: h.script(all, "src")?, cors, include: own || !cors, gate: h.script_gate(all) }) }
+            _ => .None
+        }
+        "link" => {
+            let rel = words(std.text.ascii_lower_str(get(all, "rel")?))
+            if rel.contains("modulepreload") { return .Some(.Script { at: h.script(all, "href")?, cors: true, include: false, gate: h.script_gate(all) }) }
+            if rel.contains("preload") {
+                let what = std.text.ascii_lower_str(get(all, "as")?)
+                if what == "script" { return .Some(.Script { at: h.script(all, "href")?, cors, include: own || !cors, gate: h.script_gate(all) }) }
+                // Without `crossorigin` it would not be the answer that `fetch` asks for.
+                if what != "fetch" || !cors { return .None }
+                let at = h.address(all, "href")?
+                if h.gate(.Ask).refuses(at, false) { return .None }
+                return .Some(.Data { at, include: own, gate: h.gate(.Ask) })
+            }
+            if rel.contains("preconnect") { .Some(.Connect(h.address(all, "href")?)) } else { .None }
+        }
+        _ => .None
+    }
+}

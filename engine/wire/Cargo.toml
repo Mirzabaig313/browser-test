@@ -1,0 +1,44 @@
+[package]
+name = "owl-wire"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Everything of owl-engine that touches the network"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+# Only for tests: trusts one more root certificate and takes one local address for a public one.
+# The released program is built without it, and has no other way to do either.
+for-tests = []
+
+# Exact versions: a new one is a decision, not an accident.
+[dependencies]
+ureq = { version = "=3.6.0", default-features = false }
+# Part of ureq already. Named here for `header_raw`, which keeps the names of headers as they are written.
+ureq-proto = { version = "=0.7.3", default-features = false, features = ["client"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+# SHA-256 for the marks of checked certificates. The same library that rustls uses.
+aws-lc-rs = { version = "=1.20.0", default-features = false }
+# HTTP/2. It needs only the traits of tokio for reading and writing: no runtime, no timers, no sockets.
+h2 = "=0.4.21"
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util"] }
+bytes = "=1.12.2"
+http = "=1.6.0"
+libc = "=0.2.192"
+# Part of ureq already. Named here for the greeting of a WebSocket.
+httparse = "=1.10.1"
+flate2 = "=1.1.11"
+# Without its feature `unsafe`: every access is checked.
+brotli-decompressor = "=6.4.2"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+# Panics must be caught at the border to Blood, so they may not end the program.
+panic = "unwind"

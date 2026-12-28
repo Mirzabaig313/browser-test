@@ -1,0 +1,532 @@
+/// Changes of a page while it lives, and sizes in between: only what is touched is styled, made and laid out again.
+///
+/// Scripts change the page through the functions here, not through the tree, as a change must be known to be seen.
+namespace looks.lay
+
+/// After so many looks that were made besides those of the first time everything is worked out anew, so that old ones go.
+const MOST_OLD: u64 = 20_000
+
+// Changes.
+
+/// Asks for the styles that hang on a class, an id or an attribute of `n`.
+fn Page.touch(mut p: Page, n: u32, name: u32) {
+    let i = name.to_u64()
+    if name == 0 || i >= p.s.sheets.sels.touches.len() { return }
+    let how = p.s.sheets.sels.touches[i]
+    p.touch_as(n, how & 7)
+    if how & looks.css.ON_AROUND != 0 { for k in 0u64..p.s.sheets.sels.insides.len() { if p.s.sheets.sels.asks_name(k, name) { p.touch_around(n, k) } } }
+}
+
+/// The same, with what hangs on it as in `Selectors.touches`.
+fn Page.touch_as(mut p: Page, n: u32, how: u8) {
+    let below: u16 = if how & looks.css.ON_BELOW != 0 { looks.tree.MARK_BELOW } else { 0 }
+    if how & looks.css.ON_AROUND != 0 { for k in 0u64..p.s.sheets.sels.insides.len() { if p.s.sheets.sels.insides[k].states { p.touch_around(n, k) } } }
+    p.t.mark(n, looks.tree.MARK_SELF | below)
+    if how & looks.css.ON_BESIDE != 0 {
+        let c = p.t.shown_next(n)
+        let left = p.t.steps()
+        while c != 0 { left -= 1; if p.t.is_element(c) { p.t.mark(c, looks.tree.MARK_SELF | below) }; c = p.t.shown_next(c) }
+    }
+}
+
+/// Asks for the styles of the elements around `n` whose `:has()` with the number `k` may say something else now, and of all in them.
+fn Page.touch_around(mut p: Page, n: u32, k: u64) {
+    let x = p.s.sheets.sels.insides[k]
+    let at = n
+    let left = p.t.steps()
+    while at != 0 && at != p.s.top {
+        left -= 1
+        let up = p.t.shown_up(at)
+        if p.s.sheets.sels.may_have(k, p.t, at) { p.t.mark(at, looks.tree.MARK_SELF | looks.tree.MARK_BELOW); if x.beside && up != 0 { p.t.mark(up, looks.tree.MARK_BELOW) } }
+        if x.order && up != 0 { p.touch_beside(up, k) }
+        at = up
+    }
+}
+
+/// A `:has()` that looks at brothers may belong to any child of `up`.
+fn Page.touch_beside(mut p: Page, up: u32, k: u64) {
+    let c = p.t.shown_first(up)
+    let left = p.t.steps()
+    while c != 0 {
+        left -= 1
+        if p.t.is_element(c) && p.s.sheets.sels.may_have(k, p.t, c) { p.t.mark(up, looks.tree.MARK_BELOW); return }
+        c = p.t.shown_next(c)
+    }
+}
+
+/// `n` came to `up` or left it; 0: nobody knows who, but only the order may be another. Asks for the styles that hang on it by `:has()`.
+fn Page.touch_inside(mut p: Page, up: u32, n: u32) {
+    let (marks, beside): (Vec<bool>, Vec<bool>) = ([], [])
+    let state = false
+    if n != 0 && p.t.is_element(n) {
+        let all: Vec<u32> = [n]
+        p.t.all_below(n, mut all)
+        for c in all { if p.t.is_element(c) { p.s.sheets.sels.add_names(p.t, c, mut marks); state = state || p.t.state(c) != 0 } }
+    }
+    let seen = false
+    for k in 0u64..p.s.sheets.sels.insides.len() {
+        let x = p.s.sheets.sels.insides[k]
+        if x.order && !seen {
+            seen = true
+            p.s.sheets.sels.add_names(p.t, up, mut beside)
+            let c = p.t.shown_first(up)
+            let left = p.t.steps()
+            while c != 0 { left -= 1; if p.t.is_element(c) { p.s.sheets.sels.add_names(p.t, c, mut beside) }; c = p.t.shown_next(c) }
+        }
+        if !(x.any || (x.by_state && state) || p.s.sheets.sels.asks_for(k, marks) || (x.order && p.s.sheets.sels.asks_for(k, beside))) { continue }
+        p.touch_around(up, k)
+        if x.order { p.touch_beside(up, k) }
+    }
+}
+
+/// Asks for the styles that hang on who stands where among the children of `up`. `n`: who came or went, or 0.
+fn Page.touch_order(mut p: Page, up: u32, n: u32) {
+    if p.s.sheets.sels.looks_inside { p.touch_inside(up, n) }
+    if up == p.s.top { return }
+    if p.s.sheets.sels.looks_empty { p.t.mark(up, looks.tree.MARK_SELF) }
+    if p.s.sheets.sels.looks_beside || p.s.sheets.d.r.counts || p.s.desk.r.counts { p.t.mark(up, looks.tree.MARK_BELOW) }
+}
+
+pub fn Page.set_attr(mut p: Page, n: u32, name: [u8], value: [u8]) { p.change_attr(n, name, .Some(value)) }
+pub fn Page.drop_attr(mut p: Page, n: u32, name: [u8]) { p.change_attr(n, name, .None) }
+
+fn Page.change_attr(mut p: Page, n: u32, name: [u8], value: Option<[u8]>) {
+    if !p.t.is_element(n) { return }
+    let atom = p.t.atoms.add(name)
+    match (p.t.attr(n, atom), value) { (.Some(a), .Some(b)) if looks.atoms.equal(a, b) => return, (.None, .None) => return, _ => {} }
+    let old = p.t.classes_of(n).to_vec()
+    let old_id = p.t.node(n).id
+    match value { .Some(v) => p.t.set_attr(n, name, v), .None => p.t.drop_attr(n, name) }
+    p.touch(n, atom)
+    if atom == p.t.ids[1] {
+        let now = p.t.classes_of(n).to_vec()
+        for c in old { if !now.contains(c) { p.touch(n, c) } }
+        for c in now { if !old.contains(c) { p.touch(n, c) } }
+        return
+    }
+    if atom == p.t.ids[0] { p.touch(n, old_id); let now = p.t.node(n).id; p.touch(n, now); return }
+    p.t.mark(n, looks.tree.MARK_SELF)
+    let word = p.t.code(atom)
+    // These say nothing that a test such as `:checked` or `:disabled` looks at.
+    let only_shown = word == looks.word.STYLE || word == looks.word.HIDDEN || word == looks.word.WIDTH || word == looks.word.HEIGHT || word == looks.word.SRC
+    if word != 0 && !only_shown {
+        let below = word == looks.word.DISABLED || word == looks.word.LANG || word == looks.word.XML_LANG || word == looks.word.DIR
+        p.touch_as(n, p.s.sheets.sels.fact_touches | (if below { looks.css.ON_BELOW } else { 0 }))
+    }
+    if atom == p.t.ids[2] || p.t.code(atom) == 0 { return }
+    // Attributes of HTML and of drawings may change what is shown.
+    p.remake(n)
+}
+
+/// Says what is known of an element beside its attributes: see `Tree.set_state`.
+pub fn Page.set_state(mut p: Page, n: u32, bits: u32) {
+    let changed = p.t.set_state(n, bits)
+    let how: u8 = 0
+    for b in 0u32..32 { if changed >> b & 1 != 0 { how |= p.s.sheets.sels.state_touches[b.to_u64()] } }
+    if how != 0 { p.touch_as(n, how) }
+}
+
+/// Makes a shadow root in an element; `by_hand`: scripts say with `set_slotted` what stands in its slots. 0: it cannot have one.
+pub fn Page.add_shadow(mut p: Page, host: u32, by_hand: bool) -> u32 {
+    let root = p.t.add_shadow(host, by_hand)
+    if root != 0 { p.lose(host); p.remake(host); p.t.mark(host, looks.tree.MARK_SELF | looks.tree.MARK_BELOW) }
+    root
+}
+
+/// The same with a root that is there already. False: that cannot be.
+pub fn Page.join_shadow(mut p: Page, host: u32, root: u32, by_hand: bool) -> bool {
+    if !p.t.join_shadow(host, root, by_hand) { return false }
+    p.lose(host); p.remake(host); p.t.mark(host, looks.tree.MARK_SELF | looks.tree.MARK_BELOW)
+    true
+}
+
+/// The shadow root of `host` is a root by itself again.
+pub fn Page.part_shadow(mut p: Page, host: u32) {
+    if p.t.shadow(host) == 0 { return }
+    p.lose(host)
+    p.t.part_shadow(host)
+    p.remake(host); p.t.mark(host, looks.tree.MARK_SELF | looks.tree.MARK_BELOW)
+}
+
+/// What stands in a slot, for shadow roots that are filled by hand.
+pub fn Page.set_slotted(mut p: Page, slot: u32, nodes: [u32]) {
+    let old = p.t.slotted(slot)
+    if old != 0 { p.lose(old) }
+    p.t.set_slotted(slot, nodes)
+    p.remake(slot)
+}
+
+pub fn Page.set_text(mut p: Page, n: u32, text: [u8]) {
+    if p.t.node(n).kind != .Text { return }
+    if looks.atoms.equal(p.t.letters(n), text) { return }
+    p.t.set_text(n, text)
+    p.words_changed(p.t.shown_up(n))
+}
+
+/// Text in `n` is another now.
+fn Page.words_changed(mut p: Page, n: u32) {
+    if n == 0 { return }
+    p.touched.push(n)
+    if p.s.sheets.sels.looks_empty { p.t.mark(n, looks.tree.MARK_SELF) }
+    // Some elements take their direction from the text.
+    let at = n
+    let left = p.t.steps()
+    while at != 0 && at != p.s.top { left -= 1; if p.t.said(at, looks.word.DIR) || p.t.tag(at) == looks.word.BDI { p.t.mark(at, looks.tree.MARK_SELF) }; at = p.t.shown_up(at) }
+}
+
+/// Puts a node under `parent`, before `before` or at the end; it leaves its old place.
+pub fn Page.put(mut p: Page, parent: u32, n: u32, before: u32) -> bool {
+    let old = p.t.shown_up(n)
+    if before == n { return true }
+    if !p.t.put(parent, n, before) { return false }
+    p.lose(n)
+    if old != 0 && old != parent { p.touched.push(old); p.touch_order(old, n) }
+    p.touch_order(parent, n)
+    if p.t.is_element(n) { p.t.mark(n, looks.tree.MARK_SELF | looks.tree.MARK_BELOW); p.touched.push(parent) } else { p.words_changed(parent) }
+    true
+}
+
+pub fn Page.take_out(mut p: Page, n: u32) {
+    let old = p.t.shown_up(n)
+    if old == 0 || n <= p.s.top { return }
+    p.t.take_out(n)
+    p.lose(n)
+    p.touch_order(old, n)
+    p.words_changed(old)
+}
+
+/// For a tree whose links others change: `n` stands in another place now, or is new. `old`: where it stood, 0 for nowhere.
+/// Only the top of what was moved is told. A node that is gone is told by `was_freed`.
+pub fn Page.was_moved(mut p: Page, n: u32, old: u32) {
+    p.lose(n)
+    let parent = p.t.shown_up(n)
+    if old != 0 && old != parent { p.touch_order(old, n); p.words_changed(old) }
+    if parent == 0 { return }
+    p.touch_order(parent, n)
+    if p.t.is_element(n) { p.t.mark(n, looks.tree.MARK_SELF | looks.tree.MARK_BELOW); p.touched.push(parent) } else { p.words_changed(parent) }
+}
+
+/// The children of `parent` stand in another order now.
+pub fn Page.was_ordered(mut p: Page, parent: u32) { p.touch_order(parent, 0); p.words_changed(parent) }
+
+/// The node with this number is gone, and the number may be used again. Each node that went is told, not only the top.
+pub fn Page.was_freed(mut p: Page, n: u32) {
+    let i = n.to_u64()
+    // Which names it had is not known any more: some `:has()` may have asked for them.
+    if i < p.s.of.len() && p.s.of[i] != 0 && p.s.sheets.sels.looks_inside { p.t.mark(p.s.top, looks.tree.MARK_BELOW) }
+    if i < p.s.of.len() { p.s.of[i] = 0 }
+    if i < p.box_of.len() { p.box_of[i] = 0 }
+    if p.does_one(n, COUNTS) { p.unmade = true }
+    p.s.clock.drop(n)
+    let _ = p.s.sizes.remove(n)
+    let _ = p.s.reach.remove(n)
+    let _ = p.s.reach.remove(n | looks.css.OF_ITSELF)
+    let _ = p.scrolls.remove(n)
+    let _ = p.near.remove(n)
+    let _ = p.shots.remove(n)
+}
+
+/// Gives a node and all below it back.
+pub fn Page.free(mut p: Page, n: u32) {
+    p.take_out(n)
+    let all: Vec<u32> = [n]
+    p.t.all_below(n, mut all)
+    for c in all { p.was_freed(c) }
+    p.t.free(n)
+}
+
+/// Forgets styles and boxes of a node and all below it.
+fn Page.lose(mut p: Page, n: u32) {
+    let all: Vec<u32> = [n]
+    p.t.all_below(n, mut all)
+    for c in all {
+        let i = c.to_u64()
+        if i < p.s.of.len() { p.s.of[i] = 0 }
+        if i < p.box_of.len() { p.box_of[i] = 0 }
+        if p.does_one(c, COUNTS) { p.unmade = true }
+        p.s.clock.drop(c)
+        p.t.nodes[i].marks = 0
+    }
+}
+
+/// The box of an element must be made anew.
+fn Page.remake(mut p: Page, n: u32) {
+    if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] = 0 }
+    p.touched.push(n)
+}
+
+/// Everything is worked out anew the next time: for new sheets, fonts and pictures.
+pub fn Page.renew_all(mut p: Page) { p.stale = true }
+
+// Working out.
+
+/// Brings styles up to date: enough for what `getComputedStyle` says about colours and the like.
+pub fn Page.style_again(mut p: Page) needs { looks.letters.Letters } {
+    p.feed()
+    if p.stale || (p.s.looks.len() > p.first_looks + MOST_OLD && p.s.clock.shifts.len() == 0) || p.s.looks.len() > p.first_looks + 10 * MOST_OLD {
+        p.s.all(mut p.t, mut p.f)
+        p.first_looks = p.s.looks.len()
+        p.stale = false
+        p.unmade = true
+        p.changed.clear()
+        return
+    }
+    if p.t.node(p.s.top).marks == 0 { return }
+    p.s.renew(mut p.t, mut p.f, mut p.changed)
+}
+
+/// Brings styles, boxes and places up to date.
+pub fn Page.refresh(mut p: Page) needs { looks.letters.Letters } {
+    // What a container is like hangs on its size, which hangs on what is in it: a few rounds are enough for sane pages.
+    for _ in 0u8..5 {
+        p.style_again()
+        let screen = p.s.sheets.screen
+        // Scripts ask for many sizes in a row: with nothing changed every place is still right.
+        let rests = !p.make_again() && p.root != 0 && p.boxes[p.root.to_u64()].is_done
+        if rests && p.run_w == screen.w && p.run_h == screen.h { return }
+        p.run_w = screen.w
+        p.run_h = screen.h
+        p.run(screen.w, screen.h)
+        let moved = p.near_changed()
+        if !p.sizes_changed() && !moved { return }
+    }
+}
+
+/// Writes down the sizes of containers. True: some are not as they were, and rules may ask for them.
+fn Page.sizes_changed(mut p: Page) -> bool {
+    if p.s.sheets.asks.len() == 0 { return false }
+    let any = false
+    for i in 1u64..p.boxes.len() {
+        let x = p.boxes[i]
+        if x.node == 0 || p.box_of[x.node.to_u64()] != i.to_u32() { continue }
+        let kind = p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].container
+        if kind == 0 { continue }
+        let s = p.sides(x.look, x.room.whole_w)
+        // Rules may ask an `inline-size` container for its width only: another height changes nothing.
+        let now = (std.f32.max(x.w - across(s), 0.0), if kind == 1 { looks.css.NO_HEIGHT } else { std.f32.max(x.h - along(s), 0.0) })
+        if p.s.sizes.lookup(x.node) is .Some(old) { if std.f32.abs(old.0 - now.0) < 0.01 && std.f32.abs(old.1 - now.1) < 0.01 { continue } }
+        p.s.sizes.insert(x.node, now)
+        p.t.mark(x.node, looks.tree.MARK_SELF | looks.tree.MARK_BELOW)
+        any = true
+    }
+    any
+}
+
+/// Brings the boxes up to date with the styles. False: there was nothing to do.
+fn Page.make_again(mut p: Page) -> bool needs { looks.letters.Letters } {
+    let changed = std.mem.replace(mut p.changed, [])
+    let touched = std.mem.replace(mut p.touched, [])
+    if changed.len() == 0 && touched.len() == 0 && !p.unmade { return false }
+    // Numbers that count through the page hang on everything before them. Boxes that nobody uses go with a whole new start.
+    if p.unmade || p.root == 0 || p.boxes.len() > p.first_boxes * 2 + 2000 || p.toks.len() > p.first_toks * 2 + 20000 || changed.len() > p.first_boxes / 3 + 50 { p.build(); return true }
+    while p.box_of.len() < p.t.nodes.len() { p.box_of.push(0) }
+    let homes: Vec<(u32, u32)> = []
+    let top = false
+    for x in changed {
+        let (n, now) = (x.0, p.s.look_of(x.0))
+        let b = p.box_of[n.to_u64()]
+        if now == 0 && x.1 == 0 { continue }
+        if b != 0 { if p.boxes[b.to_u64()].look == x.1 && p.is_alike(x.1, now, b) {
+            p.boxes[b.to_u64()].look = now
+            if !p.is_only_paint(x.1, now) { p.freshen(b) }
+            p.note_up(b)
+            continue
+        } }
+        p.box_of[n.to_u64()] = 0
+        top = p.home(p.t.shown_up(n), mut homes) || top
+    }
+    for n in touched { if p.t.node(n).kind == .Element || p.t.node(n).kind == .Page { top = p.home(n, mut homes) || top } }
+    if top { p.build(); return true }
+    // Counters go through the page from its beginning to its end, and a first letter may stand further down than its block.
+    for h in homes { if p.hangs(h.1) { p.build(); return true } }
+    p.counts = false
+    // From the outer to the inner ones: what an outer one makes anew is done.
+    homes.sort_by({ a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) })
+    p.made_from = p.boxes.len().to_u32()
+    p.again = true
+    p.left = p.most_steps() + p.most_steps() * homes.len()
+    let last: u32 = 0
+    for h in homes {
+        let b = p.box_of[h.1.to_u64()]
+        if h.1 == last || b == 0 || b >= p.made_from { continue }
+        last = h.1
+        p.boxes[b.to_u64()].first = 0
+        p.boxes[b.to_u64()].last = 0
+        // Nothing below keeps an old box: not every element gets a new one.
+        let all: Vec<u32> = []
+        p.t.all_below(h.1, mut all)
+        for c in all { p.box_of[c.to_u64()] = 0 }
+        p.deep = h.0
+        p.fill(h.1, p.boxes[b.to_u64()].look, b)
+        p.freshen(b)
+        p.note(b)
+        p.note_up(b)
+        if p.counts { break }
+    }
+    p.again = false
+    if p.counts { p.build() }
+    true
+}
+
+/// Does what is in `n` hang on more of the page than itself?
+fn Page.hangs(p: Page, n: u32) -> bool {
+    if p.counting.len() == 0 { return false }
+    if p.does_one(n, COUNTS) { return true }
+    let all: Vec<u32> = []
+    p.t.all_below(n, mut all)
+    for c in all { if p.does_one(c, COUNTS) { return true } }
+    let at = p.t.shown_up(n)
+    let left = p.t.steps()
+    while at != 0 { left -= 1; if p.does_one(at, LETTER) { return true }; at = p.t.shown_up(at) }
+    false
+}
+
+/// Finds the element around a change whose content is made anew. True: that is the whole page.
+fn Page.home(mut p: Page, n: u32, mut homes: Vec<(u32, u32)>) -> bool {
+    let at = n
+    let left = p.t.steps()
+    while at != 0 && at != p.s.top {
+        left -= 1
+        let b = p.box_of[at.to_u64()]
+        if b != 0 {
+            let x = p.boxes[b.to_u64()]
+            if (x.kind == .Block || x.kind == .Flex || x.kind == .Grid) && x.look == p.s.look_of(at) { homes.push((p.depth_of(at), at)); return false }
+            // Tables, fields and pictures are made as a whole.
+            p.box_of[at.to_u64()] = 0
+        } else if p.t.shown_up(at) == 0 { return false }
+        at = p.t.shown_up(at)
+    }
+    n != 0
+}
+
+/// How deep an element stands in the page as it is shown.
+fn Page.depth_of(p: Page, n: u32) -> u32 {
+    if !p.t.has_shades() { return p.t.node(n).depth.to_u32() }
+    let (at, deep) = (n, 0u32)
+    let left = p.t.steps()
+    while at != 0 { left -= 1; deep += 1; at = p.t.shown_up(at) }
+    deep
+}
+
+/// Do two looks make the same boxes?
+fn Page.is_alike(p: Page, a: u32, b: u32, box: u32) -> bool {
+    if a == 0 || b == 0 { return false }
+    let (x, y) = (p.s.looks[a.to_u64()], p.s.looks[b.to_u64()])
+    if x.text != y.text {
+        // Custom properties alone show nothing: what uses them has a look of its own.
+        let (u, v) = (p.s.texts[x.text.to_u64()], p.s.texts[y.text.to_u64()])
+        u.vars = v.vars
+        if u != v { return false }
+    }
+    if x.before | y.before | x.after | y.after | x.marker | y.marker | x.hint | y.hint | x.letter | y.letter | x.line | y.line != 0 { return false }
+    let k = p.boxes[box.to_u64()]
+    if k.kind == .Picture { let v = p.views[k.data.to_u64()]; if v.w == 0.0 && v.ratio == 0.0 { return false } }
+    let (c, d) = (p.s.owns[x.own.to_u64()], p.s.owns[y.own.to_u64()])
+    let is_out = c.position == looks.css.ABSOLUTE || c.position == looks.css.FIXED
+    c.display == d.display && is_out == (d.position == looks.css.ABSOLUTE || d.position == looks.css.FIXED) && c.float == d.float && c.over_x == d.over_x && c.over_y == d.over_y && c.columns == d.columns && c.container == d.container && c.order == d.order && c.item == d.item && c.plain_look == d.plain_look && c.counter_reset | d.counter_reset | c.counter_add | d.counter_add | c.counter_set | d.counter_set == 0
+}
+
+/// Do two looks, that are alike, differ only in what is drawn, not in where anything is?
+fn Page.is_only_paint(p: Page, a: u32, b: u32) -> bool {
+    let (c, d) = (p.s.owns[p.s.looks[a.to_u64()].own.to_u64()], p.s.owns[p.s.looks[b.to_u64()].own.to_u64()])
+    let e = c
+    e.opacity = d.opacity
+    e.blur = d.blur
+    e.back = d.back
+    e.backs = d.backs
+    e.shadows = d.shadows
+    e.border_ink = d.border_ink
+    e.radius = d.radius
+    e.moves = d.moves
+    e.shift = d.shift
+    e.scale = d.scale
+    e.turn = d.turn
+    e.clip = d.clip
+    // Whoever is moved holds the boxes in it that stand by the window.
+    e == d && p.is_moved(p.s.looks[a.to_u64()].own.to_u64()) == p.is_moved(p.s.looks[b.to_u64()].own.to_u64())
+}
+
+/// Sets the time for animations and transitions, in thousandths of a second from any beginning. True: something still moves, so ask again for the next picture.
+/// A page that is never told the time shows everything as it is when it has come to its end; what never ends stands at its beginning.
+pub fn Page.tick(mut p: Page, now: f64) -> bool {
+    if !(now >= 0.0) { return false }
+    // Until now everything stood at its end.
+    if p.s.clock.now < 0.0 && p.s.looks.len() > 1 { p.stale = true }
+    p.s.clock.now = std.f64.max(now, p.s.clock.now)
+    let all: Vec<u32> = []
+    p.s.clock.moving(mut all)
+    for n in all { p.t.mark(n, looks.tree.MARK_SELF) }
+    all.len() > 0
+}
+
+/// A box and those around it are laid out anew.
+fn Page.freshen(mut p: Page, b: u32) {
+    let at = b
+    while at != 0 {
+        let k = at.to_u64()
+        p.boxes[k].is_done = false
+        p.boxes[k].least = OPEN
+        p.boxes[k].most = OPEN
+        p.boxes[k].asked = Room {}
+        p.boxes[k].answer = OPEN
+        at = p.boxes[k].up
+    }
+}
+
+fn Page.note_up(mut p: Page, b: u32) { let at = b; while at != 0 { p.note_one(at); at = p.boxes[at.to_u64()].up } }
+
+// Answers in the middle of a script.
+
+/// The frame of one element in the page, as `getBoundingClientRect` gives it. `.None`: it has no box.
+pub fn Page.rect(mut p: Page, n: u32) -> Option<looks.geom.Rect> needs { looks.letters.Letters } {
+    p.refresh()
+    if n.to_u64() >= p.box_of.len() { return .None }
+    let b = p.box_of[n.to_u64()]
+    if b != 0 { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
+    if p.s.look_of(n) == 0 { return .None }
+    // It stands in lines or is a part of a table: look in the box around it.
+    let up = p.t.shown_up(n)
+    let left = p.t.steps()
+    while up != 0 && p.box_of[up.to_u64()] == 0 { left -= 1; up = p.t.shown_up(up) }
+    if up == 0 { return .None }
+    let out = Frames { only: n }
+    let top = p.box_of[up.to_u64()]
+    p.rects_in(top, p.way_to(top), true, mut out)
+    out.one
+}
+
+/// The frames of all pieces of an element, as `getClientRects` gives them.
+pub fn Page.frames(mut p: Page, n: u32, mut out: Vec<looks.geom.Rect>) needs { looks.letters.Letters } {
+    let .Some(r) = p.rect(n) else { return }
+    if p.box_of[n.to_u64()] != 0 { out.push(r); return }
+    let up = p.t.shown_up(n)
+    let left = p.t.steps()
+    while up != 0 && p.box_of[up.to_u64()] == 0 { left -= 1; up = p.t.shown_up(up) }
+    let all = Frames { only: n, each: true }
+    let top = p.box_of[up.to_u64()]
+    p.rects_in(top, p.way_to(top), true, mut all)
+    for r in all.pieces { out.push(r) }
+}
+
+/// From the corner of a box to the page.
+fn Page.way_to(p: Page, b: u32) -> looks.geom.Affine {
+    let (m, at) = (looks.geom.Affine {}, b)
+    while at != 0 {
+        let x = p.boxes[at.to_u64()]
+        if x.kind != .Lines { m = p.matrix(x.look, x.w, x.h).after(m) }
+        let by = p.slide(at)
+        m = looks.geom.Affine.moved(x.x + by.0, x.y + by.1).after(m)
+        at = x.up
+    }
+    m
+}
+
+/// Width and height as `offsetWidth` and `offsetHeight` give them: without turns, in whole points.
+pub fn Page.size(mut p: Page, n: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    p.refresh()
+    if n.to_u64() < p.box_of.len() { let b = p.box_of[n.to_u64()]; if b != 0 { let x = p.boxes[b.to_u64()]; return (std.f32.floor(x.w + 0.5), std.f32.floor(x.h + 0.5)) } }
+    match p.rect(n) { .Some(r) => (std.f32.floor(r.x1 - r.x0 + 0.5), std.f32.floor(r.y1 - r.y0 + 0.5)), .None => (0.0, 0.0) }
+}
+
+/// Does it have a box of its own?
+pub fn Page.box_of_node(p: Page, n: u32) -> bool { n.to_u64() < p.box_of.len() && p.box_of[n.to_u64()] != 0 }

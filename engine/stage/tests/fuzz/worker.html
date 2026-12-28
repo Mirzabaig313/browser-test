@@ -1,0 +1,11 @@
+<script>
+// Two workers draw and send as gpu.html does, and are stopped in the middle of it, again and again.
+const until = performance.now() + 2500, counts = { workers: [0, 0] }; let seed = START, running = 0;
+const start = () => {
+  if (performance.now() > until) { if (!running) globalThis.done ??= { counts }; return; }
+  const w = new Worker('worker.js'); running++; counts.workers[0]++; seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+  w.onmessage = (e) => { if (e.data.fault) globalThis.done = e.data; };
+  setTimeout(() => { w.terminate(); running--; counts.workers[1]++; start(); }, 60 + (seed >>> 8) % 500);
+};
+start(); start();
+</script>

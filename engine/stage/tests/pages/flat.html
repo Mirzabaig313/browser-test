@@ -1,0 +1,24 @@
+<meta charset="utf-8"><body><script src="check.js"></script><script>
+// Everything of the 2D canvas that a picture shows. The text needs the fonts of macOS.
+const c=document.createElement('canvas');c.width=600;c.height=400;const g=c.getContext('2d');
+g.fillStyle='white';g.fillRect(0,0,600,400);
+g.fillStyle='rgba(255,0,0,.5)';g.fillRect(10,10,100,60);g.strokeStyle='navy';g.lineWidth=4;g.strokeRect(10,10,100,60);
+let q=g.createLinearGradient(130,0,230,0);q.addColorStop(0,'red');q.addColorStop(.5,'lime');q.addColorStop(1,'blue');g.fillStyle=q;g.fillRect(130,10,100,60);
+q=g.createRadialGradient(290,40,5,290,40,40);q.addColorStop(0,'white');q.addColorStop(1,'purple');g.fillStyle=q;g.beginPath();g.arc(290,40,35,0,7);g.fill();
+q=g.createConicGradient(0,390,40);q.addColorStop(0,'red');q.addColorStop(.25,'yellow');q.addColorStop(1,'blue');g.fillStyle=q;g.fillRect(350,5,80,70);
+const p=document.createElement('canvas');p.width=p.height=16;const h=p.getContext('2d');h.fillStyle='orange';h.fillRect(0,0,8,8);h.fillStyle='teal';h.fillRect(8,8,8,8);
+g.fillStyle=g.createPattern(p,'repeat');g.fillRect(450,10,100,60);
+g.fillStyle='black';g.font='24px sans-serif';g.fillText('Hello, wörld 😀 fi AV',10,110);g.font='italic bold 24px serif';g.fillText('Serif text',300,110);g.font='20px Menlo';g.strokeStyle='green';g.lineWidth=1;g.strokeText('stroke',450,110);
+g.shadowColor='rgba(0,0,0,.6)';g.shadowBlur=10;g.shadowOffsetX=6;g.shadowOffsetY=6;g.fillStyle='gold';g.fillRect(20,140,80,60);
+g.fillStyle=g.createPattern(p,'repeat-x');g.setTransform(1,0,0,1,130,150);g.fillRect(0,0,100,50);g.resetTransform();g.drawImage(p,260,140,60,60);g.shadowColor='transparent';g.imageSmoothingEnabled=false;g.drawImage(p,350,140,60,60);
+g.save();g.translate(480,170);g.rotate(.4);g.drawImage(p,0,0,8,8,-30,-30,60,60);g.restore();
+g.setLineDash([10,5]);g.lineWidth=5;g.lineCap='round';g.beginPath();g.moveTo(20,240);g.bezierCurveTo(100,200,150,300,250,230);g.stroke();g.setLineDash([]);
+g.fillStyle='#08f';g.beginPath();g.roundRect(280,220,100,50,[5,20]);g.fill();g.fill(new Path2D('M400 220 h50 a20 20 0 0 1 0 50 h-50 z'));
+g.save();g.beginPath();g.arc(520,245,25,0,7);g.clip();g.fillStyle='red';g.fillRect(500,220,60,25);g.globalCompositeOperation='lighter';g.fillStyle='#0f0';g.fillRect(500,230,60,40);g.restore();
+g.textAlign='center';g.textBaseline='middle';g.font='600 30px system-ui';g.fillStyle='#333';g.fillText('System 600',300,310);g.letterSpacing='5px';g.font='16px Arial';g.fillText('letters apart',300,350);
+g.direction='rtl';g.textAlign='start';g.letterSpacing='0px';g.fillText('שלום abc',590,380);
+const m=g.measureText('Hello');document.body.appendChild(c);
+check('width of a text', m.width > 20 && m.width < 50); same('a point', [...g.getImageData(120, 5, 1, 1).data], [255, 255, 255, 255]);
+throws('no points outside of memory', () => g.getImageData(0, 0, 1e6, 1e6), 'RangeError'); g.fillRect(NaN, 0, 1e300, Infinity); check('wild numbers', g.isPointInPath(1, 1) === false);
+end();
+</script>

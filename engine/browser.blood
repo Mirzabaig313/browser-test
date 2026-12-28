@@ -1,0 +1,370 @@
+/// The tabs of an agent. Only pages in use are kept; of others the address and what was typed.
+namespace owl.browser
+
+/// Characters of a page in one answer, as in owl-headless.
+const PART: u64 = 12000
+/// Letters of pages in tabs that are not in front. More than this and the oldest are dropped.
+const KEEP: u64 = 8_000_000
+const TABS: u64 = 50
+const PAST: u64 = 100
+
+/// A page that was left.
+pub struct Past { pub url: str, typed: Vec<owl.page.Typed> = [], pub sent: bool = false, local: bool = false, pub from: str = "" }
+
+struct Tab {
+    id: u64
+    url: str = "about:blank"
+    title: str = ""
+    page: Option<owl.page.Page> = .None
+    /// The page came from a form that was sent with POST.
+    sent: bool = false
+    status: u16 = 0
+    /// The page came from this computer or the local network, so it may lead there.
+    local: bool = false
+    /// The page that led here, by a link, a form or by itself. Empty when the agent gave the address. When the page is loaded again, its
+    /// website must still see that another one began this. As `owl.net.source` writes it.
+    from: str = ""
+    /// Lines of our own above the text.
+    notes: Vec<str> = []
+    chrome: str = ""
+    past: Vec<Past> = []
+    typed: Vec<owl.page.Typed> = []
+    used: u64 = 0
+}
+
+/// An answer for the agent. `chrome` says why Chrome should be asked, or nothing.
+pub struct Answer { pub text: str, pub error: bool = false, pub chrome: str = "", pub url: str = "", pub status: u16 = 0, pub from: str = "" }
+
+pub struct Browser { pub net: owl.net.Net, tabs: Vec<Tab>, at: u64 = 0, count: u64 = 1, clock: u64 = 0, key: std.crypto.SipKey }
+
+pub fn Browser.new(refuse_local: bool) -> Browser needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    Browser { net: owl.net.Net { refuse_local }, tabs: [Tab { id: 1 }], key: std.crypto.SipKey.random()? }
+}
+
+priv fn wrong(text: str) -> Answer { Answer { text: text.clone(), error: true } }
+priv fn ask_chrome(text: str, why: str) -> Answer { Answer { text: text.clone(), error: true, chrome: why.clone() } }
+
+/// A tool that this engine does not have.
+pub fn missing(tool: str) -> Answer { ask_chrome("$tool needs the Chrome engine: owl-engine runs no scripts and draws no pictures", "tool") }
+
+/// The address in `5; url=https://...`, when it is meant to be followed at once. Read as the HTML standard says: a number, then `;`, `,` or space.
+pub fn refresh_to(text: str) -> str {
+    let t = text.trim()
+    let n: u64 = 0
+    while n < t.len() && std.text.is_ascii_digit(t.byte(n)) { n += 1 }
+    let at = n
+    while at < t.len() && (std.text.is_ascii_digit(t.byte(at)) || t.byte(at) == '.') { at += 1 }
+    if at == 0 || at == t.len() || !(t.byte(at) == ';' || t.byte(at) == ',' || t.byte(at) <= ' ') { return "" }
+    // More than 5 seconds is a page to read, not one that only leads on.
+    if (std.num.parse_u64(if n > 0 { t[0..n].clone() } else { "0" }) catch { _ => 1000 }) > 5 { return "" }
+    let rest = t[at..t.len()].trim()
+    if rest.starts_with(";") || rest.starts_with(",") { rest = rest[1..rest.len()].trim() }
+    if std.text.ascii_lower_str(rest).starts_with("url") {
+        let e = rest[3..rest.len()].trim()
+        if e.starts_with("=") { rest = e[1..e.len()].trim() }
+    }
+    if rest.len() >= 2 && (rest.starts_with("\"") || rest.starts_with("'")) {
+        let end = rest[1..rest.len()].find(rest[0..1]) ?? rest.len() - 1
+        rest = rest[1..end + 1].clone()
+    }
+    rest
+}
+
+/// What a website says when it does not want programs.
+priv fn refuses(status: u16, title: str, checking: bool) -> bool {
+    let t = std.text.ascii_lower_str(title)
+    checking || status == 401 || status == 403 || status == 407 || status == 429 || t.starts_with("just a moment") || t.starts_with("checking your browser") || t.starts_with("attention required") || t.starts_with("access denied")
+}
+
+struct Loaded { page: owl.page.Page, status: u16, notes: Vec<str>, chrome: str, sent: bool, local: bool, from: str }
+
+/// Fetches an address and reads it. Follows what pages without scripts use to lead on. `near`: it may be a local one.
+priv fn Browser.load(mut b: Browser, url: str, post: Option<(str, Vec<u8>)>, source: str, near: bool) -> Loaded needs { owl.wire.Wire, std.sys.Clock } fails { owl.net.Failed } {
+    let end = std.sys.Clock.now() + owl.net.TIME * 1_000_000
+    let hops: u64 = 0
+    let from = owl.net.parted(source)
+    let ask = owl.net.Ask { url: url.clone(), post: post.clone(), from: from.0, near, policy: from.1 }
+    loop {
+        let g = b.net.fetch(ask, mut hops, end)?
+        let k = g.kind[0..g.kind.find(";") ?? g.kind.len()].trim()
+        let html = k == "text/html" || k == "application/xhtml+xml" || (k.len() == 0 && looks_html(g.body))
+        if !html && !(k.starts_with("text/") || k.ends_with("json") || k.ends_with("xml") || k.ends_with("javascript") || k.len() == 0) {
+            fail owl.net.Failed { text: "no page came from there but a file (${owl.net.plain_word(k)}), which this engine cannot show", chrome: "file" }
+        }
+        let page = if html { owl.page.parse(g.url, g.body, g.kind, b.key) } else { owl.page.plain(g.url, g.body, g.kind, b.key) }
+        page.policy = owl.net.policy_of(page.policy, g.policy)
+        let on = refresh_to(if g.refresh.len() > 0 { g.refresh } else { page.refresh })
+        let next = if on.len() > 0 { owl.address.join(page.base, on) catch { _ => "" } } else { "" }
+        next = b.net.safer(next, g.url, std.sys.Clock.wall().ns / 1_000_000_000)
+        if next.len() > 0 && owl.address.whole(next) != owl.address.whole(g.url) {
+            hops += 1
+            if hops > owl.net.HOPS { fail owl.net.Failed { text: "this address leads on more than ${owl.net.HOPS} times" } }
+            ask = owl.net.Ask { url: next, from: g.url, near: g.local, policy: page.policy.clone() }
+            continue
+        }
+        let notes: Vec<str> = []
+        let chrome = ""
+        if refuses(g.status, page.title, g.checking) {
+            notes.push("(owl-engine: the website refuses this program or wants to check for a person first; it answered ${g.status})")
+            chrome = "refused"
+        } else if g.status >= 400 { notes.push("(owl-engine: the website answered with an error: ${g.status})") }
+        if page.cut { notes.push("(owl-engine: this page is too large or too deep; the rest was left out)") }
+        return Loaded { page, status: g.status, notes, chrome, sent: g.sent, local: g.local, from: owl.net.source(ask.from, ask.policy) }
+    }
+}
+
+priv fn looks_html(body: Vec<u8>) -> bool {
+    let t = std.text.ascii_lower_str(std.text.from_utf8_lossy(body.view_of()[0..std.num.min(body.len(), 1000)]))
+    t.contains("<html") || t.contains("<!doctype html") || t.contains("<body") || t.contains("<title")
+}
+
+/// The active page as text.
+priv fn Browser.show(b: Browser, from: u64) -> Answer {
+    let t = b.tabs[b.at]
+    if t.page is .Some(p) {
+        let out = "${p.title}\n${p.url}\n"
+        let chrome = t.chrome.clone()
+        if chrome.len() == 0 { chrome = p.needs.clone() }
+        if p.needs == "scripts" { out.push("(owl-engine: this page needs scripts, which this engine does not run; what follows is only what it says without them)\n") }
+        if p.needs == "drawing" { out.push("(owl-engine: this page draws, most likely in 3D, which needs the Chrome engine; what follows is only its text)\n") }
+        for n in t.notes { out.push("$n\n") }
+        out.push("\n${p.part(from, PART)}")
+        return Answer { text: out, chrome, url: p.url.clone(), status: t.status, from: t.from.clone() }
+    }
+    Answer { text: "\nabout:blank\n\n" }
+}
+
+/// Puts a page in the active tab. What was there is forgotten but for its address and typed text.
+priv fn Browser.enter(mut b: Browser, move l: Loaded, keep: bool) {
+    let at = b.at
+    if keep && b.tabs[at].url != "about:blank" {
+        let typed = if b.tabs[at].page is .Some(p) { p.typed.clone() } else { b.tabs[at].typed.clone() }
+        let past = Past { url: b.tabs[at].url.clone(), typed, sent: b.tabs[at].sent, local: b.tabs[at].local, from: b.tabs[at].from.clone() }
+        if b.tabs[at].past.len() >= PAST { let _ = b.tabs[at].past.remove(0) ?? Past { url: "" } }
+        b.tabs[at].past.push(past)
+    }
+    let Loaded { page, status, notes, chrome, sent, local, from } = move l
+    b.tabs[at].url = page.url.clone()
+    b.tabs[at].title = page.title.clone()
+    b.tabs[at].page = .Some(page)
+    b.tabs[at].typed = []
+    b.tabs[at].sent = sent
+    b.tabs[at].status = status
+    b.tabs[at].local = local
+    b.tabs[at].from = from
+    b.tabs[at].notes = notes
+    b.tabs[at].chrome = chrome
+    b.trim()
+}
+
+/// Drops pages that were not used for the longest time.
+priv fn Browser.trim(mut b: Browser) {
+    b.clock += 1
+    b.tabs[b.at].used = b.clock
+    loop {
+        let sum: u64 = 0
+        let old = b.at
+        for i in 0..b.tabs.len() {
+            if i == b.at { continue }
+            if b.tabs[i].page is .Some(p) {
+                sum += p.size
+                if old == b.at || b.tabs[i].used < b.tabs[old].used { old = i }
+            }
+        }
+        if sum <= KEEP || old == b.at { return }
+        let typed = if b.tabs[old].page is .Some(p) { p.typed.clone() } else { [] }
+        b.tabs[old].typed = typed
+        b.tabs[old].page = .None
+    }
+}
+
+/// Loads a page that was dropped or left.
+priv fn Browser.bring(mut b: Browser, url: str, typed: Vec<owl.page.Typed>, near: bool, from: str, note: str) -> Option<Answer> needs { owl.wire.Wire, std.sys.Clock } {
+    let l = b.load(url, .None, from, near) catch { owl.net.Failed { text, chrome } => return .Some(Answer { text, error: true, chrome, url: url.clone(), from: from.clone() }) }
+    // The address may lead to another website now, which must not get what was meant for the first.
+    if owl.address.origin(l.page.url) == owl.address.origin(url) {
+        l.page.again(typed)
+        l.page.read(b.key)
+    }
+    if note.len() > 0 { l.notes.push(note.clone()) }
+    b.enter(move l, false)
+    .None
+}
+
+/// Makes sure that the active tab has its page.
+priv fn Browser.ready(mut b: Browser) -> Option<Answer> needs { owl.wire.Wire, std.sys.Clock } {
+    let t = b.tabs[b.at]
+    if t.page is .Some(_) || t.url == "about:blank" { return .None }
+    if t.sent { return .Some(wrong("this page came from a form that was sent, and had been closed to save memory. It is not sent again by itself")) }
+    b.bring(t.url.clone(), t.typed.clone(), t.local, t.from.clone(), "(owl-engine: this page had been closed to save memory, so it was loaded anew)")
+}
+
+/// For a click or a text: when the page had to be loaded anew, its numbers may be others than those that the agent
+/// saw. Then it is only shown.
+priv fn Browser.unseen(mut b: Browser) -> Option<Answer> needs { owl.wire.Wire, std.sys.Clock } {
+    if b.tabs[b.at].page is .Some(_) || b.tabs[b.at].url == "about:blank" { return .None }
+    if b.ready() is .Some(a) { return .Some(a) }
+    b.tabs[b.at].notes.push("(owl-engine: nothing was clicked or typed, because the numbers may be others now; look at them and try again)")
+    let a = b.show(0)
+    let _ = b.tabs[b.at].notes.pop() ?? ""
+    a.error = true
+    .Some(a)
+}
+
+priv fn Browser.add(mut b: Browser) -> bool {
+    if b.tabs.len() >= TABS { return false }
+    b.count += 1
+    b.tabs.push(Tab { id: b.count })
+    b.at = b.tabs.len() - 1
+    true
+}
+
+priv fn Browser.go(mut b: Browser, url: str, post: Option<(str, Vec<u8>)>, from: str, near: bool, tab: bool) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    if tab && b.tabs.len() >= TABS { return wrong("there are $TABS tabs already: close one first") }
+    let l = b.load(url, post, from, near) catch { owl.net.Failed { text, chrome } => {
+        let more = if b.tabs[b.at].page is .Some(_) { ". The page before is still open" } else { "" }
+        // Where Chrome could go on. Not after a form, which must not be sent again.
+        return Answer { text: "$text$more", error: true, chrome, url: if post is .None { url.clone() } else { "" }, from: from.clone() }
+    } }
+    if tab { let _ = b.add() }
+    b.enter(move l, true)
+    b.show(0)
+}
+
+/// `from`: where an address came from that Owl Headless opens again.
+pub fn Browser.open(mut b: Browser, address: str, tab: bool, from: str) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    let url = owl.address.typed(address) catch { owl.address.Say { text, .. } => return wrong(text) }
+    b.go(url, .None, from, true, tab)
+}
+
+pub fn Browser.read(mut b: Browser, from: u64) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    if b.ready() is .Some(a) { return a }
+    b.show(from)
+}
+
+/// Does what came out of a click or a typed text.
+priv fn Browser.follow(mut b: Browser, d: owl.page.Deed) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    let from = b.tabs[b.at].url.clone()
+    match d {
+        .No { why, chrome } => if chrome { ask_chrome(why, "action") } else { wrong(why) }
+        .Go { url, post, tab } => {
+            // Only another place in the same page.
+            if post is .None && !tab && url.contains("#") && owl.address.whole(url) == owl.address.whole(from) {
+                if std.mem.replace(mut b.tabs[b.at].page, .None) is .Some(p) { let q = p; q.url = url.clone(); b.tabs[b.at].page = .Some(q) }
+                b.tabs[b.at].url = url.clone()
+                return b.show(0)
+            }
+            let policy = if b.tabs[b.at].page is .Some(p) { p.leave.clone() } else { "" }
+            b.go(url, post, owl.net.source(from, policy), b.tabs[b.at].local, tab)
+        }
+        .Stay => b.show(0)
+    }
+}
+
+/// Parts the fields of a long form. It must not occur in them.
+priv fn Browser.mark() -> str needs { std.sys.Random } {
+    let r = std.sys.Random.bytes(16) catch { _ => [] }
+    "----owl${std.text.to_hex(r)}"
+}
+
+pub fn Browser.click(mut b: Browser, item: u64) -> Answer needs { owl.wire.Wire, std.sys.Clock, std.sys.Random } {
+    if b.unseen() is .Some(a) { return a }
+    let mark = Browser.mark()
+    let .Some(p) = std.mem.replace(mut b.tabs[b.at].page, .None) else { return wrong("no page is open") }
+    let d = p.click(item, mark)
+    if d is .Stay { p.read(b.key) }
+    b.tabs[b.at].page = .Some(p)
+    b.follow(d)
+}
+
+pub fn Browser.type_in(mut b: Browser, item: u64, text: str, submit: bool) -> Answer needs { owl.wire.Wire, std.sys.Clock, std.sys.Random } {
+    if b.unseen() is .Some(a) { return a }
+    let mark = Browser.mark()
+    let .Some(p) = std.mem.replace(mut b.tabs[b.at].page, .None) else { return wrong("no page is open") }
+    let d = p.type_in(item, text, submit, mark)
+    p.read(b.key)
+    b.tabs[b.at].page = .Some(p)
+    b.follow(d)
+}
+
+pub fn Browser.back(mut b: Browser) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    let at = b.at
+    let skipped = false
+    loop {
+        let past = b.tabs[at].past.pop() catch { _ => return wrong(if skipped { "the page before this one came from a form that was sent, and it is not sent again" } else { "there is no page before this one" }) }
+        if past.sent { skipped = true; continue }
+        if b.bring(past.url, past.typed, past.local, past.from, if skipped { "(owl-engine: a page between came from a form that was sent, and was left out)" } else { "" }) is .Some(a) {
+            b.tabs[at].past.push(past)
+            return a
+        }
+        return b.show(0)
+    }
+}
+
+priv fn Tab.mb(t: Tab) -> u64 { if t.page is .Some(p) { (p.size * 4 + p.text.len()) / 1_000_000 } else { 0 } }
+
+pub fn Browser.list(b: Browser) -> Answer {
+    let out = ""
+    for i in 0..b.tabs.len() {
+        let t = b.tabs[i]
+        out.push("${t.id} ${if i == b.at { "active" } else if t.page is .Some(_) { "awake" } else { "closed" }} ${t.mb()} MB ${t.url} ${t.title}\n")
+    }
+    Answer { text: out }
+}
+
+pub fn Browser.tab(mut b: Browser, id: u64, close: bool) -> Answer needs { owl.wire.Wire, std.sys.Clock } {
+    let at = b.tabs.find_index({ t => t.id == id }) ?? return wrong("there is no such tab")
+    if close {
+        let _ = b.tabs.remove(at) ?? Tab { id: 0 }
+        if b.tabs.len() == 0 { let _ = b.add() }
+        if b.at > at || b.at >= b.tabs.len() { b.at = if b.at > 0 { b.at - 1 } else { 0 } }
+        return Answer { text: "closed" }
+    }
+    b.at = at
+    if b.ready() is .Some(a) { return a }
+    b.trim()
+    b.show(0)
+}
+
+// ---- For Owl Headless, which has this program read simple pages and Chrome do the rest
+
+/// `site` is Strict, Lax, None or nothing.
+@derive(std.Json) pub struct Kept { name: str, value: str, domain: str, path: str, alone: bool, secure: bool, http: bool, apart: bool, site: str, until: Option<i64> = .None }
+@derive(std.Json) pub struct Left { url: str, sent: bool, from: str }
+/// `keep`: loaded again, it would not be the same.
+@derive(std.Json) pub struct Stand { id: u64, url: str, title: str, awake: bool, mb: u64, sent: bool, keep: bool, from: str, past: Vec<Left> }
+@derive(std.Json) pub struct State { front: u64, tabs: Vec<Stand>, cookies: Vec<Kept>, dropped: Vec<Kept>, safe: Vec<owl.net.Safe> }
+
+priv fn kept(all: Vec<owl.cookie.Cookie>) -> Vec<Kept> {
+    let out: Vec<Kept> = []
+    for c in all {
+        let site = match c.site { .Some(.Strict) => "Strict", .Some(.Lax) => "Lax", .Some(.None) => "None", .None => "" }
+        out.push(Kept { name: c.name.clone(), value: c.value.clone(), domain: c.domain.clone(), path: c.path.clone(), alone: c.alone, secure: c.secure, http: c.http, apart: c.apart, site, until: c.until })
+    }
+    out
+}
+
+/// All that is needed to go on elsewhere: tabs with where they have been, cookies, those that went for want of room since the last time,
+/// and who wants encryption.
+pub fn Browser.state(mut b: Browser) -> State {
+    let tabs: Vec<Stand> = []
+    for t in b.tabs {
+        let past: Vec<Left> = []
+        for p in t.past { past.push(Left { url: p.url.clone(), sent: p.sent, from: p.from.clone() }) }
+        let touched = if t.page is .Some(p) { p.touched } else { t.typed.len() > 0 }
+        tabs.push(Stand { id: t.id, url: t.url.clone(), title: t.title.clone(), awake: t.page is .Some(_), mb: t.mb(), sent: t.sent, keep: t.sent || touched, from: t.from.clone(), past })
+    }
+    let dropped = kept(std.mem.replace(mut b.net.jar.dropped, []))
+    State { front: b.tabs[b.at].id, tabs, cookies: kept(b.net.jar.kept), dropped, safe: b.net.safe.clone() }
+}
+
+/// Takes cookies in place of its own. They were checked when they were set.
+pub fn Browser.give(mut b: Browser, cookies: Vec<Kept>) {
+    let all: Vec<owl.cookie.Cookie> = []
+    for c in cookies {
+        let site: Option<owl.cookie.Site> = match c.site { "Strict" => .Some(.Strict), "Lax" => .Some(.Lax), "None" => .Some(.None), _ => .None }
+        all.push(owl.cookie.Cookie { name: c.name.clone(), value: c.value.clone(), domain: c.domain.clone(), path: c.path.clone(), alone: c.alone, secure: c.secure, site, until: c.until, http: c.http, apart: c.apart, owner: owl.address.owner(c.domain) })
+    }
+    b.net.jar.kept = all
+    b.net.jar.dropped = []
+}

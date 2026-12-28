@@ -1,0 +1,176 @@
+/// Width and height of a picture, read from its first bytes. The bytes are those of strangers: every place is looked at before it is read, every
+/// loop goes forward, and nothing is decoded.
+namespace owl.keeper.size
+
+/// No picture says its size later than this.
+pub const HEAD: u64 = 262_144
+/// No side is longer.
+const MOST: u64 = 100_000
+
+pub enum Found { Size(u64, u64), More, Nothing }
+
+/// What `b`, the beginning of a file, says. `More`: not enough is there yet.
+pub fn of(b: [u8]) -> Found {
+    if b.len < 16 { return .More }
+    if std.bytes.starts_with(b, b"\x89PNG\r\n\x1a\n") { return if b.len < 24 { .More } else { sane(big(b, 16, 4), big(b, 20, 4)) } }
+    if std.bytes.starts_with(b, b"GIF8") { return sane(little(b, 6, 2), little(b, 8, 2)) }
+    if std.bytes.starts_with(b, b"\xff\xd8\xff") { return jpeg(b) }
+    if std.bytes.starts_with(b, b"RIFF") && is_at(b, 8, b"WEBP") { return webp(b) }
+    if std.bytes.starts_with(b, b"BM") { return bmp(b) }
+    if std.bytes.starts_with(b, b"\x00\x00\x01\x00") { return if b[4] == 0 && b[5] == 0 { .Nothing } else { sane(or_256(b[6]), or_256(b[7])) } }
+    if is_at(b, 4, b"ftyp") { return avif(b) }
+    svg(b)
+}
+
+fn sane(w: u64, h: u64) -> Found { if w == 0 || h == 0 || w > MOST || h > MOST { .Nothing } else { .Size(w, h) } }
+fn or_256(x: u8) -> u64 { if x == 0 { 256 } else { x.to_u64() } }
+/// 0 when it is behind the end.
+fn big(b: [u8], at: u64, n: u64) -> u64 { if n > b.len || at > b.len - n { return 0 }; let v: u64 = 0; for i in at..at + n { v = v << 8 | b[i].to_u64() }; v }
+fn little(b: [u8], at: u64, n: u64) -> u64 { if n > b.len || at > b.len - n { return 0 }; let v: u64 = 0; for i in 0..n { v = v | b[at + i].to_u64() << (8 * i) }; v }
+fn is_at(b: [u8], at: u64, what: [u8]) -> bool { what.len <= b.len && at <= b.len - what.len && std.bytes.starts_with(b[at..b.len], what) }
+
+/// Parts with a length, until the one with the size. A picture that lies on its side (EXIF) is shown upright.
+fn jpeg(b: [u8]) -> Found {
+    let at: u64 = 2
+    let turned = false
+    loop {
+        // Between the parts there may be any number of 0xFF.
+        while at < b.len && b[at] == 0xFF && at + 1 < b.len && b[at + 1] == 0xFF { at += 1 }
+        if at + 9 > b.len { return .More }
+        if b[at] != 0xFF { return .Nothing }
+        let kind = b[at + 1]
+        if kind == 0xD8 || kind == 0x01 || (kind >= 0xD0 && kind <= 0xD7) { at += 2; continue }
+        if kind == 0xD9 || kind == 0xDA { return .Nothing }
+        let size = big(b, at + 2, 2)
+        if size < 2 { return .Nothing }
+        if kind >= 0xC0 && kind <= 0xCF && kind != 0xC4 && kind != 0xC8 && kind != 0xCC {
+            let (h, w) = (big(b, at + 5, 2), big(b, at + 7, 2))
+            return if turned { sane(h, w) } else { sane(w, h) }
+        }
+        if kind == 0xE1 && is_at(b, at + 4, b"Exif\x00\x00") {
+            if at + 2 + size > b.len { return .More }
+            turned = lies(b[at + 10..at + 2 + size])
+        }
+        at += 2 + size
+    }
+}
+/// Does the orientation in this piece of EXIF swap the sides?
+fn lies(t: [u8]) -> bool {
+    let small = is_at(t, 0, b"II*\x00")
+    if !small && !is_at(t, 0, b"MM\x00*") { return false }
+    let at = if small { little(t, 4, 4) } else { big(t, 4, 4) }
+    let n = std.num.min(if small { little(t, at, 2) } else { big(t, at, 2) }, 100u64)
+    for i in 0..n {
+        let e = at + 2 + 12 * i
+        if (if small { little(t, e, 2) } else { big(t, e, 2) }) == 0x0112 { let v = if small { little(t, e + 8, 2) } else { big(t, e + 8, 2) }; return v >= 5 && v <= 8 }
+    }
+    false
+}
+
+fn webp(b: [u8]) -> Found {
+    if b.len < 30 { return .More }
+    if is_at(b, 12, b"VP8 ") { return sane(little(b, 26, 2) & 0x3FFF, little(b, 28, 2) & 0x3FFF) }
+    if is_at(b, 12, b"VP8L") { let v = little(b, 21, 4); return sane((v & 0x3FFF) + 1, (v >> 14 & 0x3FFF) + 1) }
+    if is_at(b, 12, b"VP8X") { return sane(little(b, 24, 3) + 1, little(b, 27, 3) + 1) }
+    .Nothing
+}
+
+fn bmp(b: [u8]) -> Found {
+    if b.len < 26 { return .More }
+    if little(b, 14, 4) == 12 { return sane(little(b, 18, 2), little(b, 20, 2)) }
+    let h = little(b, 22, 4)
+    // Below 0 it is written from the top.
+    sane(little(b, 18, 4), if h > 0x7FFF_FFFF { 0x1_0000_0000 - h } else { h })
+}
+
+/// Boxes in boxes. The largest `ispe` is the picture; smaller ones are its tiles or a small copy.
+fn avif(b: [u8]) -> Found {
+    let at: u64 = 0
+    for _ in 0u64..64 {
+        if at + 16 > b.len { return .More }
+        let size = big(b, at, 4)
+        if size < 8 { return .Nothing }
+        if !is_at(b, at + 4, b"meta") { at += size; continue }
+        if at + size > b.len { return .More }
+        let (w, h) = (0u64, 0u64)
+        let turned = false
+        let inside = b[at..at + size]
+        for i in 4..inside.len {
+            if inside[i] != 0x69 { continue }
+            if is_at(inside, i, b"ispe") { let (x, y) = (big(inside, i + 8, 4), big(inside, i + 12, 4)); if x <= MOST && y <= MOST && x * y > w * h { w = x; h = y } }
+            else if is_at(inside, i, b"irot") && i + 4 < inside.len { turned = inside[i + 4] & 1 == 1 }
+        }
+        return if turned { sane(h, w) } else { sane(w, h) }
+    }
+    .Nothing
+}
+
+/// `width` and `height` of the first `<svg>`, or its shape in the room of 300 by 150 that such a picture gets.
+fn svg(b: [u8]) -> Found {
+    let i: u64 = 0
+    while i < b.len && (b[i] <= 0x20 || b[i] >= 0x80) { i += 1 }
+    if i == b.len { return .More }
+    if b[i] != 0x3C { return .Nothing }
+    let from: u64 = b.len
+    while i + 5 < b.len {
+        if is_at(b, i, b"<!--") { let end = find(b, i + 4, b"-->"); if end == b.len { return .More }; i = end + 3; continue }
+        if is_at(b, i, b"<svg") && (b[i + 4] <= 0x20 || b[i + 4] == 0x3E) { from = i + 4; break }
+        // Another element first: this is a page and no picture.
+        if b[i] == 0x3C && b[i + 1] != 0x3F && b[i + 1] != 0x21 { return .Nothing }
+        i += 1
+    }
+    if from == b.len { return .More }
+    let (w, h, vw, vh) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let at = from
+    loop {
+        while at < b.len && (b[at] <= 0x20 || b[at] == 0x2F) { at += 1 }
+        if at >= b.len { return .More }
+        if b[at] == 0x3E { break }
+        let name = at
+        while at < b.len && b[at] != 0x3D && b[at] > 0x20 && b[at] != 0x3E { at += 1 }
+        let name_end = at
+        while at < b.len && b[at] <= 0x20 { at += 1 }
+        if at >= b.len { return .More }
+        if b[at] != 0x3D { if at == name { return .Nothing }; continue }
+        at += 1
+        while at < b.len && b[at] <= 0x20 { at += 1 }
+        if at >= b.len { return .More }
+        let mark = b[at]
+        if mark != 0x22 && mark != 0x27 { return .Nothing }
+        let end = find(b, at + 1, b[at..at + 1])
+        if end >= b.len { return .More }
+        let value = b[at + 1..end]
+        if is_word(b[name..name_end], b"width") { w = length(value) } else if is_word(b[name..name_end], b"height") { h = length(value) }
+        else if is_word(b[name..name_end], b"viewBox") { let four = numbers(value); vw = four[2]; vh = four[3] }
+        at = end + 1
+    }
+    let ratio = if vw > 0.0 && vh > 0.0 { vw / vh } else if w > 0.0 && h > 0.0 { w / h } else { 0.0 }
+    if w > 0.0 && h > 0.0 { return near(w, h) }
+    if ratio == 0.0 { return near(if w > 0.0 { w } else { 300.0 }, if h > 0.0 { h } else { 150.0 }) }
+    if w > 0.0 { return near(w, w / ratio) }
+    if h > 0.0 { return near(h * ratio, h) }
+    if ratio > 2.0 { near(300.0, 300.0 / ratio) } else { near(150.0 * ratio, 150.0) }
+}
+fn near(w: f64, h: f64) -> Found { if w > 0.0 && h > 0.0 && w <= MOST.to_f64() && h <= MOST.to_f64() { sane(std.num.max(w.round(), 1.0).to_u64(), std.num.max(h.round(), 1.0).to_u64()) } else { .Nothing } }
+fn is_word(a: [u8], b: [u8]) -> bool { a.len == b.len && std.bytes.starts_with(a, b) }
+fn find(b: [u8], from: u64, what: [u8]) -> u64 { let i = from; while i < b.len { if is_at(b, i, what) { return i }; i += 1 }; b.len }
+/// Points, or 0 for all that depends on the page around it.
+fn length(v: [u8]) -> f64 {
+    let t = std.text.from_utf8_lossy(v).trim().clone()
+    let k: f64 = if t.ends_with("px") { 1.0 } else if t.ends_with("pt") { 4.0 / 3.0 } else if t.ends_with("mm") { 96.0 / 25.4 } else if t.ends_with("in") { 96.0 } else { 0.0 }
+    let n = if k > 0.0 { t[0..t.len() - 2].clone() } else { t.clone() }
+    if k == 0.0 { k = 1.0 }
+    let x = std.num.parse_f64(n.trim()) catch { _ => 0.0 }
+    if x > 0.0 && x < 1.0e6 { x * k } else { 0.0 }
+}
+fn numbers(v: [u8]) -> [f64; 4] {
+    let out: [f64; 4] = [0.0; 4]
+    let i: u64 = 0
+    for part in std.text.from_utf8_lossy(v).replace(",", " ").split(" ") {
+        if part.trim().len() == 0 || i == 4 { continue }
+        let x = std.num.parse_f64(part.trim()) catch { _ => 0.0 }
+        out[i] = if x > -1.0e6 && x < 1.0e6 { x } else { 0.0 }
+        i += 1
+    }
+    out
+}

@@ -1,0 +1,984 @@
+/// Turns a page into text with numbered things to use. The format is that of owl-headless.
+namespace owl.page
+
+/// A page is not looked at deeper than this, and only this much of the text of one item is read.
+const DEEP: u64 = 700
+const LABEL: u64 = 2400
+/// Tags times open elements for the parser, about a second in the worst case.
+const LOOKS: u64 = 51_200_000
+/// Letters of a name that stands elsewhere in the page.
+const NAME: u64 = 300
+/// Tags in a page. What comes after them is cut off.
+const TAGS: u64 = 400_000
+/// Steps for one reading of a page, about a second, and letters that come out. Pages can be made so that few letters
+/// take endless work; what comes after these limits is cut off, as with the others.
+const WORK: u64 = 20_000_000
+const MOST: u64 = 16_000_000
+/// Steps that a line of code or plain text counts for, so that a million of them is the most.
+const LINE: u64 = 20
+
+/// Something an agent has written or chosen, to bring it back later.
+pub struct Typed { pub nth: u64, pub name: str, pub value: str }
+
+pub struct Page {
+    priv d: marrow.Document
+    pub url: str
+    pub base: str
+    pub title: str = ""
+    pub text: str = ""
+    pub items: Vec<u32> = []
+    /// Fields, choices and buttons in the order of the page.
+    priv controls: Vec<u32> = []
+    priv labels: std.SecureMap<str, u32>
+    /// The first control with an `id`.
+    priv ids: std.SecureMap<str, u32>
+    /// What `aria-labelledby` points at, by `id`.
+    priv named: std.SecureMap<str, u32>
+    /// The first `legend` in each `fieldset`.
+    priv legends: std.Map<u32, u32> = std.Map.new()
+    /// The form of each control that has one.
+    priv belongs: std.Map<u32, u32> = std.Map.new()
+    /// Forms with a field for a password, and whether they have a button to send them.
+    priv secret: std.Map<u32, bool> = std.Map.new()
+    pub typed: Vec<Typed> = []
+    /// Why Chrome would show more: `drawing` for 3D and the like, `scripts` for the rest, or nothing.
+    pub needs: str = ""
+    pub cut: bool = false
+    /// Where the page itself leads on to.
+    pub refresh: str = ""
+    /// What it says about naming it where its links lead, and what holds for what was clicked last.
+    pub policy: str = ""
+    pub leave: str = ""
+    priv scripts: u64 = 0
+    /// Something in it works by a script.
+    priv live: bool = false
+    /// Something was typed or chosen, also a password.
+    pub touched: bool = false
+    priv empty_app: bool = false
+    /// It loads a program that draws in 3D.
+    priv scene: bool = false
+    /// It asks for the graphics of the computer, perhaps only for a decoration.
+    priv graphics: bool = false
+    pub size: u64 = 0
+}
+
+// ---- Small things
+
+/// Copies text of a page: one space for all white space, and nothing that looks like a number of ours.
+/// `gap`: spaces that came out after the bracket.
+struct Flow { space: bool = true, bracket: bool = false, keep: bool = false, gap: u64 = 0 }
+
+priv fn Flow.put(mut f: Flow, mut out: std.bytes.Bytes, t: [u8]) {
+    let i: u64 = 0
+    let n = t.len()
+    while i < n {
+        let c = t[i]
+        let size: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+        if i + size > n { return }
+        let blank = c <= ' ' || c == 127
+        let gone = false
+        if size == 2 && c == 0xC2 { blank = t[i + 1] <= 0xA0 }
+        if size == 3 {
+            let v = (c.to_u32() << 16) | (t[i + 1].to_u32() << 8) | t[i + 2].to_u32()
+            blank = (v >= 0xE28080 && v <= 0xE2808A) || v == 0xE280A8 || v == 0xE280A9 || v == 0xE280AF || v == 0xE2819F || v == 0xE38080 || v == 0xE19A80
+            // Signs without width, and those that turn the direction of writing.
+            gone = v == 0xE1A08E || v == 0xE2808B || v == 0xE2808E || v == 0xE2808F || (v >= 0xE280AA && v <= 0xE280AE) || (v >= 0xE281A0 && v <= 0xE281AF) || v == 0xEFBBBF
+                || (f.bracket && (v == 0xE2808C || v == 0xE2808D || (v >= 0xEFB880 && v <= 0xEFB88F)))
+        }
+        // Soft hyphen, joiner and Arabic letter mark; tags and variants, with which text can be hidden from people.
+        if size == 2 && ((c == 0xC2 && t[i + 1] == 0xAD) || (c == 0xCD && t[i + 1] == 0x8F) || (c == 0xD8 && t[i + 1] == 0x9C)) { gone = true }
+        if size == 4 && c == 0xF3 && t[i + 1] == 0xA0 && t[i + 2] < 0x88 { gone = true }
+        if gone { i += size; continue }
+        if blank {
+            if !f.space || f.keep { out.push_byte(' '); f.gap += 1 }
+            f.space = true
+        } else {
+            // Only this program writes numbers behind a bracket.
+            let digit = (c >= '0' && c <= '9') || (size == 3 && c == 0xEF && t[i + 1] == 0xBC && t[i + 2] >= 0x90 && t[i + 2] <= 0x99)
+            if f.bracket && digit {
+                out.truncate(out.len() - 1 - f.gap)
+                out.push_str("［")
+                for _ in 0..f.gap { out.push_byte(' ') }
+            }
+            f.bracket = c == '['
+            f.gap = 0
+            f.space = false
+            out.push_bytes(t[i..i + size])
+        }
+        i += size
+    }
+}
+
+/// Text of a page on one line.
+pub fn tidy(t: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let f = Flow {}
+    f.put(mut out, t)
+    if out.len() > 0 && out.view_of()[out.len() - 1] == ' ' { out.truncate(out.len() - 1) }
+    own_words(out.into_str_lossy())
+}
+
+/// Pages must not speak in the name of this program, in small letters or capitals.
+priv fn own_words(text: str) -> str { without_sign(without_sign(text, "owl-engine", " -"), "more characters", " -") }
+
+/// Puts `sign` in place of a colon after `word`.
+priv fn without_sign(text: str, word: str, sign: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let at = low.find(word) catch { _ => return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let end = at + word.len()
+        out.push(text[from..end])
+        from = end
+        while end < low.len() && low.byte(end) == ' ' { end += 1 }
+        let rest = low[end..low.len()]
+        let colon: u64 = if rest.starts_with(":") { 1 } else if rest.starts_with("：") { 3 } else { 0 }
+        if colon > 0 { out.push(sign); from = end + colon }
+        at = low.find_from(word, from) catch { _ => break }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// At most `n` characters.
+pub fn cut(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let count: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xC0) == 0x80 { continue }
+        if count == n { return "${s[0..i]}…" }
+        count += 1
+    }
+    s.clone()
+}
+
+/// Laid out as a line of text by browsers. `code` and the like are left in the line.
+priv fn is_inline(tag: str) -> bool {
+    match tag {
+        "a" | "b" | "i" | "em" | "strong" | "span" | "code" | "small" | "sub" | "sup" | "label" | "button" | "input" | "img" | "time" | "abbr" | "mark" | "s" | "u" | "kbd" | "br" | "select" | "textarea" => true
+        "q" | "cite" | "dfn" | "var" | "samp" | "ins" | "del" | "big" | "font" | "tt" | "nobr" | "wbr" | "ruby" | "rt" | "rb" | "bdi" | "bdo" | "data" | "acronym" | "strike" | "picture" | "slot" | "noscript" | "td" | "th" => true
+        _ => false
+    }
+}
+
+/// Never shown, whatever a page says.
+priv fn is_silent(tag: str) -> bool {
+    match tag {
+        "script" | "style" | "template" | "head" | "svg" | "title" | "datalist" | "rp" | "noframes" | "noembed" | "annotation" | "annotation-xml" | "param" | "source" | "track" | "area" | "map" | "audio" => true
+        _ => false
+    }
+}
+
+pub fn Page.attr(p: Page, n: u32, name: str) -> str { p.d.attribute(n, name) ?? "" }
+pub fn Page.low(p: Page, n: u32, name: str) -> str { std.text.ascii_lower_str(p.attr(n, name)).trim() }
+
+/// Hidden without looking at style sheets.
+priv fn Page.is_hidden(p: Page, n: u32, tag: str) -> bool {
+    if is_silent(tag) || p.d.has_attribute(n, "hidden") || p.d.has_attribute(n, "popover") { return true }
+    if tag == "dialog" && !p.d.has_attribute(n, "open") { return true }
+    if p.d.attribute(n, "style") is .Some(s) {
+        let t = std.text.ascii_lower_str(s).replace(" ", "")
+        if t.contains("display:none") || t.contains("visibility:hidden") { return true }
+    }
+    false
+}
+
+/// The kind of an `input`.
+pub fn Page.type_of(p: Page, n: u32) -> str {
+    let t = p.low(n, "type")
+    match t {
+        "button" | "submit" | "reset" | "image" | "checkbox" | "radio" | "file" | "hidden" | "password" | "email" | "search" | "tel" | "url" | "number" | "date" | "time" | "datetime-local" | "month" | "week" | "color" | "range" => t
+        _ => "text"
+    }
+}
+
+priv fn Page.role(p: Page, n: u32, tag: str) -> str {
+    match tag {
+        "a" => if p.d.has_attribute(n, "href") { return "link" }
+        "button" | "summary" => return "button"
+        "input" => return match p.type_of(n) {
+            "button" | "submit" | "reset" | "image" => "button"
+            "checkbox" => "checkbox"
+            "radio" => "radio"
+            "file" => "file"
+            "hidden" => ""
+            _ => "field"
+        }
+        "textarea" => return "field"
+        "select" => return "choice"
+        _ => ()
+    }
+    if p.d.attribute(n, "contenteditable") is .Some(e) && e != "false" { return "field" }
+    if p.d.attribute(n, "role") is .Some(r) {
+        match r { "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "option" => return r.clone(), _ => () }
+    }
+    ""
+}
+
+/// The node after `n` inside `top`, without going into `n` when `past`.
+priv fn Page.after(p: Page, n: u32, top: u32, past: bool) -> u32 {
+    if !past { let c = p.d.first_child(n); if c != 0 { return c } }
+    let x = n
+    while x != 0 && x != top {
+        let s = p.d.next_sibling(x)
+        if s != 0 { return s }
+        x = p.d.parent(x)
+    }
+    0
+}
+
+/// The words inside an element. Only as many as an item can show.
+pub fn Page.inner(p: Page, top: u32) -> str { let work: u64 = 0; p.words(top, mut work) }
+
+/// The same, counting the steps.
+priv fn Page.words(p: Page, top: u32, mut work: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let f = Flow {}
+    let n = p.d.first_child(top)
+    let steps: u64 = 0
+    while n != 0 && out.len() < LABEL && steps < 5000 && work < WORK {
+        steps += 1
+        work += 1
+        let past = false
+        match p.d.kind(n) {
+            .Text => {
+                let t = p.d.data(n)
+                let size = std.num.min(t.len(), 65_536)
+                work += size / 64
+                f.put(mut out, t[0..size])
+            }
+            .Element => {
+                let tag = p.d.name(n)
+                past = p.is_hidden(n, tag) || tag == "select" || tag == "textarea" || tag == "video" || tag == "iframe"
+                if !is_inline(tag) || tag == "br" || tag == "td" || tag == "th" { f.put(mut out, " ") }
+            }
+            _ => ()
+        }
+        n = p.after(n, top, past)
+    }
+    tidy(out.view_of())
+}
+
+/// The first element of one kind inside another.
+priv fn Page.within(p: Page, top: u32, tag: str, under: str, mut work: u64) -> u32 {
+    let n = p.d.first_child(top)
+    let steps: u64 = 0
+    while n != 0 && steps < 1000 {
+        steps += 1
+        work += 1
+        if p.d.is_named(n, tag) && (under.len() == 0 || p.d.is_named(p.d.parent(n), under)) { return n }
+        n = p.after(n, top, false)
+    }
+    0
+}
+
+priv fn Page.name(p: Page, n: u32, mut work: u64) -> str {
+    let s = tidy(p.attr(n, "aria-label"))
+    if s.len() == 0 { s = p.words(n, mut work) }
+    if s.len() == 0 { s = tidy(p.attr(n, "alt")) }
+    if s.len() == 0 { s = tidy(p.attr(n, "title")) }
+    if s.len() == 0 { let i = p.within(n, "img", "", mut work); if i != 0 { s = tidy(p.attr(i, "alt")) } }
+    if s.len() == 0 { let t = p.within(n, "title", "svg", mut work); if t != 0 { s = p.words(t, mut work) } }
+    s
+}
+
+/// The `label` that belongs to a field, or 0.
+priv fn Page.label_of(p: Page, n: u32, mut work: u64) -> u32 {
+    if p.d.attribute(n, "id") is .Some(id) && p.labels.get_cloned_str(id) is .Some(l) { return l }
+    let up = p.d.parent(n)
+    while up != 0 {
+        work += 1
+        if p.d.is_named(up, "label") { return if p.d.has_attribute(up, "for") { 0 } else { up } }
+        up = p.d.parent(up)
+    }
+    0
+}
+
+/// The words of a label. Many fields can have the same one.
+priv fn Page.said(p: Page, mut r: Reader, l: u32) -> str {
+    if r.said.get_cloned(l) is .Some(s) { return s }
+    let s = p.words(l, mut r.work)
+    r.said.insert(l, s.clone())
+    s
+}
+
+priv fn Page.label(p: Page, mut r: Reader, n: u32) -> str {
+    let s = p.named_by(mut r, n)
+    if s.len() == 0 { s = tidy(p.attr(n, "aria-label")) }
+    if s.len() == 0 { let l = p.label_of(n, mut r.work); if l != 0 { s = p.said(mut r, l) } }
+    if s.len() == 0 { s = tidy(p.attr(n, "placeholder")) }
+    if s.len() == 0 { s = tidy(p.attr(n, "title")) }
+    if s.len() == 0 { s = tidy(p.attr(n, "name")) }
+    cut(s, 80)
+}
+
+/// The words of what `aria-labelledby` points at. They count more than all others.
+priv fn Page.named_by(p: Page, mut r: Reader, n: u32) -> str {
+    let out = ""
+    let ids = p.attr(n, "aria-labelledby")
+    if ids.len() == 0 || ids.len() > LABEL { return out }
+    let count: u64 = 0
+    for id in tidy(ids).split(" ") {
+        let .Some(at) = p.named.get_cloned_str(id) else { continue }
+        count += 1
+        if count > 8 { break }
+        let s = p.called(mut r, at)
+        if s.len() > 0 { if out.len() > 0 { out.push(" ") }; out.push(s) }
+    }
+    cut(out, NAME)
+}
+
+/// The name of one of those. Many things can point at the same one, so it is made once and kept short.
+priv fn Page.called(p: Page, mut r: Reader, at: u32) -> str {
+    if r.called.get_cloned(at) is .Some(s) { return s }
+    let s = tidy(p.attr(at, "aria-label"))
+    if s.len() == 0 { s = p.said(mut r, at) }
+    if s.len() == 0 { s = tidy(p.attr(at, "alt")) }
+    s = cut(s, NAME)
+    r.called.insert(at, s.clone())
+    s
+}
+
+/// The control a label is for, or 0.
+priv fn Page.control_of(p: Page, l: u32, mut work: u64) -> u32 {
+    if p.d.attribute(l, "for") is .Some(id) { return p.ids.get_cloned_str(id) ?? 0 }
+    let n = p.d.first_child(l)
+    let steps: u64 = 0
+    while n != 0 && steps < 1000 {
+        steps += 1
+        work += 1
+        if is_control(p.d.name(n)) { return n }
+        n = p.after(n, l, false)
+    }
+    0
+}
+
+priv fn is_control(tag: str) -> bool { tag == "input" || tag == "select" || tag == "textarea" || tag == "button" }
+
+/// The options of a choice, in order.
+pub fn Page.options(p: Page, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let o = p.d.first_child(n)
+    while o != 0 {
+        if p.d.is_named(o, "option") { out.push(o) }
+        o = p.after(o, n, false)
+    }
+    out
+}
+
+/// Those that are chosen. A choice of one always has one.
+pub fn Page.chosen(p: Page, n: u32) -> Vec<u32> {
+    let all = p.options(n)
+    let out: Vec<u32> = []
+    for o in all { if p.d.has_attribute(o, "selected") { out.push(o) } }
+    if p.d.has_attribute(n, "multiple") { return out }
+    if out.len() > 1 { return [out[out.len() - 1]] }
+    if out.len() == 0 { for o in all { if !p.d.has_attribute(o, "disabled") { return [o] } } }
+    out
+}
+
+pub fn Page.value(p: Page, n: u32) -> str {
+    if p.d.is_named(n, "textarea") { return p.d.text_content(n) }
+    p.attr(n, "value")
+}
+
+// ---- Reading
+
+@derive(Copy, Eq)
+enum PartKind { Said, Own, Twin }
+
+/// A piece of a line. `key` is what makes it needless when something else has that name.
+@derive(Copy)
+struct Part { kind: PartKind, from: u64, to: u64, key: u64 = 0 }
+@derive(Copy)
+struct Line { from: u64, to: u64, items: bool, pre: bool }
+
+/// An element with content of its own, and what the page put in it, by the name of the place where it goes.
+struct Host { node: u32, parts: std.SecureMap<str, Vec<u32>> }
+
+struct Reader {
+    key: std.crypto.SipKey
+    work: u64 = 0
+    said: std.Map<u32, str> = std.Map.new()
+    /// The same for what `aria-labelledby` points at.
+    called: std.Map<u32, str> = std.Map.new()
+    buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    parts: Vec<Part> = []
+    lines: Vec<Line> = []
+    keys: Vec<str> = []
+    named: std.SecureMap<str, bool>
+    pictures: std.SecureMap<str, bool>
+    begun: u64 = 0
+    /// The line has nothing but links and buttons so far.
+    only: bool = true
+    /// The line has to end before the next thing.
+    ending: bool = false
+    /// The line has only a sign such as "- " so far.
+    fresh: bool = false
+    mute: bool = false
+    pre: u64 = 0
+    last: str = ""
+    hosts: Vec<Host> = []
+    aside: u64 = 0
+    /// Letters a person sees, without those for browsers that run no scripts.
+    seen: u64 = 0
+    canvas: bool = false
+    cut: bool = false
+}
+
+priv fn Reader.flush(mut r: Reader) {
+    if r.parts.len() > r.begun { r.lines.push(Line { from: r.begun, to: r.parts.len(), items: r.only, pre: r.pre > 0 }) }
+    r.begun = r.parts.len()
+    r.only = true
+    r.ending = false
+    r.fresh = false
+}
+
+priv fn Reader.add(mut r: Reader, kind: PartKind, t: [u8], key: str) {
+    if r.ending { r.flush() }
+    let from = r.buf.len()
+    r.buf.push_bytes(t)
+    let k: u64 = 0
+    if key.len() > 0 { r.keys.push(key.clone()); k = r.keys.len() }
+    r.parts.push(Part { kind, from, to: r.buf.len(), key: k })
+}
+
+/// A sign of our own at the beginning of a line.
+priv fn Reader.sign(mut r: Reader, t: str) { r.add(.Own, t, ""); r.fresh = true }
+
+/// Something of our own that counts as text.
+priv fn Reader.tell(mut r: Reader, t: str) { r.add(.Own, t, ""); r.only = false; r.fresh = false }
+
+/// Text of the page.
+priv fn Reader.say(mut r: Reader, t: [u8]) {
+    let dark: u64 = 0
+    for b in t { if b > ' ' && (b & 0xC0) != 0x80 { dark += 1 } }
+    if dark == 0 {
+        // Space between two things in a line. At its beginning it means nothing, except in code.
+        if r.parts.len() > r.begun && !r.ending || r.pre > 0 && t.len() > 0 { r.add(.Said, t, "") }
+        return
+    }
+    if r.aside == 0 { r.seen += dark }
+    r.add(.Said, t, "")
+    r.only = false
+    r.fresh = false
+}
+
+priv fn Reader.edge(mut r: Reader) { if !r.fresh { r.ending = true } }
+
+/// The last part of an address, for links without a name.
+priv fn Page.tail(p: Page, href: str) -> str {
+    let u = owl.address.join(p.base, href) catch { _ => return cut(tidy(href), 60) }
+    let v = std.url.parse(u) catch { _ => return "" }
+    let last = ""
+    for s in v.path.split("/") { if s.len() > 0 { last = s.clone() } }
+    let place = owl.address.host_of(u)
+    cut(tidy(if place != owl.address.host_of(p.url) { "$place/$last" } else { last }), 60)
+}
+
+/// Where a form with a password goes, when that is another website.
+priv fn Page.leads(p: Page, mut r: Reader, n: u32, button: u32) -> str {
+    let form = p.form_of(n)
+    if !p.secret.contains(form) { return "" }
+    let action = p.way(form, button, "action")
+    r.work += action.len() / 4
+    if action.trim().len() == 0 { return "" }
+    let url = owl.address.join(p.base, action) catch { _ => return "" }
+    if owl.address.same_owner(url, p.url) { "" } else { " to ${tidy(owl.address.host_of(url))}" }
+}
+
+priv fn Page.item(mut p: Page, mut r: Reader, n: u32, role: str, tag: str) {
+    let id = p.items.len()
+    r.work += (p.url.len() + p.base.len()) / 32
+    if role == "link" {
+        let href = p.attr(n, "href").trim()
+        let text = p.named_by(mut r, n)
+        if text.len() == 0 { text = p.name(n, mut r.work) }
+        let here = owl.address.whole(p.url)
+        let note = if href.starts_with("#") { href.clone() } else if href.starts_with("$here#") { href[here.len()..href.len()].clone() } else { "" }
+        if note.len() > 0 {
+            // Notes in brackets lead to the foot of the same page, and from there others lead back.
+            let inner = text.replace("［", "[")
+            if inner.starts_with("[") && inner.ends_with("]") && inner.char_count() > 2 && inner.char_count() <= 10 { r.tell(" ^${inner[1..inner.len() - 1]} "); return }
+            if (text.len() == 0 && note.len() > 1) || p.attr(n, "role") == "doc-backlink" || note.contains("#cite_ref") || note.contains("#fnref") { return }
+        }
+        // A picture and a title often lead to the same place, one after the other.
+        let same = "$href\n$text"
+        if href.len() > 0 && same == r.last { return }
+        r.last = same
+        p.items.push(n)
+        if r.aside == 0 { r.seen += text.len() }
+        if text.len() > 0 {
+            if href.len() > 0 { r.named.insert(href.clone(), true) }
+            r.named.insert(text.clone(), true)
+            r.add(.Own, " [$id ${cut(text, 300)}] ", "")
+        } else { r.add(.Twin, " [$id ${p.tail(href)}] ", if href.len() > 0 { href } else { "\n" }) }
+        r.fresh = false
+        return
+    }
+    p.items.push(n)
+    let s = " [$id $role"
+    match role {
+        "field" => {
+            let l = p.label(mut r, n)
+            let v = if tag == "input" || tag == "textarea" { p.value(n) } else { p.words(n, mut r.work) }
+            if l.len() > 0 { s.push(" \"$l\"") }
+            if v.len() > 0 { s.push(if p.type_of(n) == "password" && tag == "input" { " = \"***\"" } else { " = \"${cut(tidy(v), 200)}\"" }) }
+            // Without a button, Return sends it.
+            if p.type_of(n) == "password" && p.secret.get_cloned(p.form_of(n)) is .Some(false) { s.push(p.leads(mut r, n, 0)) }
+        }
+        "choice" => {
+            let all = p.options(n)
+            let on = p.chosen(n)
+            s.push(" \"${p.label(mut r, n)}\" = \"${if on.len() > 0 { p.inner(on[0]) } else { "" }}\" of ")
+            for i in 0..std.num.min(all.len(), 20) { if i > 0 { s.push(" | ") }; s.push(cut(p.inner(all[i]), 200)) }
+            if all.len() > 20 { s.push(" and ${all.len() - 20} more") }
+        }
+        "checkbox" | "radio" | "switch" => {
+            let l = p.label_of(n, mut r.work)
+            let t = p.named_by(mut r, n)
+            if t.len() == 0 && l != 0 { t = p.said(mut r, l) }
+            if t.len() == 0 { t = p.name(n, mut r.work) }
+            let on = if tag == "input" { p.d.has_attribute(n, "checked") } else { p.attr(n, "aria-checked") == "true" }
+            s.push(" \"${cut(t, 300)}\"${if on { " on" } else { " off" }}")
+        }
+        _ => {
+            let t = p.named_by(mut r, n)
+            if t.len() == 0 { t = p.name(n, mut r.work) }
+            if t.len() == 0 && tag == "input" {
+                t = tidy(p.attr(n, "value"))
+                if t.len() == 0 && role == "button" { t = match p.type_of(n) { "submit" => "Submit", "reset" => "Reset", _ => "" } }
+            }
+            if t.len() > 0 { s.push(" \"${cut(t, 300)}\"") }
+            if r.aside == 0 { r.seen += t.len() }
+            if p.sends(n) { s.push(p.leads(mut r, n, n)) }
+        }
+    }
+    if p.d.has_attribute(n, "disabled") { s.push(" disabled") }
+    s.push("] ")
+    r.add(.Own, s, "")
+    r.fresh = false
+}
+
+priv fn Page.walk_all(mut p: Page, mut r: Reader, top: u32, deep: u64) {
+    let c = p.d.first_child(top)
+    while c != 0 {
+        p.walk(mut r, c, deep)
+        c = p.d.next_sibling(c)
+    }
+}
+
+/// What a page has inside an element. A page can give an element content of its own, with places for the rest.
+priv fn Page.walk_in(mut p: Page, mut r: Reader, n: u32, deep: u64) {
+    let c = p.d.first_child(n)
+    while c != 0 {
+        if p.d.is_named(c, "template") && p.d.has_attribute(c, "shadowrootmode") {
+            r.hosts.push(p.host(mut r, n))
+            p.walk_all(mut r, p.d.template_contents(c), deep)
+            let _ = r.hosts.pop() catch { _ => return }
+            return
+        }
+        c = p.d.next_sibling(c)
+    }
+    p.walk_all(mut r, n, deep)
+}
+
+priv fn Page.host(p: Page, mut r: Reader, n: u32) -> Host {
+    let parts: std.SecureMap<str, Vec<u32>> = std.SecureMap.with_key(r.key)
+    let c = p.d.first_child(n)
+    while c != 0 {
+        r.work += 1
+        let k = p.d.kind(c)
+        if k == .Element || k == .Text {
+            let i = parts.ensure_str(if k == .Element { p.attr(c, "slot") } else { "" }, [])
+            parts.push_at(i, c)
+        }
+        c = p.d.next_sibling(c)
+    }
+    Host { node: n, parts }
+}
+
+/// A place for what the page put in an element. The first place with a name gets it, as in browsers.
+priv fn Page.slot(mut p: Page, mut r: Reader, n: u32, deep: u64) {
+    let host = r.hosts.pop() catch { _ => { p.walk_all(mut r, n, deep); return } }
+    let found = false
+    for c in host.parts.remove(p.attr(n, "name")) ?? [] {
+        if p.d.kind(c) == .Element && !p.d.is_named(c, "template") { found = true }
+        p.walk(mut r, c, deep)
+    }
+    r.hosts.push(host)
+    if !found { p.walk_all(mut r, n, deep) }
+}
+
+priv fn Page.walk(mut p: Page, mut r: Reader, n: u32, deep: u64) {
+    r.work += 1
+    if deep > DEEP || r.work > WORK || r.buf.len() > MOST { r.cut = true; return }
+    match p.d.kind(n) {
+        .Text => {
+            if r.mute { return }
+            if r.pre == 0 { r.say(p.d.data(n)); return }
+            // Code keeps its lines.
+            let t = p.d.data(n)
+            let from: u64 = 0
+            loop {
+                let to = std.bytes.find_byte(t, from, t.len(), '\n')
+                if to > from { r.say(t[from..to]) }
+                if to == t.len() { return }
+                r.flush()
+                from = to + 1
+                // A line takes far more memory than its letters.
+                r.work += LINE
+                if r.work > WORK { r.cut = true; return }
+            }
+        }
+        .Element => ()
+        _ => return
+    }
+    let tag = p.d.name(n)
+    if tag == "br" { r.flush(); return }
+    if p.is_hidden(n, tag) { return }
+    let role = p.role(n, tag)
+    if role.len() > 0 { p.item(mut r, n, role, tag); return }
+    let html = p.d.namespace_of(n) == .Html
+    let cell = tag == "td" || tag == "th"
+    let block = html && !is_inline(tag)
+    if block { r.edge() }
+    let was = r.mute
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => { r.flush(); r.sign("${"#".repeat((tag.byte(1) - '0').to_u64())} "); r.only = false }
+        "li" => { r.flush(); r.sign("- ") }
+        "tr" | "pre" | "listing" | "xmp" => r.flush()
+        "label" => {
+            // The item itself says what its label says.
+            let c = p.control_of(n, mut r.work)
+            if c != 0 {
+                let t = p.d.name(c)
+                let k = p.role(c, t)
+                if k.len() > 0 && !p.is_hidden(c, t) && p.label_of(c, mut r.work) == n && (k == "checkbox" || k == "radio" || p.label(mut r, c) == p.said(mut r, n)) { r.mute = true }
+            }
+        }
+        _ => ()
+    }
+    if cell { r.ending = false; r.fresh = true }
+    let pre = tag == "pre" || tag == "listing" || tag == "xmp"
+    if pre { r.pre += 1 }
+    match tag {
+        "img" => {
+            let a = tidy(p.attr(n, "alt"))
+            if a.len() > 0 && !r.pictures.contains_str(a) {
+                r.pictures.insert(a.clone(), true)
+                r.add(.Twin, " (picture: ${cut(a, 160)}) ", a)
+                r.only = false
+                r.fresh = false
+            }
+        }
+        "canvas" => {
+            r.canvas = true
+            r.tell(" (canvas ${cut(tidy(p.attr(n, "width")), 6)}x${cut(tidy(p.attr(n, "height")), 6)}: take a screenshot to see it) ")
+        }
+        "video" => r.tell(" (video) ")
+        "iframe" | "frame" => {
+            let w = p.attr(n, "width")
+            let h = p.attr(n, "height")
+            if w != "0" && w != "1" && h != "0" && h != "1" {
+                let src = p.attr(n, "src")
+                let full = owl.address.join(p.base, src) catch { _ => src.clone() }
+                r.tell(" (frame: ${tidy("${cut(p.attr(n, "title"), 80)} ${cut(full, 200)}")}) ")
+            }
+        }
+        "slot" => p.slot(mut r, n, deep + 1)
+        "noscript" => { r.aside += 1; p.walk_in(mut r, n, deep + 1); r.aside -= 1 }
+        // Closed, it shows only what to click.
+        "details" if !p.d.has_attribute(n, "open") => {
+            let c = p.d.first_child(n)
+            while c != 0 { if p.d.is_named(c, "summary") { p.walk(mut r, c, deep + 1); break }; c = p.d.next_sibling(c) }
+        }
+        _ => p.walk_in(mut r, n, deep + 1)
+    }
+    r.mute = was
+    if pre { r.flush(); r.pre -= 1 }
+    if cell { r.ending = false; r.tell(" | ") } else if tag == "tr" { r.flush() } else if block { r.edge() }
+}
+
+/// A line as text, or nothing when it says nothing.
+priv fn Reader.line(r: Reader, l: Line) -> str {
+    let out = std.bytes.Bytes.new()
+    let f = Flow {}
+    for i in l.from..l.to {
+        let x = r.parts[i]
+        let t = r.buf.view_range(x.from, x.to)
+        match x.kind {
+            .Said => {
+                // Spaces in code have a meaning.
+                f.keep = l.pre
+                f.put(mut out, t)
+            }
+            _ => {
+                if x.kind == .Twin && r.named.contains_str(r.keys[x.key - 1]) { continue }
+                let from: u64 = if f.space && t.len() > 0 && t[0] == ' ' { 1 } else { 0 }
+                out.push_bytes(t[from..t.len()])
+                f.space = t[t.len() - 1] == ' '
+                f.bracket = false
+            }
+        }
+    }
+    let s = out.into_str_lossy()
+    let b: [u8] = s
+    let end = b.len()
+    // Empty cells at the end of a row.
+    while end > 0 && (b[end - 1] == ' ' || b[end - 1] == '\t' || (b[end - 1] == '|' && (end < 2 || b[end - 2] == ' '))) { end -= 1 }
+    let says = false
+    for i in 0..end { if !(b[i] == '-' || b[i] == '|' || b[i] == '#' || b[i] == ' ' || b[i] == '\t') { says = true; break } }
+    if !says { return "" }
+    let whole = std.bytes.Bytes.with_capacity(end)
+    for i in 0..end {
+        if b[i] == ' ' && i > 0 && b[i - 1] == ']' && i + 1 < end {
+            let c = b[i + 1]
+            if c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')' { continue }
+        }
+        whole.push_byte(b[i])
+    }
+    own_words(whole.into_str_lossy())
+}
+
+priv fn Reader.text(r: Reader) -> str {
+    let out = ""
+    let list = false
+    for l in r.lines {
+        let s = r.line(l)
+        if s.len() == 0 { continue }
+        // Entries that are only links or buttons share a line.
+        if l.items {
+            if s.starts_with("- ") { s = s[2..s.len()].clone() }
+            if list { out.push(if s.len() > 60 { "\n" } else { " " }) }
+            out.push(s)
+            list = true
+            continue
+        }
+        if list { out.push("\n") }
+        list = false
+        out.push(s)
+        out.push("\n")
+    }
+    if list { out.push("\n") }
+    out
+}
+
+/// Words with which pages ask for a browser that runs scripts.
+const ASKS: [str; 14] = ["enable javascript", "javascript is required", "requires javascript", "javascript is disabled", "turn on javascript", "javascript enabled", "javascript to run this app",
+    "need javascript", "needs javascript", "without javascript", "activate javascript", "javascript is not enabled", "javascript must be enabled", "enable js"]
+
+/// Programs that draw in 3D, as they are named in the address of a script or in what a script takes in.
+const SCENES: [str; 13] = ["three.module", "three.min.js", "three.webgpu", "three.core", "/three.js", "/three@", "/three/", "babylon.js", "babylonjs", "playcanvas", "aframe", "model-viewer", "spline-viewer"]
+const TAKES: [str; 8] = ["from 'three'", "from \"three\"", "from 'three/", "from \"three/", "from 'babylonjs", "from \"@babylonjs", "from '@babylonjs", "from 'playcanvas'"]
+const ASKS_GRAPHICS: [str; 5] = ["navigator.gpu", "getContext('webg", "getContext(\"webg", "getContext(`webg", "WebGLRenderer"]
+
+priv fn names(t: [u8], word: str) -> bool { std.bytes.find(t, 0, t.len(), word) < t.len() }
+
+/// Looks for drawing in a script, as far as it is in the page itself. Nothing is fetched for this.
+priv fn Page.look_at_script(mut p: Page, n: u32, kind: str) {
+    let src = p.low(n, "src")
+    for s in SCENES { if src.contains(s) { p.scene = true } }
+    let c = p.d.first_child(n)
+    if c == 0 { return }
+    let t = p.d.data(c)
+    if kind == "importmap" {
+        for s in SCENES { if names(t, s) { p.scene = true } }
+        if names(t, "\"three\"") { p.scene = true }
+    } else {
+        for s in TAKES { if names(t, s) { p.scene = true } }
+        for s in ASKS_GRAPHICS { if names(t, s) { p.graphics = true } }
+    }
+}
+
+/// Writes the page as text again, with new numbers.
+pub fn Page.read(mut p: Page, key: std.crypto.SipKey) {
+    let r = Reader { key, named: std.SecureMap.with_key(key), pictures: std.SecureMap.with_key(key) }
+    p.items.clear()
+    let top = p.d.document_element()
+    if top != 0 {
+        let c = p.d.first_child(top)
+        while c != 0 {
+            let tag = p.d.name(c)
+            if tag == "body" || tag == "frameset" { p.walk_all(mut r, c, 1) }
+            c = p.d.next_sibling(c)
+        }
+    }
+    r.flush()
+    p.text = r.text()
+    if r.cut { p.cut = true }
+    p.needs = ""
+    if p.scripts > 0 {
+        let start = p.text[0..p.text.floor_char_boundary(std.num.min(p.text.len(), 6000))].clone()
+        let low = std.text.ascii_lower_str(start)
+        // A page with little text that speaks of 3D most likely shows it.
+        let about = std.text.ascii_lower_str(p.title)
+        about.push(" ")
+        about.push(low)
+        let speaks = about.contains("webgpu") || about.contains("webgl") || about.contains("three.js")
+        let asks = false
+        if r.seen < 1500 { for a in ASKS { if low.contains(a) { asks = true } } }
+        // Little text alone is no sign: small pages often have a script that only counts visitors.
+        let shell = (r.seen < 40 && p.controls.len() == 0) || (r.seen < 200 && p.scripts > 3 && p.controls.len() == 0)
+        if asks || shell || (p.empty_app && r.seen < 1000) { p.needs = "scripts" }
+        // A small drawing on a page with much text is only mentioned in its place.
+        if p.scene || (p.graphics && r.seen < 1500) || (r.seen < 400 && (r.canvas || speaks)) { p.needs = "drawing" }
+    }
+}
+
+/// Looks through the whole page once, for what reading and clicking need to know.
+priv fn Page.survey(mut p: Page, key: std.crypto.SipKey) {
+    let top = p.d.root()
+    let base = ""
+    let work: u64 = 0
+    let points = false
+    let forms: std.SecureMap<str, u32> = std.SecureMap.with_key(key)
+    // Old pages begin a form between the rows of a table. The parser then closes it at once. By the element around it.
+    let closed: std.Map<u32, u32> = std.Map.new()
+    let n = p.d.first_child(top)
+    while n != 0 {
+        if p.d.kind(n) == .Element {
+            let tag = p.d.name(n)
+            match tag {
+                "title" => if p.title.len() == 0 && p.d.namespace_of(n) == .Html { p.title = cut(p.words(n, mut work), 500) }
+                "base" => if base.len() == 0 { base = p.attr(n, "href") }
+                "label" => if p.d.attribute(n, "for") is .Some(id) && !p.labels.contains_str(id) { p.labels.insert(id.clone(), n) }
+                "script" => {
+                    let t = p.low(n, "type")
+                    let runs = t.len() == 0 || t == "module" || t.contains("javascript")
+                    if runs { p.scripts += 1; p.live = true }
+                    if runs || t == "importmap" { p.look_at_script(n, t) }
+                }
+                "form" => {
+                    if p.d.attribute(n, "id") is .Some(id) && !forms.contains_str(id) { forms.insert(id.clone(), n) }
+                    let up = p.d.name(p.d.parent(n))
+                    if p.d.first_child(n) == 0 && (up == "table" || up == "tbody" || up == "thead" || up == "tfoot" || up == "tr") { closed.insert(p.d.parent(n), n) }
+                }
+                "legend" => { let up = p.d.parent(n); if p.d.is_named(up, "fieldset") && !p.legends.contains(up) { p.legends.insert(up, n) } }
+                "model-viewer" | "a-scene" | "spline-viewer" => p.scene = true
+                "meta" if p.low(n, "name") == "referrer" => {
+                    let said = p.low(n, "content")
+                    // Two old words. The others for the same are in the list.
+                    p.policy = owl.net.policy_of(if said == "never" { "no-referrer" } else if said == "default" { "strict-origin-when-cross-origin" } else { said }, p.policy)
+                }
+                "meta" => if p.refresh.len() == 0 && p.low(n, "http-equiv") == "refresh" { p.refresh = p.attr(n, "content") }
+                "input" | "select" | "textarea" | "button" => {
+                    p.controls.push(n)
+                    if p.d.attribute(n, "id") is .Some(id) && !p.ids.contains_str(id) { p.ids.insert(id.clone(), n) }
+                    if !p.d.has_attribute(n, "form") { let f = p.form_around(n, closed); if f != 0 { p.belongs.insert(n, f) } }
+                }
+                "div" | "main" | "app-root" => {
+                    let id = p.attr(n, "id")
+                    if !p.empty_app && (tag == "app-root" || id == "root" || id == "app" || id == "__next" || id == "__nuxt" || id == "___gatsby") && p.words(n, mut work).len() == 0 && work < WORK { p.empty_app = true }
+                }
+                _ => ()
+            }
+            if p.d.has_attribute(n, "onclick") { p.live = true }
+            if p.d.has_attribute(n, "aria-labelledby") { points = true }
+        }
+        n = p.after(n, top, false)
+    }
+    // Few pages need this, so only they pay for it.
+    n = if points { p.d.first_child(top) } else { 0 }
+    while n != 0 {
+        if p.d.attribute(n, "id") is .Some(id) && !p.named.contains_str(id) { p.named.insert(id.clone(), n) }
+        n = p.after(n, top, false)
+    }
+    // A form can come after the fields that name it.
+    let all = p.controls.clone()
+    for c in all { if p.d.attribute(c, "form") is .Some(id) && forms.get_cloned_str(id) is .Some(f) { p.belongs.insert(c, f) } }
+    for c in all { if p.d.is_named(c, "input") && p.type_of(c) == "password" && p.form_of(c) != 0 { p.secret.insert(p.form_of(c), false) } }
+    for c in all { if p.sends(c) && p.secret.contains(p.form_of(c)) { p.secret.insert(p.form_of(c), true) } }
+    if base.len() > 0 { p.base = owl.address.join(p.url, base) catch { _ => p.url.clone() } }
+}
+
+/// The encoding that the server names: the first `charset` in a content type, as https://mimesniff.spec.whatwg.org/ reads it.
+priv fn charset(kind: str) -> Option<marrow.Encoding> {
+    let i = kind.find(";") ?? kind.len()
+    while i < kind.len() {
+        i += 1
+        while i < kind.len() && kind.byte(i) <= ' ' { i += 1 }
+        let from = i
+        while i < kind.len() && kind.byte(i) != ';' && kind.byte(i) != '=' { i += 1 }
+        let name = std.text.ascii_lower_str(kind[from..i].clone())
+        if i >= kind.len() || kind.byte(i) == ';' { continue }
+        i += 1
+        let value = std.bytes.Bytes.new()
+        if i < kind.len() && kind.byte(i) == '"' {
+            i += 1
+            while i < kind.len() && kind.byte(i) != '"' {
+                if kind.byte(i) == '\\' && i + 1 < kind.len() { i += 1 }
+                value.push_byte(kind.byte(i))
+                i += 1
+            }
+            // What stands behind the quotes means nothing.
+            while i < kind.len() && kind.byte(i) != ';' { i += 1 }
+        } else {
+            while i < kind.len() && kind.byte(i) != ';' { value.push_byte(kind.byte(i)); i += 1 }
+            if value.len() == 0 { continue }
+        }
+        if name == "charset" { return marrow.encoding_for_label(value.into_str_lossy()) }
+    }
+    .None
+}
+
+/// Ends a page after so many tags. Each costs far more memory than its letters.
+priv fn enough(body: [u8], mut cut: bool, mut tags: u64) -> [u8] from { body } {
+    for i in 0..body.len() {
+        if body[i] == '<' { tags += 1; if tags > TAGS { cut = true; return body[0..i] } }
+    }
+    body
+}
+
+/// For the table of names in the parser. 0 would mean the clock there, which strangers can guess.
+priv fn seed(key: std.crypto.SipKey) -> u64 { key.hash13("names") | 1 }
+
+/// Reads the answer of a website. `kind` is its content type.
+pub fn parse(url: str, body: [u8], kind: str, key: std.crypto.SipKey) -> Page {
+    let short = false
+    let tags: u64 = 0
+    let use = enough(body, mut short, mut tags)
+    // Some tags have the parser look through all elements that are open. 512 of them are usual in browsers; a page with very many tags gets fewer.
+    let deep = std.num.clamp(LOOKS / std.num.max(tags, 1), 128, 512)
+    let d = marrow.parse_with(use, marrow.Options { encoding: charset(kind), hash_seed: seed(key), max_depth: deep })
+    let p = Page { d, url: url.clone(), base: url.clone(), labels: std.SecureMap.with_key(key), ids: std.SecureMap.with_key(key), named: std.SecureMap.with_key(key), cut: short, size: use.len() }
+    p.survey(key)
+    p.read(key)
+    p
+}
+
+/// Plain text is shown as it is.
+pub fn plain(url: str, body: [u8], kind: str, key: std.crypto.SipKey) -> Page {
+    // JSON is UTF-8, whatever the server says.
+    let what = std.text.ascii_lower_str(kind[0..kind.find(";") ?? kind.len()].trim())
+    let e = if what.ends_with("json") { marrow.Encoding.Utf8 } else { charset(kind) ?? marrow.sniff(body).0 }
+    let t = std.text.from_utf8_lossy(marrow.decode(body, e))
+    let html = "<pre>\n${t.replace("&", "&amp;").replace("<", "&lt;")}</pre>"
+    let p = parse(url, html, "text/html; charset=utf-8", key)
+    p.scripts = 0
+    p
+}
+
+/// The answer, cut in parts. `from` counts characters.
+pub fn Page.part(p: Page, begin: u64, size: u64) -> str {
+    let from = std.num.min(begin, p.text.len())
+    let i: u64 = 0
+    let count: u64 = 0
+    let start = p.text.len()
+    let end = p.text.len()
+    let left: u64 = 0
+    while i < p.text.len() {
+        if (p.text.byte(i) & 0xC0) != 0x80 {
+            if count == from { start = i }
+            if count == from + size { end = i }
+            count += 1
+        }
+        i += 1
+    }
+    if start > end { start = end }
+    if count > from + size { left = count - from - size }
+    let out = p.text[start..end].clone()
+    if left > 0 { out.push("\n($left more characters: read again with from ${from + size})") }
+    out
+}

@@ -1,0 +1,802 @@
+/// The page as style and layout see it: nodes point at each other by number, names are atoms.
+///
+/// It is filled from a parser or by the scripts of a page, and tells `cascade` what has changed.
+namespace looks.tree
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Free, Page, Element, Text, Other, Shadow }
+
+/// `Other`: names of an unknown space, for which no rule of the browser counts.
+@derive(Copy, Eq, Show)
+pub enum Space { Html, Svg, Math, Other }
+
+/// No node: links that lead nowhere.
+pub const NONE: u32 = 0
+/// The page itself.
+pub const PAGE: u32 = 1
+/// What is to be styled anew: this element, all below it; and that there is something of that kind below.
+pub const MARK_SELF: u16 = 1
+pub const MARK_BELOW: u16 = 2
+pub const MARK_INSIDE: u16 = 4
+/// Deeper elements are neither styled nor laid out: each later step walks the tree by calling itself.
+pub const MOST_DEPTH: u32 = 400
+
+/// What is known of an element beside its attributes: see `Tree.set_state`.
+pub const CHECKED: u32 = 1
+pub const HALF: u32 = 2
+pub const CHOSEN: u32 = 4
+pub const FOCUS: u32 = 8
+pub const FOCUS_IN: u32 = 16
+pub const MODAL: u32 = 32
+pub const POPOVER: u32 = 64
+pub const NOT_DEFINED: u32 = 128
+pub const CHANGED: u32 = 256
+pub const TARGET: u32 = 512
+pub const DEFAULT: u32 = 1024
+pub const INVALID: u32 = 2048
+pub const VALIDATED: u32 = 4096
+pub const OUT_OF_RANGE: u32 = 8192
+pub const HAS_RANGE: u32 = 16384
+pub const EMPTY: u32 = 32768
+pub const CUSTOM: u32 = 65536
+pub const RIGHT_TO_LEFT: u32 = 131072
+pub const WAY_KNOWN: u32 = 262144
+pub const HOVER: u32 = 524288
+pub const ACTIVE: u32 = 1048576
+pub const FOCUS_SEEN: u32 = 2097152
+/// Only for this file: somebody said the state; it has a shadow root; it stands in a slot; a script says who stands in which slot.
+const SAID: u32 = 0x80000000
+const HOST: u32 = 0x40000000
+const PLACED: u32 = 0x20000000
+const BY_HAND: u32 = 0x10000000
+const PUBLIC: u32 = 0x0FFFFFFF
+
+/// A node without its links.
+@derive(Copy)
+pub struct Cell {
+    pub kind: Kind = .Free
+    pub space: Space = .Html
+    pub depth: u16 = 0
+    /// The tag.
+    pub name: u32 = 0
+    pub id: u32 = 0
+    /// Its attributes in `attrs`, or its text in `texts`. For a shadow root its host; for a document 1 when it is an old page, and 2 when lines are low.
+    pub at: u32 = 0
+    pub len: u32 = 0
+    /// Its classes in `classes`.
+    pub class_at: u32 = 0
+    pub class_len: u16 = 0
+    /// What changed since the last styling: see `cascade`.
+    pub marks: u16 = 0
+    state: u32 = 0
+}
+
+/// A node with its links, as `Tree.node` gives it. A change of it changes nothing.
+@derive(Copy)
+pub struct Node {
+    pub kind: Kind = .Free
+    pub space: Space = .Html
+    pub depth: u16 = 0
+    pub parent: u32 = 0
+    pub first: u32 = 0
+    pub last: u32 = 0
+    pub prev: u32 = 0
+    pub next: u32 = 0
+    /// The tag.
+    pub name: u32 = 0
+    pub id: u32 = 0
+    /// Its attributes in `attrs`, or its text in `texts`.
+    pub at: u32 = 0
+    pub len: u32 = 0
+    /// Its classes in `classes`.
+    pub class_at: u32 = 0
+    pub class_len: u16 = 0
+    /// What changed since the last styling: see `cascade`.
+    pub marks: u16 = 0
+}
+
+@derive(Copy)
+pub struct Attr { pub name: u32, pub at: u32, pub len: u32 }
+
+/// Nodes in all trees of a process.
+pub const ROOM: u64 = 4_000_000
+
+/// All nodes of a process. The page is number 1; other documents, fragments and shadow roots are further roots, with parent 0.
+///
+/// The links lie in lists of their own, because our JavaScript reads them where they are. So these lists never grow beyond `ROOM`, which
+/// keeps them in their place, and what stands in them counts as written by a stranger: each number is an index into a list, and each walk
+/// counts its steps, as wrong links can make a ring.
+pub struct Tree {
+    /// The page was read as XML: there `xml:lang` counts on every element. In an HTML page it counts only on elements of other languages.
+    pub is_xml: bool = false
+    pub atoms: looks.atoms.Atoms
+    pub nodes: Vec<Cell>
+    pub parent: Vec<u32> = []
+    pub first: Vec<u32> = []
+    pub last: Vec<u32> = []
+    pub prev: Vec<u32> = []
+    pub next: Vec<u32> = []
+    attrs: Vec<Attr> = []
+    classes: Vec<u32> = []
+    texts: Vec<u8> = []
+    /// Bytes in `texts` and places in `attrs` that nobody uses any more.
+    lost: u64 = 0
+    free: Vec<u32> = []
+    /// Shadow roots by their host.
+    shades: std.Map<u32, u32> = std.Map.new()
+    /// The slot in which a node stands, the first node of each slot, and the node behind a node in the same slot.
+    slot_of: std.Map<u32, u32> = std.Map.new()
+    slot_first: std.Map<u32, u32> = std.Map.new()
+    slot_next: std.Map<u32, u32> = std.Map.new()
+    /// Hosts whose slots must be filled anew.
+    unfilled: Vec<u32> = []
+    /// The names `id`, `class` and `style`.
+    pub ids: [u32; 3] = [0, 0, 0]
+    /// For each atom its number in `looks.word`; atoms behind the end have none.
+    codes: Vec<u8> = []
+    /// For each number of `looks.word` the atom.
+    names: Vec<u32> = [0]
+}
+
+/// All lists together hold at most so many bytes or entries; more is left out.
+const MOST: u64 = 1073741824
+
+/// Memory that nobody writes to costs nothing.
+fn links() -> Vec<u32> { let v = Vec.with_capacity<u32>(ROOM); v.push(0); v.push(0); v }
+
+pub fn Tree.new() -> Tree {
+    let t = Tree { atoms: looks.names.known(), nodes: [Cell {}, Cell { kind: .Page }] }
+    t.parent = links()
+    t.first = links()
+    t.last = links()
+    t.prev = links()
+    t.next = links()
+    t.ids = [t.atoms.add("id"), t.atoms.add("class"), t.atoms.add("style")]
+    let k: u8 = 0
+    loop {
+        let w = looks.atoms.word_at(looks.word.LIST, k)
+        if w.len == 0 { break }
+        let n = t.atoms.add(w)
+        while t.codes.len() <= n.to_u64() { t.codes.push(0) }
+        k += 1
+        t.codes[n.to_u64()] = k
+        t.names.push(n)
+    }
+    t
+}
+
+/// Stands where a tree was taken away; nothing can be asked of it.
+pub fn Tree.none() -> Tree { Tree { atoms: looks.atoms.Atoms.new(), nodes: [] } }
+
+/// The number of an atom in `looks.word`, or 0.
+@inline
+pub fn Tree.code(t: Tree, atom: u32) -> u8 { let i = atom.to_u64(); if i < t.codes.len() { t.codes[i] } else { 0 } }
+
+/// The tag of an element of HTML as a number of `looks.word`; 0 for all else.
+@inline
+pub fn Tree.tag(t: Tree, n: u32) -> u8 { let x = t.nodes[n.to_u64()]; if x.kind == .Element && x.space == .Html { t.code(x.name) } else { 0 } }
+
+/// The same for SVG.
+pub fn Tree.svg_tag(t: Tree, n: u32) -> u8 { let x = t.nodes[n.to_u64()]; if x.kind == .Element && x.space == .Svg { t.code(x.name) } else { 0 } }
+
+/// The value of an attribute by its number in `looks.word`.
+pub fn Tree.value(t: Tree, n: u32, word: u8) -> Option<[u8]> { t.attr(n, t.names[word.to_u64()]) }
+
+pub fn Tree.said(t: Tree, n: u32, word: u8) -> bool { t.has(n, t.names[word.to_u64()]) }
+
+@inline
+pub fn Tree.node(t: Tree, n: u32) -> Node {
+    let i = n.to_u64()
+    let c = t.nodes[i]
+    Node { kind: c.kind, space: c.space, depth: c.depth, parent: t.parent[i], first: t.first[i], last: t.last[i], prev: t.prev[i], next: t.next[i],
+        name: c.name, id: c.id, at: c.at, len: c.len, class_at: c.class_at, class_len: c.class_len, marks: c.marks }
+}
+
+@inline
+pub fn Tree.is_element(t: Tree, n: u32) -> bool { t.nodes[n.to_u64()].kind == .Element }
+
+pub fn Tree.weight(t: Tree) -> u64 {
+    t.atoms.weight() + t.nodes.cap() * std.mem.size_of<Cell>() + t.nodes.len() * 20 + t.attrs.cap() * 12 + t.classes.cap() * 4 + t.texts.cap()
+}
+
+/// 0: there is no room for more.
+pub fn Tree.fresh(mut t: Tree, n: Cell) -> u32 {
+    if t.free.try_pop() is .Some(i) {
+        t.nodes[i.to_u64()] = n
+        return i
+    }
+    if t.nodes.len() >= ROOM { return 0 }
+    t.nodes.push(n)
+    t.parent.push(0)
+    t.first.push(0)
+    t.last.push(0)
+    t.prev.push(0)
+    t.next.push(0)
+    (t.nodes.len() - 1).to_u32()
+}
+
+priv fn Tree.keep(mut t: Tree, text: [u8]) -> u32 {
+    let at = t.texts.len()
+    t.texts.push_bytes(text)
+    at.to_u32()
+}
+
+priv fn Tree.is_full(t: Tree, more: u64) -> bool { t.texts.len() + more > MOST || t.attrs.len() > 64_000_000 }
+
+/// A new element without a parent. In HTML give the name in small letters.
+pub fn Tree.element(mut t: Tree, space: Space, name: [u8]) -> u32 {
+    let name = t.atoms.add(name)
+    t.fresh(Cell { kind: .Element, space, name })
+}
+
+pub fn Tree.text(mut t: Tree, text: [u8]) -> u32 {
+    if t.is_full(text.len) { return t.fresh(Cell { kind: .Text }) }
+    let at = t.keep(text)
+    t.fresh(Cell { kind: .Text, at, len: text.len.to_u32() })
+}
+
+/// A comment and the like: something that is only in the way.
+pub fn Tree.other(mut t: Tree, text: [u8]) -> u32 {
+    let n = t.text(text)
+    if n != 0 { t.nodes[n.to_u64()].kind = .Other }
+    n
+}
+
+/// The root of a further tree.
+pub fn Tree.top(mut t: Tree) -> u32 { t.fresh(Cell { kind: .Page }) }
+
+/// More steps than this from node to node mean a ring. Take one off at each step: below nothing the process ends.
+@inline
+pub fn Tree.steps(t: Tree) -> u64 { t.nodes.len() + 1 }
+
+/// The root above a node: a document, a fragment, a shadow root, or the topmost node of a loose tree.
+pub fn Tree.top_of(t: Tree, n: u32) -> u32 {
+    let at = n
+    let left = t.steps()
+    while t.parent[at.to_u64()] != 0 { left -= 1; at = t.parent[at.to_u64()] }
+    at
+}
+
+/// The document around a node, through shadow roots; 0: it is in none.
+pub fn Tree.document_of(t: Tree, n: u32) -> u32 {
+    let at = t.top_of(n)
+    let left = t.steps()
+    while t.nodes[at.to_u64()].kind == .Shadow { left -= 1; at = t.top_of(t.nodes[at.to_u64()].at) }
+    if t.nodes[at.to_u64()].kind == .Page { at } else { 0 }
+}
+
+/// Old pages: some rules are looser, and capitals in names do not count.
+pub fn Tree.quirks_of(t: Tree, document: u32) -> bool { let c = t.nodes[document.to_u64()]; c.kind == .Page && c.at & 1 != 0 }
+/// Old pages and nearly old ones: lines are only as tall as the text in them.
+pub fn Tree.low_lines_of(t: Tree, document: u32) -> bool { let c = t.nodes[document.to_u64()]; c.kind == .Page && c.at & 2 != 0 }
+pub fn Tree.set_quirks(mut t: Tree, document: u32, on: bool) { t.set_fact(document, 1, on) }
+pub fn Tree.set_low_lines(mut t: Tree, document: u32, on: bool) { t.set_fact(document, 2, on) }
+priv fn Tree.set_fact(mut t: Tree, n: u32, bit: u32, on: bool) {
+    if t.nodes[n.to_u64()].kind != .Page { return }
+    let old = t.nodes[n.to_u64()].at
+    t.nodes[n.to_u64()].at = if on { old | bit } else { old & ~bit }
+}
+
+// State that is no attribute.
+
+/// What was said by `set_state`; before the first time 0.
+pub fn Tree.state(t: Tree, n: u32) -> u32 { t.nodes[n.to_u64()].state & PUBLIC }
+
+/// Has anybody said the state? If not, `checked`, `selected` and the like count as the attributes say.
+@inline
+pub fn Tree.is_said(t: Tree, n: u32) -> bool { t.nodes[n.to_u64()].state & SAID != 0 }
+
+/// Gives the bits that are others now.
+pub fn Tree.set_state(mut t: Tree, n: u32, bits: u32) -> u32 {
+    let i = n.to_u64()
+    if t.nodes[i].kind != .Element { return 0 }
+    let old = t.nodes[i].state
+    t.nodes[i].state = old & ~PUBLIC | bits & PUBLIC | SAID
+    if old & SAID == 0 { PUBLIC } else { (old ^ bits) & PUBLIC }
+}
+
+// Shadow trees.
+
+/// Is there any shadow root in this process?
+@inline
+pub fn Tree.has_shades(t: Tree) -> bool { t.shades.len() > 0 }
+
+/// The shadow root in an element, or 0.
+pub fn Tree.shadow(t: Tree, n: u32) -> u32 { if t.nodes[n.to_u64()].state & HOST == 0 { 0 } else { t.shades.lookup(n) ?? 0 } }
+
+/// The element around a shadow root, or 0.
+pub fn Tree.host(t: Tree, root: u32) -> u32 { let c = t.nodes[root.to_u64()]; if c.kind == .Shadow { c.at } else { 0 } }
+
+/// Makes a shadow root. `by_hand`: scripts say with `set_slotted` what stands in which slot. 0: it has one, or cannot have one.
+pub fn Tree.add_shadow(mut t: Tree, host: u32, by_hand: bool) -> u32 {
+    if t.nodes[host.to_u64()].kind != .Element || t.nodes[host.to_u64()].state & HOST != 0 { return 0 }
+    let n = t.fresh(Cell { kind: .Shadow, at: host })
+    if n == 0 { return 0 }
+    t.nodes[host.to_u64()].state = t.nodes[host.to_u64()].state | HOST
+    if by_hand { t.nodes[n.to_u64()].state = BY_HAND }
+    t.shades.insert(host, n)
+    t.slots_changed(host)
+    n
+}
+
+/// Makes a root that is there already the shadow root of `host`, until `part_shadow`: for whoever keeps shadow trees by itself. False: that cannot be.
+pub fn Tree.join_shadow(mut t: Tree, host: u32, root: u32, by_hand: bool) -> bool {
+    let (h, r) = (host.to_u64(), root.to_u64())
+    if root == PAGE || t.nodes[r].kind != .Page || t.nodes[h].kind != .Element || t.nodes[h].state & HOST != 0 || t.is_over(root, host) { return false }
+    t.nodes[r].kind = .Shadow
+    t.nodes[r].at = host
+    t.nodes[r].state = if by_hand { BY_HAND } else { 0 }
+    t.nodes[h].state = t.nodes[h].state | HOST
+    t.shades.insert(host, root)
+    t.slots_changed(host)
+    true
+}
+
+/// The shadow root of `host` is a root by itself again, and nothing stands in its slots.
+pub fn Tree.part_shadow(mut t: Tree, host: u32) {
+    let root = t.shadow(host)
+    if root == 0 { return }
+    let at = t.after(root, root)
+    let left = t.steps()
+    while at != 0 { left -= 1; if t.tag(at) == looks.word.SLOT { t.empty_slot(at) }; at = t.after(at, root) }
+    let _ = t.shades.remove(host)
+    t.unfilled.retain({ h => h != host })
+    let (h, r) = (host.to_u64(), root.to_u64())
+    t.nodes[h].state = t.nodes[h].state & ~HOST
+    t.nodes[r].kind = .Page
+    t.nodes[r].at = 0
+    t.nodes[r].state = 0
+}
+
+/// The first of what stands in a slot, or 0; `slot_mate` gives the next.
+pub fn Tree.slotted(t: Tree, slot: u32) -> u32 { t.slot_first.lookup(slot) ?? 0 }
+pub fn Tree.slot_mate(t: Tree, n: u32) -> u32 { t.slot_next.lookup(n) ?? 0 }
+/// The slot in which a node stands, or 0.
+pub fn Tree.slot(t: Tree, n: u32) -> u32 { if t.nodes[n.to_u64()].state & PLACED == 0 { 0 } else { t.slot_of.lookup(n) ?? 0 } }
+
+/// Only for roots that are filled by hand.
+pub fn Tree.set_slotted(mut t: Tree, slot: u32, nodes: [u32]) {
+    t.empty_slot(slot)
+    let host = t.host(t.top_of(slot))
+    let last: u32 = 0
+    for n in nodes {
+        if t.parent[n.to_u64()] != host || host == 0 { continue }
+        let old = t.slot(n)
+        if old != 0 {
+            // It leaves its old slot; the others there keep their order.
+            let rest: Vec<u32> = []
+            let c = t.slotted(old)
+            let left = t.steps()
+            while c != 0 { left -= 1; if c != n { rest.push(c) }; c = t.slot_mate(c) }
+            t.empty_slot(old)
+            let before: u32 = 0
+            for c in rest { t.place_in(old, c, before); before = c }
+            if old == slot { last = before }
+        }
+        t.place_in(slot, n, last)
+        last = n
+    }
+    t.mark(slot, MARK_SELF | MARK_BELOW)
+}
+
+priv fn Tree.place_in(mut t: Tree, slot: u32, n: u32, last: u32) {
+    t.slot_of.insert(n, slot)
+    t.nodes[n.to_u64()].state = t.nodes[n.to_u64()].state | PLACED
+    if last == 0 { t.slot_first.insert(slot, n) } else { t.slot_next.insert(last, n) }
+}
+
+priv fn Tree.empty_slot(mut t: Tree, slot: u32) {
+    let c = t.slotted(slot)
+    let left = t.steps()
+    while c != 0 {
+        left -= 1
+        let next = t.slot_mate(c)
+        let _ = t.slot_of.remove(c)
+        let _ = t.slot_next.remove(c)
+        t.nodes[c.to_u64()].state = t.nodes[c.to_u64()].state & ~PLACED
+        c = next
+    }
+    let _ = t.slot_first.remove(slot)
+}
+
+/// Something changed that may put other nodes into the slots of this host.
+priv fn Tree.slots_changed(mut t: Tree, host: u32) { if !t.unfilled.contains(host) { t.unfilled.push(host) } }
+
+/// Puts the children of hosts into the slots with their names. Call it before the page is styled, and before a script asks.
+pub fn Tree.fill_slots(mut t: Tree) {
+    if t.unfilled.len() == 0 { return }
+    for host in std.mem.replace(mut t.unfilled, []) {
+        let root = t.shadow(host)
+        if root == 0 { continue }
+        let by_hand = t.nodes[root.to_u64()].state & BY_HAND != 0
+        // The first slot of a name in the order of the tree gets all.
+        let slots: std.Map<u32, u32> = std.Map.new()
+        let ends: std.Map<u32, u32> = std.Map.new()
+        let at = t.after(root, root)
+        let left = t.steps()
+        while at != 0 {
+            left -= 1
+            if t.tag(at) == looks.word.SLOT {
+                if !by_hand { t.empty_slot(at) }
+                let name = t.atoms.add((t.value(at, looks.word.NAME) ?? t.letters(0)).to_vec().view_of())
+                if slots.lookup(name).is_none() { slots.insert(name, at) }
+            }
+            at = t.after(at, root)
+        }
+        if !by_hand {
+            let c = t.first[host.to_u64()]
+            left = t.steps()
+            while c != 0 {
+                left -= 1
+                let kind = t.nodes[c.to_u64()].kind
+                let old = t.slot(c)
+                if old != 0 { t.empty_slot(old) }
+                if kind == .Element || kind == .Text {
+                    let name = if kind == .Element { t.atoms.find(t.value(c, looks.word.SLOT) ?? t.letters(0)) } else { Option.Some(0u32) }
+                    if name is .Some(k) { if slots.lookup(k) is .Some(slot) { t.place_in(slot, c, ends.lookup(slot) ?? 0); ends.insert(slot, c) } }
+                }
+                c = t.next[c.to_u64()]
+            }
+        }
+        t.mark(host, MARK_SELF | MARK_BELOW)
+    }
+}
+
+// The tree as it is shown: the children of a host are those of its shadow root, and those of a slot what stands in it.
+
+@inline
+pub fn Tree.shown_first(t: Tree, n: u32) -> u32 { if t.shades.len() == 0 { t.first[n.to_u64()] } else { t.deep_first(n) } }
+
+priv fn Tree.deep_first(t: Tree, n: u32) -> u32 {
+    let root = t.shadow(n)
+    if root != 0 { return t.first[root.to_u64()] }
+    let c = t.slot_first.lookup(n) ?? 0
+    if c != 0 { c } else { t.first[n.to_u64()] }
+}
+
+@inline
+pub fn Tree.shown_next(t: Tree, n: u32) -> u32 { if t.nodes[n.to_u64()].state & PLACED == 0 { t.next[n.to_u64()] } else { t.slot_mate(n) } }
+
+@inline
+pub fn Tree.shown_up(t: Tree, n: u32) -> u32 { if t.shades.len() == 0 { t.parent[n.to_u64()] } else { t.deep_up(n) } }
+
+priv fn Tree.deep_up(t: Tree, n: u32) -> u32 {
+    let slot = t.slot(n)
+    if slot != 0 { return slot }
+    let up = t.parent[n.to_u64()]
+    if up == 0 { t.host(n) } else if t.nodes[up.to_u64()].kind == .Shadow { t.nodes[up.to_u64()].at } else { up }
+}
+
+/// Is it shown nowhere, because its parent has a shadow root without a slot for it?
+pub fn Tree.is_left_out(t: Tree, n: u32) -> bool { t.shades.len() > 0 && t.slot(n) == 0 && t.parent[n.to_u64()] != 0 && t.nodes[t.parent[n.to_u64()].to_u64()].state & HOST != 0 }
+
+/// All nodes below one, those in shadow trees too.
+pub fn Tree.all_below(t: Tree, n: u32, mut out: Vec<u32>) {
+    let (i, root) = (out.len(), n)
+    let left = t.steps() * 2
+    loop {
+        let at = t.after(root, root)
+        while at != 0 { left -= 1; out.push(at); at = t.after(at, root) }
+        if t.shades.len() == 0 { return }
+        let shade = t.shadow(root)
+        if shade != 0 { let at = t.after(shade, shade); while at != 0 { left -= 1; out.push(at); at = t.after(at, shade) } }
+        // Each host that was found has more below it.
+        root = 0
+        while i < out.len() && root == 0 { let h = t.shadow(out[i]); i += 1; if h != 0 { root = h } }
+        if root == 0 { return }
+    }
+}
+
+/// The letters of a text or a comment.
+pub fn Tree.letters(t: Tree, n: u32) -> [u8] {
+    let x = t.node(n)
+    let at = if x.kind == .Text || x.kind == .Other { (x.at.to_u64(), x.len.to_u64()) } else { (0u64, 0u64) }
+    t.texts.view_range(at.0, at.0 + at.1)
+}
+
+pub fn Tree.set_text(mut t: Tree, n: u32, text: [u8]) {
+    if t.node(n).kind != .Text || t.is_full(text.len) { return }
+    t.lost += t.node(n).len.to_u64()
+    let at = t.keep(text)
+    t.nodes[n.to_u64()].at = at
+    t.nodes[n.to_u64()].len = text.len.to_u32()
+    t.tidy()
+}
+
+/// The value of an attribute by its atom. None: it is not there.
+pub fn Tree.attr(t: Tree, n: u32, name: u32) -> Option<[u8]> {
+    let x = t.nodes[n.to_u64()]
+    if x.kind != .Element || name == 0 { return .None }
+    for i in x.at.to_u64()..(x.at + x.len).to_u64() {
+        let a = t.attrs[i]
+        if a.name == name { return .Some(t.texts.view_range(a.at.to_u64(), (a.at + a.len).to_u64())) }
+    }
+    .None
+}
+
+pub fn Tree.has(t: Tree, n: u32, name: u32) -> bool {
+    let x = t.nodes[n.to_u64()]
+    if x.kind != .Element || name == 0 { return false }
+    for i in x.at.to_u64()..(x.at + x.len).to_u64() { if t.attrs[i].name == name { return true } }
+    false
+}
+
+/// The language that an element itself names. An empty text: it is not known, whatever elements above say.
+pub fn Tree.lang(t: Tree, n: u32) -> Option<[u8]> {
+    if t.value(n, looks.word.LANG) is .Some(v) { return .Some(v) }
+    if t.is_xml || t.space_of(n) != .Html { t.value(n, looks.word.XML_LANG) } else { .None }
+}
+
+/// How many attributes it has, and one of them: its name and value.
+pub fn Tree.attr_count(t: Tree, n: u32) -> u64 { if t.is_element(n) { t.node(n).len.to_u64() } else { 0 } }
+
+pub fn Tree.attr_at(t: Tree, n: u32, i: u64) -> (u32, [u8]) {
+    let a = t.attrs[t.node(n).at.to_u64() + i]
+    (a.name, t.texts.view_range(a.at.to_u64(), (a.at + a.len).to_u64()))
+}
+
+pub fn Tree.classes_of(t: Tree, n: u32) -> [u32] {
+    let x = t.nodes[n.to_u64()]
+    t.classes.view_of()[x.class_at.to_u64()..x.class_at.to_u64() + x.class_len.to_u64()]
+}
+
+@inline
+pub fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13 && c != 11) }
+
+/// Keeps what is asked for often in the node: the id and the classes.
+priv fn Tree.note(mut t: Tree, n: u32, name: u32, value: [u8]) {
+    let i = n.to_u64()
+    if name == t.ids[0] {
+        t.nodes[i].id = t.atoms.add(value)
+    } else if name == t.ids[1] {
+        t.lost += t.nodes[i].class_len.to_u64() * 4
+        let at = t.classes.len()
+        let k: u64 = 0
+        while k < value.len && t.classes.len() - at < 60_000 {
+            while k < value.len && is_space(value[k]) { k += 1 }
+            let start = k
+            while k < value.len && !is_space(value[k]) { k += 1 }
+            if k > start {
+                let word = value[start..k]
+                let c = t.atoms.add(word)
+                t.classes.push(c)
+            }
+        }
+        t.nodes[i].class_at = at.to_u32()
+        t.nodes[i].class_len = (t.classes.len() - at).to_u16()
+    }
+}
+
+/// Sets an attribute. In HTML give the name in small letters. The value must not lie in the tree itself.
+pub fn Tree.set_attr(mut t: Tree, n: u32, name: [u8], value: [u8]) { let name = t.atoms.add(name); t.put_attr(n, name, value) }
+
+/// The same with the atom of the name.
+pub fn Tree.put_attr(mut t: Tree, n: u32, name: u32, value: [u8]) {
+    if !t.is_element(n) || t.is_full(value.len) { return }
+    let x = t.node(n)
+    t.note(n, name, value)
+    if t.shades.len() > 0 { t.note_slot_names(n, name) }
+    let at = t.keep(value)
+    let (a, end) = (x.at.to_u64(), (x.at + x.len).to_u64())
+    for i in a..end {
+        if t.attrs[i].name == name {
+            t.lost += t.attrs[i].len.to_u64()
+            t.attrs[i].at = at
+            t.attrs[i].len = value.len.to_u32()
+            t.tidy()
+            return
+        }
+    }
+    // The last list can grow where it is; another moves to the end.
+    if end != t.attrs.len() || x.len == 0 {
+        t.nodes[n.to_u64()].at = t.attrs.len().to_u32()
+        for i in a..end { let old = t.attrs[i]; t.attrs.push(old) }
+        t.lost += (end - a) * 12
+    }
+    t.attrs.push(Attr { name, at, len: value.len.to_u32() })
+    t.nodes[n.to_u64()].len += 1
+    t.tidy()
+}
+
+pub fn Tree.drop_attr(mut t: Tree, n: u32, name: [u8]) {
+    let .Some(name) = t.atoms.find(name) else { return }
+    let x = t.node(n)
+    if x.kind != .Element || name == 0 { return }
+    let (a, end) = (x.at.to_u64(), (x.at + x.len).to_u64())
+    for i in a..end {
+        if t.attrs[i].name != name { continue }
+        t.lost += t.attrs[i].len.to_u64() + 12
+        for k in i + 1..end { t.attrs[k - 1] = t.attrs[k] }
+        t.nodes[n.to_u64()].len -= 1
+        if name == t.ids[0] { t.nodes[n.to_u64()].id = 0 }
+        if name == t.ids[1] { t.nodes[n.to_u64()].class_len = 0 }
+        if t.shades.len() > 0 { t.note_slot_names(n, name) }
+        return
+    }
+}
+
+priv fn Tree.note_slot_names(mut t: Tree, n: u32, name: u32) {
+    let up = t.parent[n.to_u64()]
+    if name == t.names[looks.word.SLOT.to_u64()] && up != 0 { if t.nodes[up.to_u64()].state & HOST != 0 { t.slots_changed(up) } }
+    if name == t.names[looks.word.NAME.to_u64()] && t.tag(n) == looks.word.SLOT { let host = t.host(t.top_of(n)); if host != 0 { t.slots_changed(host) } }
+}
+
+/// Forgets the attributes or the text of a node, but not its id: somebody else has them now.
+pub fn Tree.let_go(mut t: Tree, n: u32) {
+    let i = n.to_u64()
+    let x = t.nodes[i]
+    if x.kind == .Element { for k in x.at.to_u64()..(x.at + x.len).to_u64() { t.lost += t.attrs[k].len.to_u64() + 12 } } else { t.lost += x.len.to_u64() }
+    t.lost += x.class_len.to_u64() * 4
+    t.nodes[i].len = 0
+    t.nodes[i].class_len = 0
+    t.tidy()
+}
+
+/// Takes a node out of its parent; it stays usable.
+pub fn Tree.take_out(mut t: Tree, n: u32) {
+    let i = n.to_u64()
+    let (up, prev, next) = (t.parent[i], t.prev[i], t.next[i])
+    if up == 0 { return }
+    if prev != 0 { t.next[prev.to_u64()] = next } else { t.first[up.to_u64()] = next }
+    if next != 0 { t.prev[next.to_u64()] = prev } else { t.last[up.to_u64()] = prev }
+    if t.shades.len() > 0 { t.note_slots(n, up) }
+    t.parent[i] = 0
+    t.prev[i] = 0
+    t.next[i] = 0
+}
+
+/// Asks for new styles, see `MARK_SELF`. Whoever goes down through the page as it is shown must find the mark.
+pub fn Tree.mark(mut t: Tree, n: u32, how: u16) {
+    if t.nodes[n.to_u64()].marks & how == how { return }
+    t.nodes[n.to_u64()].marks = t.nodes[n.to_u64()].marks | how
+    let up = t.shown_up(n)
+    // Ends also in a ring: each has the mark then.
+    while up != 0 && t.nodes[up.to_u64()].marks & MARK_INSIDE == 0 { t.nodes[up.to_u64()].marks = t.nodes[up.to_u64()].marks | MARK_INSIDE; up = t.shown_up(up) }
+}
+
+/// Is `a` the node `n` or above it? What stands in a shadow tree is below its host.
+pub fn Tree.is_over(t: Tree, a: u32, n: u32) -> bool {
+    let at = n
+    let left = t.steps()
+    while at != 0 { if at == a { return true }; left -= 1; let up = t.parent[at.to_u64()]; at = if up == 0 { t.host(at) } else { up } }
+    false
+}
+
+/// Puts `n` under `parent`, before `before` or, with 0, at the end. False: that would make a ring, or `before` is not there.
+pub fn Tree.put(mut t: Tree, parent: u32, n: u32, before: u32) -> bool {
+    let over = t.node(parent).kind
+    if n <= PAGE || (over != .Element && over != .Page && over != .Shadow) || t.nodes[n.to_u64()].kind == .Shadow || n == parent { return false }
+    // Below a node without children there is nothing, so that this takes no longer in a deep page.
+    if (t.first[n.to_u64()] != 0 || t.nodes[n.to_u64()].state & HOST != 0) && t.is_over(n, parent) { return false }
+    if before != 0 && t.node(before).parent != parent { return false }
+    if before == n { return true }
+    t.take_out(n)
+    let prev = if before == 0 { t.node(parent).last } else { t.node(before).prev }
+    let i = n.to_u64()
+    t.hang(parent, n, prev, before)
+    if t.first[i] == 0 { return true }
+    // Everything below is now as deep as its new place says.
+    let at = n
+    let left = t.steps()
+    while at != 0 {
+        left -= 1
+        let up = t.parent[at.to_u64()]
+        t.nodes[at.to_u64()].depth = std.num.min(t.nodes[up.to_u64()].depth, 60_000) + 1
+        at = t.after(at, n)
+    }
+    true
+}
+
+/// Puts a new node without children at the end of `parent`, without looking whether that may be: for parsers.
+pub fn Tree.add(mut t: Tree, parent: u32, n: u32) { let last = t.last[parent.to_u64()]; t.hang(parent, n, last, 0) }
+
+priv fn Tree.hang(mut t: Tree, parent: u32, n: u32, prev: u32, next: u32) {
+    let i = n.to_u64()
+    let up = parent.to_u64()
+    t.parent[i] = parent
+    t.prev[i] = prev
+    t.next[i] = next
+    if prev == 0 { t.first[up] = n } else { t.next[prev.to_u64()] = n }
+    if next == 0 { t.last[up] = n } else { t.prev[next.to_u64()] = n }
+    t.nodes[i].depth = std.num.min(t.nodes[up].depth, 60_000) + 1
+    if t.shades.len() > 0 { t.note_slots(n, parent) }
+}
+
+/// A node comes to `up` or leaves it: is somebody's slot touched by that?
+priv fn Tree.note_slots(mut t: Tree, n: u32, up: u32) {
+    let old = t.slot(n)
+    if old != 0 { t.empty_slot(old) }
+    if t.nodes[up.to_u64()].state & HOST != 0 { t.slots_changed(up) }
+    let host = t.host(t.top_of(up))
+    if host == 0 { return }
+    let at = n
+    let left = t.steps()
+    while at != 0 { left -= 1; if t.tag(at) == looks.word.SLOT { t.empty_slot(at); t.slots_changed(host) }; at = t.after(at, n) }
+}
+
+pub fn Tree.space_of(t: Tree, n: u32) -> Space { t.node(n).space }
+
+/// The node after `at` in the order of the page, inside of `top`; 0 at the end.
+pub fn Tree.after(t: Tree, at: u32, top: u32) -> u32 {
+    let first = t.first[at.to_u64()]
+    if first != 0 { first } else { t.after_all(at, top) }
+}
+
+/// The same, but not into `at`.
+pub fn Tree.after_all(t: Tree, at: u32, top: u32) -> u32 {
+    let n = at
+    let left = t.steps()
+    while n != 0 && n != top {
+        left -= 1
+        let next = t.next[n.to_u64()]
+        if next != 0 { return next }
+        n = t.parent[n.to_u64()]
+    }
+    0
+}
+
+/// Gives a node, all below it and the shadow trees in it back. Nobody may use their numbers any more.
+pub fn Tree.free(mut t: Tree, n: u32) {
+    if n <= PAGE || t.nodes[n.to_u64()].kind == .Free { return }
+    t.take_out(n)
+    let all: Vec<u32> = [n]
+    t.all_below(n, mut all)
+    for k in 0u64..all.len() { let root = t.shadow(all[k]); if root != 0 { all.push(root) } }
+    for i in all {
+        let x = t.nodes[i.to_u64()]
+        t.lost += if x.kind != .Element { x.len.to_u64() } else { x.len.to_u64() * 40 + x.class_len.to_u64() * 4 }
+        assert x.kind != .Free
+        if t.shades.len() > 0 { t.empty_slot(i); if x.state & PLACED != 0 { let s = t.slot(i); if s != 0 { t.empty_slot(s) } } }
+        if x.state & HOST != 0 { let _ = t.shades.remove(i) }
+        let k = i.to_u64()
+        t.nodes[k] = Cell {}
+        t.parent[k] = 0
+        t.first[k] = 0
+        t.last[k] = 0
+        t.prev[k] = 0
+        t.next[k] = 0
+        t.free.push(i)
+    }
+    t.tidy()
+}
+
+/// Writes the lists anew when a good part of them is no longer used.
+priv fn Tree.tidy(mut t: Tree) {
+    if t.lost < 65536 || t.lost * 2 < t.texts.len() + t.attrs.len() * 12 + t.classes.len() * 4 { return }
+    t.lost = 0
+    let texts: Vec<u8> = []
+    let attrs: Vec<Attr> = []
+    let classes: Vec<u32> = []
+    for i in 1u64..t.nodes.len() {
+        let x = t.nodes[i]
+        if x.kind == .Text || x.kind == .Other {
+            t.nodes[i].at = texts.len().to_u32()
+            texts.push_bytes(t.texts.view_range(x.at.to_u64(), (x.at + x.len).to_u64()))
+        } else if x.kind == .Element {
+            t.nodes[i].at = attrs.len().to_u32()
+            for k in x.at.to_u64()..(x.at + x.len).to_u64() {
+                let a = t.attrs[k]
+                attrs.push(Attr { name: a.name, at: texts.len().to_u32(), len: a.len })
+                texts.push_bytes(t.texts.view_range(a.at.to_u64(), (a.at + a.len).to_u64()))
+            }
+            t.nodes[i].class_at = classes.len().to_u32()
+            for k in 0u64..x.class_len.to_u64() { classes.push(t.classes[x.class_at.to_u64() + k]) }
+        }
+    }
+    t.texts = texts
+    t.attrs = attrs
+    t.classes = classes
+}
+
+/// The text of a node and of all below it.
+pub fn Tree.all_text(t: Tree, n: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = n
+    let left = t.steps()
+    while at != 0 {
+        left -= 1
+        if t.nodes[at.to_u64()].kind == .Text { out.push_bytes(t.letters(at)) }
+        at = t.after(at, n)
+    }
+    out
+}

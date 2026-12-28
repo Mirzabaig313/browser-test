@@ -1,0 +1,427 @@
+/// The functions that the world in JavaScript calls. They take and give only texts, numbers and bytes.
+namespace owl.world.natives
+
+/// In the order of their numbers. The number goes along with each function, above the address of the state.
+pub const NAMES: [str; 36] = [
+    "now", "memory", "collect", "pageText", "url", "join", "rules", "urlSet", "encode", "encodeAs", "encoding", "decode", "random", "digest", "send", "ask", "source",
+    "run", "importMap", "resolve", "module", "deliver", "evaluate", "frame", "end", "stage", "leave",
+    "crewStart", "crewPost", "crewStop", "crewFree", "crewStill", "crewState", "crewRest", "askAll", "noEval",
+]
+/// Those that a world has no more when it is over: what speaks with the keeper, runs code or belongs to its modules.
+fn ends_with_it(which: u64) -> bool { match which { 14 | 15 | 17 | 18 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => true, _ => false } }
+pub const ABOVE: u64 = 0x1_0000_0000_0000
+
+pub extern service Hash {
+    fn sha1(at: u64, n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA1"
+    fn sha256(at: u64, n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA256"
+    fn sha384(at: u64, n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA384"
+    fn sha512(at: u64, n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA512"
+    @c_symbol("owl_world_native") fn native_code() -> std.ffi.CFn<fn(owl.world.jsc.Ctx, owl.world.jsc.Val, u64, u64, u64, u64) -> owl.world.jsc.Val>
+}
+
+/// The functions of every world. Those of the tree are only for the page and its frames: a worker has no nodes.
+pub fn give_some(c: owl.world.jsc.Ctx, o: owl.world.jsc.Val, h: owl.world.state.Home) needs { Hash, owl.world.jsc.Js, std.Unsafe } {
+    for i in 0..NAMES.len() { owl.world.jsc.function(c, o, NAMES[i], Hash.native_code(), h.at + i * ABOVE) }
+}
+pub fn give_all(c: owl.world.jsc.Ctx, o: owl.world.jsc.Val, h: owl.world.state.Home) needs { Hash, owl.world.jsc.Js, std.Unsafe } {
+    give_some(c, o, h)
+    for i in 0..owl.world.far.NAMES.len() { owl.world.jsc.function(c, o, owl.world.far.NAMES[i], Hash.native_code(), h.at + (NAMES.len() + i) * ABOVE) }
+}
+
+@c_fn("owl_world_native")
+pub fn on_native(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, a: u64, e: u64) -> owl.world.jsc.Val {
+    provide { owl.world.crew.Threads, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+        let q = owl.world.jsc.asked(c, n, a, e)
+        let d = owl.world.jsc.Js.data(f)
+        let h = owl.world.state.Home { at: d % ABOVE }
+        // Nodes that came from a world which is over live on, and what they need works: the tree, addresses and texts.
+        if h.get().dead != 0 && ends_with_it(d / ABOVE) { return q.refuse("this world is over") }
+        if d / ABOVE >= NAMES.len() { return provide { owl.world.far.Far } { owl.world.far.call(h, d / ABOVE - NAMES.len(), c, n, a, e) } }
+        try { answer(q, h, d / ABOVE)? } catch { owl.world.jsc.Refused { why } => q.refuse(why) }
+    }
+}
+
+fn answer(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.world.jsc.Val
+    needs { owl.world.crew.Threads, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    match which {
+        0 => return owl.world.jsc.Js.number(c, (std.perf.now_ns() - h.get().begun).to_f64() / 1e6)
+        1 => return owl.world.jsc.Js.number(c, owl.world.frame.memory())
+        2 => owl.world.jsc.Js.collect(c)
+        // The page itself as text, for what is no HTML.
+        3 => return owl.world.jsc.make_text(c, take_page(h))
+        4 => return if owl.world.url.read(q.str(0), if q.has(1) { q.str(1) } else { "" }) is .Some(u) { parts(c, u) } else { owl.world.jsc.Js.null(c) }
+        5 => return if owl.world.url.join(q.str(0), if q.has(1) { q.str(1) } else { "" }) is .Some(u) { owl.world.jsc.make_text(c, u) } else { owl.world.jsc.Js.null(c) }
+        6 => return rules(q)?
+        7 => {
+            let .Some(u) = owl.world.url.read(q.str(0), "") else { fail owl.world.jsc.Refused { why: "this is no address" } }
+            return parts(c, owl.world.url.put(u, q.str(1), q.str(2)))
+        }
+        8 => return owl.world.jsc.make_buffer(c, q.text(0))
+        // Text in the encoding of a page, for forms and addresses.
+        9 => return owl.world.jsc.make_buffer(c, marrow.encode(q.text(0), marrow.encoding_for_label(q.str(1)) ?? .Utf8))
+        10 => return owl.world.jsc.make_text(c, if marrow.encoding_for_label(q.str(0)) is .Some(e) { std.text.ascii_lower_str(e.name()) } else { "" })
+        11 => return decode(q, h)?
+        12 => {
+            let b = Vec.zeroed_u8(std.num.min(std.num.max(q.number(0), 0.0).to_u64(), 65_536u64))
+            let n = b.len()
+            owl.world.frame.Sys.random(mut b, n)
+            return owl.world.jsc.make_buffer(c, b)
+        }
+        13 => return digest(q)?
+        14 => {
+            // The place of bytes is asked for last: making a text of something could run a script.
+            let head = q.text(0)
+            let r = if q.has(1) { q.room(1)? } else { owl.world.jsc.Room { at: 0, len: 0 } }
+            let s = h.get()
+            if s.top != 0 { owl.world.crew.post(s.top, s.box, owl.world.jsc.new(head), r)? } else { owl.world.frame.send(head, r.at, r.len) }
+        }
+        15 => return ask(q, h)?
+        16 => return source(q, h)?
+        17 | 22 => return run(q, h)
+        18 => {
+            let text = q.str(0)
+            let base = q.str(1)
+            let m = map_of(h)
+            try { m.add(text, base)? } catch { owl.world.maps.Unknown { why } => fail owl.world.jsc.Refused { why } }
+            let s = h.get()
+            owl.world.state.drop(s.map)
+            s.map = owl.world.state.keep(std.json.encode(m))
+            h.put(s)
+        }
+        19 => {
+            let name = q.str(0)
+            let base = q.str(1)
+            let url = try { map_of(h).resolve(name, base)? } catch { owl.world.maps.Unknown { why } => fail owl.world.jsc.Refused { why } }
+            return owl.world.jsc.make_text(c, url)
+        }
+        // module(source, address, base): runs a module that is written in the page and gives its promise.
+        20 => {
+            let r = rewrite(h, q.text(0), true, q.str(2))?
+            for n in r.needs { owl.world.modules.want(h, n) }
+            // JavaScriptCore asks the loader for this one, too, so it is there already.
+            let url = q.str(1)
+            let code = r.code ?? []
+            owl.world.modules.keep(h, url, .Text(code.clone()))
+            return owl.world.modules.run(h, code, url)?
+        }
+        21 => deliver(q, h)?
+        23 => {
+            let .Some(kin) = q.at(0) else { fail owl.world.jsc.Refused { why: "a frame needs its page" } }
+            return owl.world.world.frame(h, kin)?
+        }
+        24 => owl.world.world.end(h)
+        // Only for the page: a worker has no canvas, and must not end the others.
+        25 => if h.get().top == 0 { return owl.world.stage.load(c) }
+        // Ends at once, without tidying up.
+        26 => if h.get().main == 0 && h.get().top == 0 { owl.world.frame.Sys.leave(4) }
+        // ---- Workers. Only our own code calls these, with numbers of boxes that came from here.
+        // crewStart(how far the clock was moved on)
+        27 => return owl.world.jsc.Js.number(c, owl.world.crew.start(h, q.number(0))?.to_f64())
+        // crewPost(box or 0 for the page, text, bytes)
+        28 => {
+            let s = h.get()
+            let r = if q.has(2) { q.room(2)? } else { owl.world.jsc.Room { at: 0, len: 0 } }
+            let to = q.number(0).to_u64()
+            let .Some(v) = q.at(1) else { fail owl.world.jsc.Refused { why: "a text is needed here" } }
+            let .Some(text) = owl.world.jsc.Js.to_text(c, v, 0) else { fail owl.world.jsc.Refused { why: "a text is needed here" } }
+            owl.world.crew.post(if to == 0 { s.top } else { to }, s.box, text, r)?
+        }
+        29 => owl.world.crew.stop(q.number(0).to_u64())
+        30 => owl.world.crew.free(q.number(0).to_u64())
+        // crewStill(0, 1 or 2), or crewStill(-1, how far the clock was moved on, what it says now)
+        31 => if q.number(0) < 0.0 { owl.world.crew.move_on(h, q.number(1), q.number(2)) } else { owl.world.crew.still(h, q.number(0).to_u64()) }
+        32 => {
+            let n = owl.world.crew.state(h)
+            return owl.world.jsc.make_array(c, [owl.world.jsc.Js.number(c, n[0]), owl.world.jsc.Js.number(c, n[1]), owl.world.jsc.Js.number(c, n[2]), owl.world.jsc.Js.number(c, n[3])])
+        }
+        33 => owl.world.crew.rest(h.get().box, q.number(0), q.number(1))
+        34 => return ask_all(q, h)?
+        // Texts are no code any more in this world, except those that our own code runs.
+        35 => { owl.world.jsc.Js.evaluates(h.get().c, false, owl.world.jsc.new("the policy of the page refuses text as code (Content-Security-Policy)")) }
+        _ => {}
+    }
+    owl.world.jsc.Js.undefined(c)
+}
+
+/// The numbers as they lie in the memory of an Int32Array.
+fn numbers(c: owl.world.jsc.Ctx, n: Vec<i32>) -> owl.world.jsc.Val needs { owl.world.jsc.Js } {
+    let size = n.len() * 4
+    let p = owl.world.jsc.Js.malloc(std.num.max(size, 1u64))
+    if p == 0 { return owl.world.jsc.Js.undefined(c) }
+    let _ = owl.world.jsc.Js.fill_numbers(p, n, size)
+    owl.world.jsc.give(c, p, size)
+}
+/// The page itself as UTF-8. It is given away once.
+pub fn take_page(h: owl.world.state.Home) -> Vec<u8> needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let r = s.page
+    if r.at == 0 { return [] }
+    s.page = owl.world.jsc.Room { at: 0, len: 0 }
+    h.put(s)
+    let out: Vec<u8> = []
+    let d = marrow.Decoder.plain(marrow.encoding_at(s.encoding), false)
+    let _ = read(mut d, r, true, mut out)
+    owl.world.state.drop(r)
+    out
+}
+fn map_of(h: owl.world.state.Home) -> owl.world.maps.ImportMap needs { owl.world.jsc.Js, std.Unsafe } {
+    let r = h.get().map
+    if r.len == 0 { return owl.world.maps.ImportMap {} }
+    std.json.decode<owl.world.maps.ImportMap>(owl.world.jsc.as_str(r.part(0, r.len))) catch { _ => owl.world.maps.ImportMap {} }
+}
+
+fn parts(c: owl.world.jsc.Ctx, u: std.url.Url) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    let p = owl.world.url.parts(u)
+    let all: [owl.world.jsc.Val; 11] = [owl.world.jsc.Js.undefined(c); 11]
+    for i in 0..11u64 { all[i] = owl.world.jsc.make_text(c, p[i]) }
+    owl.world.jsc.make_array(c, all)
+}
+
+/// Where the rules of a style sheet lie, for `readRules` in `style.js`: for each its beginning, its bracket or -1, the end of what is in
+/// the brackets, and its end.
+fn rules(q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let .Some(v) = q.at(0) else { fail owl.world.jsc.Refused { why: "a text is needed here" } }
+    let .Some(s) = owl.world.jsc.Js.to_text(q.c, v, 0) else { fail owl.world.jsc.Refused { why: "a text is needed here" } }
+    let n = owl.world.jsc.Js.text_len(s)
+    let w = Vec.filled(n, 0u16)
+    if n > 0 { s.letters_to(mut w) }
+    owl.world.jsc.Js.text_free(s)
+    numbers(q.c, rules_in(w))
+}
+pub fn rules_in(s: [u16]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let i: u64 = 0
+    while i < s.len {
+        let from = i
+        let deep: i64 = 0
+        let quote: u16 = 0
+        let open: i32 = -1
+        while i < s.len {
+            let c = s[i]
+            if c == 0x5C {
+                i += 1
+            } else if quote != 0 {
+                if c == quote { quote = 0 }
+            } else if c == 0x22 || c == 0x27 {
+                quote = c
+            } else if c == 0x7B {
+                if deep == 0 { open = i.to_i32() }
+                deep += 1
+            } else if c == 0x7D {
+                deep -= 1
+                if deep <= 0 { i += 1; break }
+            } else if c == 0x3B && deep == 0 {
+                i += 1
+                break
+            }
+            i += 1
+        }
+        i = std.num.min(i, s.len)
+        out.push(from.to_i32())
+        out.push(open)
+        out.push(i.to_i32() - (if deep <= 0 { 1i32 } else { 0i32 }))
+        out.push(i.to_i32())
+    }
+    out
+}
+
+/// decode(bytes, label, fatal, keep the sign at the beginning, number of a decoder that goes on or 0, more follows): a text, or with more to
+/// follow the number of the decoder and a text.
+fn decode(q: owl.world.jsc.Asked, h: owl.world.state.Home) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let .Some(e) = marrow.encoding_for_label(q.str(1)) else { fail owl.world.jsc.Refused { why: "this encoding is not known" } }
+    let more = q.flag(5)
+    let d = marrow.Decoder.plain(e, q.flag(3))
+    let key = "d ${std.num.max(q.number(4), 0.0).to_u64()}"
+    let r = if q.has(0) { q.room(0)? } else { owl.world.jsc.Room { at: 0, len: 0 } }
+    let s = h.get()
+    let old = owl.world.jsc.get(s.c, s.desk, key)
+    if owl.world.jsc.Js.is_text(s.c, old) {
+        owl.world.jsc.set(s.c, s.desk, key, owl.world.jsc.Js.undefined(s.c))
+        d = std.json.decode<marrow.Decoder>(owl.world.jsc.as_str(owl.world.jsc.text(s.c, old))) catch { _ => marrow.Decoder.plain(e, true) }
+    }
+    let out: Vec<u8> = []
+    if !read(mut d, r, !more, mut out) && q.flag(2) { fail owl.world.jsc.Refused { why: "these bytes are not valid in this encoding" } }
+    let text = owl.world.jsc.make_text(q.c, out)
+    if !more { return text }
+    s.decoders += 1
+    h.put(s)
+    owl.world.jsc.set(s.c, s.desk, "d ${s.decoders}", owl.world.jsc.make_text(s.c, std.json.encode(d)))
+    owl.world.jsc.make_array(q.c, [owl.world.jsc.Js.number(q.c, s.decoders.to_f64()), text])
+}
+/// Decodes in parts, so that the bytes are never there twice.
+fn read(mut d: marrow.Decoder, r: owl.world.jsc.Room, last: bool, mut out: Vec<u8>) -> bool needs { owl.world.jsc.Js } {
+    let good = true
+    let i: u64 = 0
+    out.reserve(r.len)
+    loop {
+        let to = std.num.min(i + 65_536, r.len)
+        let end = to == r.len
+        if !d.more(r.part(i, to), last && end, mut out) { good = false }
+        if end { return good }
+        i = to
+    }
+}
+
+fn digest(q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { Hash, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let kind = q.str(0)
+    let r = q.room(1)?
+    if r.len > 0xFFFF_FFFF { fail owl.world.jsc.Refused { why: "too long" } }
+    let out: [u8; 64] = [0; 64]
+    let n: u64 = match kind {
+        "SHA-1" => { let _ = Hash.sha1(r.at, r.len.to_u32(), mut out); 20 }
+        "SHA-256" => { let _ = Hash.sha256(r.at, r.len.to_u32(), mut out); 32 }
+        "SHA-384" => { let _ = Hash.sha384(r.at, r.len.to_u32(), mut out); 48 }
+        "SHA-512" => { let _ = Hash.sha512(r.at, r.len.to_u32(), mut out); 64 }
+        _ => fail owl.world.jsc.Refused { why: "this hash is not known" }
+    }
+    owl.world.jsc.make_buffer(q.c, out[0..n])
+}
+
+/// Asks and waits, for `document.cookie` and requests that a script waits for. What else comes meanwhile is kept for later.
+fn ask(q: owl.world.jsc.Asked, h: owl.world.state.Home) -> owl.world.jsc.Val needs { owl.world.crew.Threads, owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let top = h.main()
+    let id = std.num.max(q.number(1), 0.0).to_u64()
+    let head = q.text(0)
+    let r = if q.has(2) { q.room(2)? } else { owl.world.jsc.Room { at: 0, len: 0 } }
+    if h.get().top != 0 {
+        owl.world.crew.post(h.get().top, h.get().box, owl.world.jsc.new(head), r)?
+        return owl.world.crew.answer(h, id)?
+    }
+    owl.world.frame.send(head, r.at, r.len)
+    let since = owl.world.state.ms()
+    loop {
+        while !owl.world.frame.wait(1000) { owl.world.page.alive(top) }
+        let m = owl.world.frame.receive()
+        if is_answer(m.head, id) {
+            // The time that the network took is not the time of the script.
+            let s = top.get()
+            if s.running > 0 { s.running += owl.world.state.ms() - since }
+            top.put(s)
+            return pair(q.c, m)
+        }
+        let s = top.get()
+        owl.world.jsc.set(s.c, s.desk, "e ${s.early}", pair(s.c, m))
+        s.early += 1
+        top.put(s)
+    }
+}
+/// askAll(messages, one in each line, their numbers, ms): sends them all and waits until each is answered or the time is over. Gives text and bytes
+/// of each answer, one behind the other. What else comes meanwhile is kept for later.
+fn ask_all(q: owl.world.jsc.Asked, h: owl.world.state.Home) -> owl.world.jsc.Val needs { owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } fails { owl.world.jsc.Refused } {
+    if h.get().top != 0 || h.get().main != 0 { fail owl.world.jsc.Refused { why: "only a page may ask so" } }
+    let top = h.main()
+    let left: Vec<u64> = []
+    for x in q.str(1).split(" ") { left.push(std.num.parse_u64(x) catch { _ => continue }) }
+    for line in q.str(0).split("\n") { owl.world.frame.send(line, 0, 0) }
+    let since = owl.world.state.ms()
+    let end = since + std.num.min(std.num.max(q.number(2), 0.0), 30000.0).to_u64()
+    let out = owl.world.jsc.make_array(q.c, [])
+    let k = 0u32
+    while left.len() > 0 {
+        while !owl.world.frame.wait(200) && owl.world.state.ms() < end { owl.world.page.alive(top) }
+        if owl.world.state.ms() >= end { break }
+        let m = owl.world.frame.receive()
+        let found: Option<u64> = .None
+        for i in 0..left.len() { if is_answer(m.head, left[i]) { found = .Some(i); break } }
+        if found is .Some(i) {
+            let _ = left.try_remove(i)
+            owl.world.jsc.Js.set_at(q.c, out, k, owl.world.jsc.make_text(q.c, m.head), 0)
+            owl.world.jsc.Js.set_at(q.c, out, k + 1, owl.world.jsc.give(q.c, m.at, m.len), 0)
+            k += 2
+            continue
+        }
+        let s = top.get()
+        owl.world.jsc.set(s.c, s.desk, "e ${s.early}", pair(s.c, m))
+        s.early += 1
+        top.put(s)
+    }
+    // The time that the network took is not the time of the script.
+    let s = top.get()
+    if s.running > 0 { s.running += owl.world.state.ms() - since }
+    top.put(s)
+    out
+}
+/// Text and bytes of a message as scripts get them.
+fn pair(c: owl.world.jsc.Ctx, m: owl.world.frame.Message) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    owl.world.jsc.make_array(c, [owl.world.jsc.make_text(c, m.head), owl.world.jsc.give(c, m.at, m.len)])
+}
+pub fn is_answer(head: [u8], id: u64) -> bool {
+    let j = std.json.Cursor.new(head)
+    try { j.str_or("do", "")? == "got" && j.u64_or("id", 0)? == id } catch { std.json.Bad { .. } => false }
+}
+
+// ---- Scripts
+
+fn rewrite(h: owl.world.state.Home, move b: Vec<u8>, module: bool, base: str) -> owl.world.scan.Ready needs { owl.world.url.Names, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let found = owl.world.scan.scan(b, module)
+    if found.len() == 0 { return owl.world.scan.Ready { code: .Some(b), needs: [] } }
+    try { owl.world.scan.rewrite(b, found, base, map_of(h))? } catch { owl.world.maps.Unknown { why } => fail owl.world.jsc.Refused { why } }
+}
+/// A script as JavaScriptCore gets it: with our `import(`, and in one byte for each letter if that is possible.
+fn prepared(h: owl.world.state.Home, move b: Vec<u8>, base: str) -> owl.world.jsc.Str needs { owl.world.url.Names, owl.world.jsc.Js, std.Unsafe } {
+    let code = b
+    let found = owl.world.scan.scan(code, false)
+    if found.len() > 0 { code = try { owl.world.scan.rewrite(code, found, base, map_of(h))?.code ?? [] } catch { owl.world.maps.Unknown { .. } => code.clone() } }
+    if std.bytes.find_non_ascii(code, 0, code.len()) == code.len() { return owl.world.jsc.new(code) }
+    if owl.world.scan.narrow(code) is .Some(n) { owl.world.jsc.narrow(n) } else { owl.world.jsc.new(code) }
+}
+/// source(bytes, label of the encoding, base): the text of a file, ready to run. The text that comes back is the one that JavaScriptCore then
+/// keeps, so it is there once.
+fn source(q: owl.world.jsc.Asked, h: owl.world.state.Home) -> owl.world.jsc.Val needs { owl.world.url.Names, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let d = marrow.Decoder.plain(marrow.encoding_for_label(q.str(1)) ?? .Utf8, false)
+    let base = q.str(2)
+    let r = q.room(0)?
+    let out: Vec<u8> = []
+    let _ = read(mut d, r, true, mut out)
+    owl.world.jsc.make_str(q.c, prepared(h, out, base))
+}
+/// run(text, address, line, base, ready): runs a script of the page. What it throws comes back as it is, with its place.
+fn run(q: owl.world.jsc.Asked, h: owl.world.state.Home) -> owl.world.jsc.Val needs { owl.world.url.Names, owl.world.jsc.Js, std.Unsafe } {
+    let ready: Option<owl.world.jsc.Str> = if q.flag(4) && q.at(0) is .Some(v) { owl.world.jsc.Js.to_text(q.c, v, 0) } else { .None }
+    let code = ready ?? prepared(h, q.text(0), q.str(3))
+    let r = owl.world.jsc.run(q.c, code, q.text(1), q.number(2).to_i32())
+    owl.world.jsc.Js.text_free(code)
+    match r { .Good(v) => v, .Bad(x) => q.throw(x) }
+}
+/// deliver(address, text or bytes or null, base or the error, label of the encoding of the bytes)
+fn deliver(q: owl.world.jsc.Asked, h: owl.world.state.Home) needs { owl.world.url.Names, owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let name = q.str(0)
+    let base = q.str(2)
+    if !q.has(1) { owl.world.modules.deliver(h, name, .Lost(base)); return }
+    let text: Vec<u8> = []
+    if q.has(3) {
+        let d = marrow.Decoder.plain(marrow.encoding_for_label(q.str(3)) ?? .Utf8, false)
+        let _ = read(mut d, q.room(1)?, true, mut text)
+    } else {
+        text = q.text(1)
+    }
+    let x: owl.world.modules.Source = try {
+        let r = rewrite(h, text, true, base)?
+        // Fetched now, before JavaScriptCore has read the module: so all of one level come at the same time.
+        for n in r.needs { owl.world.modules.want(h, n) }
+        .Text(r.code ?? [])
+    } catch { owl.world.jsc.Refused { why } => .Lost(why) }
+    owl.world.modules.deliver(h, name, x)
+}
+
+/// Takes a message out of our tables that came while a script waited.
+pub fn early(h: owl.world.state.Home, key: str) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let v = owl.world.jsc.get(s.c, s.desk, key)
+    owl.world.jsc.set(s.c, s.desk, key, owl.world.jsc.Js.undefined(s.c))
+    v
+}
+/// Calls a function of the world. An error comes back with its place.
+pub fn owl(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> Result<owl.world.jsc.Val, str> needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let c = s.c
+    // When a script was ended for its time, JavaScriptCore can tell so only at the next thing it is asked, which then gives nothing.
+    for _ in 0u64..3 {
+        let f = owl.world.jsc.get(c, s.owl, name)
+        if owl.world.jsc.Js.is_object(c, f) {
+            return match owl.world.jsc.call(c, f, a) { .Good(v) => .Ok(v), .Bad(x) => .Err(owl.world.jsc.describe(c, x)) }
+        }
+    }
+    .Err("$name cannot be called now")
+}

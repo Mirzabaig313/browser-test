@@ -1,0 +1,54 @@
+/// owl-engine: reads web pages for AI agents, without a browser.
+namespace owl
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+owl-engine                  an MCP server for an AI agent, on standard input and output
+owl-engine --read ADDRESS   a page as text. Ends with 3 when Chrome would show more, with 1 when nothing came
+
+--no-local         refuse addresses on this computer and in the local network
+--max-memory MB    end when this and the program that started it take more, and when that one is gone
+--version
+--help
+"""
+
+fn complain(text: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("owl-engine: $text"); 2 }
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { _ => std.sys.Stdio.eprintln("owl-engine: cannot write") } }
+
+/// One page without an agent.
+fn once(mut b: owl.browser.Browser, address: str) -> u8 needs { owl.wire.Wire, std.sys.Clock, std.sys.Stdio } {
+    let a = b.open(address, false, "")
+    if a.error { let _ = complain(a.text); return if a.chrome.len() > 0 { 3 } else { 1 } }
+    say("${a.text}\n")
+    if a.chrome.len() > 0 { 3 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    let read = ""
+    let local = true
+    let most: u64 = 0
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let i: u64 = 0
+        while i < args.len() {
+            let arg = args[i].clone()
+            if arg == "--no-local" { local = false }
+            else if arg == "--read" && i + 1 < args.len() { i += 1; read = args[i].clone() }
+            else if arg == "--max-memory" && i + 1 < args.len() { i += 1; most = std.num.parse_u64(args[i]) catch { _ => return complain("--max-memory needs a number") } }
+            else if arg == "--version" { say("owl-engine $VERSION\n"); return 0 }
+            else if arg == "--help" || arg == "-h" { say(HELP); return 0 }
+            else { return complain("not known: $arg") }
+            i += 1
+        }
+    }
+    provide { std.sys.Host, owl.wire.Wire } {
+        if most > 0 { owl.wire.Wire.watch(most) }
+        let b = owl.browser.Browser.new(!local) catch { _ => return complain("no random numbers to be had") }
+        if read.len() > 0 { return once(mut b, read) }
+        try { owl.agent.serve(mut b)?; 0 } catch {
+            mcp.Error { message, .. } => complain(message)
+            std.sys.IoError { .. } => complain("the agent is gone")
+        }
+    }
+}

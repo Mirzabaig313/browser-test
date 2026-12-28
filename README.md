@@ -72,6 +72,12 @@ All that use Chromium use the same version of it. The exact versions and checksu
 
 Every visit has new contents that cannot be known before. An old or invented answer is wrong.
 
+## The Owl engine
+
+[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub, and it takes part in [web-platform-tests](wpt/README.md). It is not in the tables above yet.
+
+**It is not ready to be used.** Nobody outside has looked at its security. Do not open pages with it where you are signed in. Its licence is in [`engine/README.md`](engine/README.md): MIT or Apache-2.0, and one file under the Mozilla Public License 2.0.
+
 ## What it does not tell
 
 - **Not how well a browser shows the real web.** The pages are small and made for this test. A browser can pass all tasks and fail on your website. The separate part with real websites gives a hint, not more.

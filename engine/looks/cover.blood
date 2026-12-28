@@ -1,0 +1,169 @@
+/// How much of each point a shape covers, exactly: the area of the shape inside of the point.
+namespace looks.cover
+
+/// Sums of areas for one piece of the picture. For every edge, each point it crosses gets the part of the
+/// point to the right of the edge; added up from the left, that is the covered area.
+pub struct Cover {
+    sums: Vec<f32> = []
+    /// First and last column touched in each row.
+    first: Vec<u32> = []
+    last: Vec<u32> = []
+    area: looks.geom.IRect = looks.geom.IRect {}
+    odd: bool = false
+}
+
+/// What a row of cover is.
+@derive(Copy, Eq, Show)
+pub enum Row { Empty, Full, Part }
+
+/// Adds up the shape `f` over `area`.
+pub fn Cover.fill(mut c: Cover, from: looks.path.Pieces, f: looks.path.Flat, area: looks.geom.IRect) {
+    c.area = area
+    c.odd = f.odd
+    let (w, h) = (area.w(), area.h())
+    let n = (w + 2) * h
+    looks.pixels.sized(mut c.sums, n, 0.0)
+    looks.pixels.sized(mut c.first, h, 4294967295)
+    looks.pixels.sized(mut c.last, h, 0)
+    if w == 0 || h == 0 { return }
+    for k in f.first..f.end {
+        let l = from.loops[k]
+        let a = from.points[l.1 - 1]
+        for i in l.0..l.1 {
+            let b = from.points[i]
+            if a.y != b.y { edge(mut c, a, b) }
+            a = b
+        }
+    }
+}
+
+priv fn edge(mut c: Cover, p: looks.geom.Point, q: looks.geom.Point) {
+    let (w, h) = (c.area.w().to_f32(), c.area.h().to_f32())
+    let (ox, oy) = (c.area.x0.to_f32(), c.area.y0.to_f32())
+    let (sign, ax, ay, bx, by) = if p.y < q.y { (1.0f32, p.x - ox, p.y - oy, q.x - ox, q.y - oy) } else { (-1.0f32, q.x - ox, q.y - oy, p.x - ox, p.y - oy) }
+    if by <= 0.0 || ay >= h || by <= ay { return }
+    let slope = (bx - ax) / (by - ay)
+    let (low, high) = (std.f32.min(ax, bx), std.f32.max(ax, bx))
+    let (y0, y1) = (std.f32.max(ay, 0.0), std.f32.min(by, h))
+    if low >= 0.0 && high <= w {
+        piece(mut c, sign, std.f32.clamp(ax + (y0 - ay) * slope, low, high), y0, std.f32.clamp(ax + (y1 - ay) * slope, low, high), y1)
+        return
+    }
+    // Left of the area only the height counts, right of it nothing does.
+    let cuts = [y0, y0, y1, y1]
+    if slope != 0.0 {
+        let (s, t) = (ay - ax / slope, ay + (w - ax) / slope)
+        cuts[1] = std.f32.clamp(std.f32.min(s, t), y0, y1)
+        cuts[2] = std.f32.clamp(std.f32.max(s, t), y0, y1)
+    }
+    for k in 0u64..3 {
+        let (t, u) = (cuts[k], cuts[k + 1])
+        if !(u > t) { continue }
+        let mid = ax + ((t + u) / 2.0 - ay) * slope
+        if mid <= 0.0 {
+            piece(mut c, sign, 0.0, t, 0.0, u)
+        } else if mid < w {
+            piece(mut c, sign, std.f32.clamp(ax + (t - ay) * slope, 0.0, w), t, std.f32.clamp(ax + (u - ay) * slope, 0.0, w), u)
+        }
+    }
+}
+
+/// An edge inside of the area, from its upper to its lower end.
+priv fn piece(mut c: Cover, sign: f32, ax: f32, ay: f32, bx: f32, by: f32) {
+    if !(by > ay) { return }
+    let stride = c.area.w() + 2
+    let (last, most) = (c.area.h() - 1, stride - 2)
+    let slope = (bx - ax) / (by - ay)
+    let (x, y) = (ax, ay)
+    let row = std.num.min(ay.to_u64(), last)
+    while y < by {
+        let end = if row == last { by } else { std.f32.min(by, (row + 1).to_f32()) }
+        let next = if end == by { bx } else { ax + (end - ay) * slope }
+        let tall = (end - y) * sign
+        let base = row * stride
+        let (l, r) = if x < next { (x, next) } else { (next, x) }
+        let from = std.num.min(l.to_u64(), most)
+        let to = std.num.min(r.to_u64(), most)
+        c.first[row] = std.num.min(c.first[row], from.to_u32())
+        c.last[row] = std.num.max(c.last[row], to.to_u32() + 1)
+        if from == to {
+            let right = tall * ((l + r) * 0.5 - from.to_f32())
+            c.sums[base + from] += tall - right
+            c.sums[base + from + 1] += right
+        } else {
+            // The piece crosses several points of the row: each gets its share.
+            let share = tall / (r - l)
+            for col in from..=to {
+                let at = col.to_f32()
+                let (p, q) = (std.f32.max(l, at), std.f32.min(r, at + 1.0))
+                let part = share * (q - p)
+                let right = part * ((p + q) * 0.5 - at)
+                c.sums[base + col] += part - right
+                c.sums[base + col + 1] += right
+            }
+        }
+        x = next
+        y = end
+        row = std.num.min(row + 1, last)
+    }
+}
+
+/// The cover of row `y` of the area. `out` is only filled for a part.
+pub fn Cover.row(c: Cover, y: u64, mut out: Vec<u8>) -> Row {
+    if c.first[y] == 4294967295 { return .Empty }
+    let w = c.area.w()
+    let base = y * (w + 2)
+    let from = std.num.min(c.first[y].to_u64(), w)
+    let to = std.num.min(c.last[y].to_u64() + 1, w)
+    out.clear()
+    out.resize_u8(w, 0)
+    if c.odd { return c.odd_row(base, from, to, mut out) }
+    let sum: f32 = 0.0
+    let sums = c.sums.view_of()[base + from..base + to]
+    let to_row = out.slice_mut(from, to)
+    let n = std.num.min(sums.len(), to_row.len())
+    for i in 0..n {
+        sum += sums[i]
+        to_row[i] = (std.f32.min(std.f32.abs(sum), 1.0) * 255.0 + 0.5).to_u8()
+    }
+    // Behind the last edge nothing changes.
+    let rest = (std.f32.min(std.f32.abs(sum), 1.0) * 255.0 + 0.5).to_u8()
+    if rest > 0 && to < w { let end = out.slice_mut(to, w); std.slice.fill(mut end, rest) }
+    if from == 0 && rest == 255 && out[0] == 255 {
+        for v in out { if v != 255 { return .Part } }
+        return .Full
+    }
+    .Part
+}
+
+@inline
+priv fn odd(sum: f32) -> u8 {
+    let v = std.f32.abs(sum)
+    v -= std.f32.floor(v / 2.0) * 2.0
+    ((if v > 1.0 { 2.0 - v } else { v }) * 255.0 + 0.5).to_u8()
+}
+
+/// The same where every second outline is a hole.
+priv fn Cover.odd_row(c: Cover, base: u64, from: u64, to: u64, mut out: Vec<u8>) -> Row {
+    let sum: f32 = 0.0
+    for i in from..to {
+        sum += c.sums[base + i]
+        out[i] = odd(sum)
+    }
+    // Behind the last edge nothing changes.
+    let rest = odd(sum)
+    if rest > 0 && to < out.len() { let end = out.slice_mut(to, out.len()); std.slice.fill(mut end, rest) }
+    .Part
+}
+
+/// Adds the cover of `area`, row by row, to `out`.
+pub fn Cover.all(c: Cover, mut row: Vec<u8>, mut out: Vec<u8>) {
+    let w = c.area.w()
+    for y in 0..c.area.h() {
+        match c.row(y, mut row) {
+            .Empty => out.resize_u8(out.len() + w, 0)
+            .Full => out.resize_u8(out.len() + w, 255)
+            .Part => out.push_bytes(row)
+        }
+    }
+}

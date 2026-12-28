@@ -1,0 +1,15 @@
+<!doctype html><title>Preact</title><div id="root"></div>
+<script src="/fw/preact.js"></script><script src="/fw/preact-hooks.js"></script>
+<script>
+const { h, render } = preact, { useState, useEffect } = preactHooks;
+function App() {
+  const [items, setItems] = useState(null), [text, setText] = useState(''), [big, setBig] = useState(false);
+  useEffect(() => { fetch('/api/items').then((r) => r.json()).then(setItems); }, []);
+  if (!items) return h('p', null, 'Loading');
+  const add = (e) => { e.preventDefault(); fetch('/api/add', { method: 'POST', body: JSON.stringify({ name: text }) }).then((r) => r.json()).then((x) => { setItems([...items, x]); setText(''); }); };
+  return h('main', null, h('h1', null, 'Shopping'), h('ul', null, items.map((x) => h('li', { key: x.id }, big ? x.name.toUpperCase() : x.name))), h('p', null, `${items.length} things`),
+    h('form', { onSubmit: add }, h('label', null, 'New thing ', h('input', { value: text, onInput: (e) => setText(e.target.value) })), h('button', { disabled: !text }, 'Add')),
+    h('label', null, h('input', { type: 'checkbox', checked: big, onChange: (e) => setBig(e.target.checked) }), 'Large letters'));
+}
+render(h(App), document.getElementById('root'));
+</script>

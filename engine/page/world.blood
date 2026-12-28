@@ -1,0 +1,57 @@
+/// More worlds in one page process: those of frames that have scripts.
+///
+/// Each has a context of its own in the same machine of JavaScriptCore, on the same thread, with a `State` of its own for its modules and
+/// tables. The tree is one for all of them. What belongs to the process as a whole is only in the `State` of the page, `Home.main`.
+namespace owl.world.world
+
+/// Makes the world of a frame and gives its functions. `kin`: what the page shares with it, see `kin.js`.
+pub fn frame(h: owl.world.state.Home, kin: owl.world.jsc.Val) -> owl.world.jsc.Val
+    needs { owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let top = h.main()
+    let s = top.get()
+    let context = owl.world.modules.beside(s.context)
+    if context == 0 { fail owl.world.jsc.Refused { why: "there is no context for it" } }
+    let c = owl.world.modules.context_of(context)
+    let o = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.jsc.Js.protect(c, o)
+    let none = owl.world.jsc.Room { at: 0, len: 0 }
+    let k = owl.world.state.make(owl.world.state.State {
+        sign: owl.world.state.SIGN,
+        c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: s.begun, decoders: 0, early: 0, heard: 0,
+        page: none, encoding: 0, code: 0, map: none, running: 0, longest: s.longest, memory: s.memory, stopped: 0, failed: 0, far: s.far, far_own: s.far_own, main: top.at, dead: 0, draws: 0, alive: 0, box: s.box, top: s.top,
+    })
+    let _ = owl.world.modules.listen(context, k.at)
+    let n = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.natives.give_all(c, n, k)
+    // Its functions may be called after its end, and need these two.
+    owl.world.jsc.set(c, n, "owl", o)
+    owl.world.jsc.set(c, n, "desk", k.get().desk)
+    let why = "our code is gone"
+    if owl.world.modules.evaluate(context, s.code) is .Some(f) {
+        let made = owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.undefined(c), kin])
+        if made is .Bad(x) { why = owl.world.jsc.describe(c, x) } else {
+            owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0)
+            return o
+        }
+    }
+    end(k)
+    fail owl.world.jsc.Refused { why }
+}
+
+/// Lets a world go. The garbage collector takes it when no script reaches it any more. Its `State` stays, about 250 bytes: a function of this
+/// world can still be somewhere, and must find that it is over.
+pub fn end(h: owl.world.state.Home) needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    let s = h.get()
+    if s.main == 0 || s.dead != 0 { return }
+    over(h)
+}
+/// The same for a world that has its machine for itself.
+pub fn over(h: owl.world.state.Home) needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    let s = h.get()
+    s.dead = 1
+    h.put(s)
+    owl.world.jsc.Js.unprotect(s.c, s.owl)
+    owl.world.jsc.Js.unprotect(s.c, s.desk)
+    owl.world.modules.Objc.release(s.waiting)
+    owl.world.modules.Objc.release(s.context)
+}

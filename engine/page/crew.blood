@@ -1,0 +1,439 @@
+/// Workers, each on a thread of its own with a machine of JavaScriptCore of its own, so that nothing is shared but what lies here.
+///
+/// Each world has a box for letters: the page one for all that comes from workers, each worker one. A letter is a text and some bytes. A box
+/// has one lock, which nobody holds while a script runs, and a pipe in which a byte lies while there is something to do: so the page can
+/// wait for its keeper and for its workers at once. A page without workers has no box, and nothing here runs.
+///
+/// Only the page writes to the keeper. What a worker wants from there goes through the page, see `crew.js`.
+namespace owl.world.crew
+
+const SIGN: u64 = 0x6F77_6C2D_6372_6577
+/// The lock lies before the box, because the box is read and written as a whole.
+const LOCK: u64 = 64
+/// As much room for calls as the page has. It is only taken when it is used.
+const STACK: u64 = 8_388_608
+
+pub extern service Threads {
+    fn create(@ptr mut t: [u64], @ptr a: [u64], f: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> i32 = "pthread_create"
+    fn how(@ptr mut a: [u64]) -> i32 = "pthread_attr_init"
+    fn how_deep(@ptr mut a: [u64], n: u64) -> i32 = "pthread_attr_setstacksize"
+    fn lock_new(at: u64, how: u64) -> i32 = "pthread_mutex_init"
+    fn lock(at: u64) -> i32 = "pthread_mutex_lock"
+    fn unlock(at: u64) -> i32 = "pthread_mutex_unlock"
+    fn pipe(@ptr mut p: [i32]) -> i32 = "pipe"
+    @c_symbol("owl_world_crew") fn code() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@repr(C) @derive(Copy)
+struct Box {
+    sign: u64
+    /// Letters that wait: the first, the last. 0: none.
+    first: u64
+    last: u64
+    /// The two ends of the pipe, and whether a byte lies in it.
+    out: i32
+    into: i32
+    rung: u64
+    /// The box of the page. 0: this is it. In that one: the box of the newest worker; in the others the next older one.
+    page: u64
+    next: u64
+    /// When this worker was told to end, in ms, or 0. `state`: 0 no worker is here, 1 one shall begin, 2 one is here.
+    stop: u64
+    state: u64
+    /// When the process took more than it may, in ms, or 0: this worker has to go for it. In the box of the page: when that was last.
+    full: u64
+    /// 1: it waits. `due`: when its next timer comes, `worth`: the same for one that a page is waited for. Below 0: there is none.
+    rests: u64
+    due: f64
+    worth: f64
+    /// How far the clock of the page was moved on. `still`: 1 the page is finished, so no timers; 2 it stands still, so nothing.
+    ahead: f64
+    still: u64
+    /// When the script that runs now began, in ms, or 0. The longest time in ms, the most memory in MB, and when the page began in ns.
+    since: u64
+    longest: u64
+    memory: u64
+    begun: u64
+}
+@repr(C) @derive(Copy)
+struct Letter { next: u64, from: u64, text: owl.world.jsc.Str, at: u64, len: u64 }
+
+fn hold(b: u64) -> Box needs { Threads, std.Unsafe } {
+    let _ = Threads.lock(b)
+    let x = std.ffi.Ptr.from_raw<Box>(b + LOCK).read()
+    assert x.sign == SIGN
+    x
+}
+fn let_go(b: u64, x: Box) needs { Threads, std.Unsafe } {
+    std.ffi.MutPtr.from_raw<Box>(b + LOCK).write(x)
+    let _ = Threads.unlock(b)
+}
+fn ring(mut x: Box) needs { owl.world.frame.Sys } { if x.rung == 0 { x.rung = 1; let one: [u8; 1] = [1]; let _ = owl.world.frame.Sys.write(x.into, one, 1) } }
+fn quiet(mut x: Box) needs { owl.world.frame.Sys } { if x.rung == 1 { x.rung = 0; let one: [u8; 1] = [0]; let _ = owl.world.frame.Sys.read(x.out, mut one, 1) } }
+
+fn make(page: u64, s: owl.world.state.State) -> u64 needs { Threads, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let p: [i32; 2] = [0, 0]
+    if Threads.pipe(mut p) != 0 { fail owl.world.jsc.Refused { why: "there is no room for another worker" } }
+    let b = owl.world.jsc.Js.malloc(LOCK + std.mem.size_of<Box>())
+    assert b != 0
+    let _ = Threads.lock_new(b, 0)
+    std.ffi.MutPtr.from_raw<Box>(b + LOCK).write(Box {
+        sign: SIGN, first: 0, last: 0, out: p[0], into: p[1], rung: 0, page, next: 0, stop: 0, state: 0, full: 0, rests: 0, due: -1.0, worth: -1.0, ahead: 0.0, still: 0, since: 0, longest: s.longest, memory: s.memory, begun: s.begun,
+    })
+    b
+}
+/// Its worker is gone: the thread stays for the next one, as what a thread has for itself never comes back.
+pub fn free(b: u64) needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } {
+    while take(b) is .Some(l) { owl.world.jsc.Js.text_free(l.text); owl.world.jsc.Js.free(l.at) }
+    let x = hold(b)
+    x.state = 0
+    let_go(b, x)
+}
+
+/// Starts a worker. The answer is the number of its box.
+pub fn start(h: owl.world.state.Home, ahead: f64) -> u64 needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let s = h.get()
+    if s.box == 0 { s.box = make(0, s)?; h.put(s) }
+    let b = s.box
+    loop {
+        let x = hold(b)
+        let_go(b, x)
+        if x.page != 0 && x.state == 0 { break }
+        b = x.next
+        if b == 0 { b = more(s)?; break }
+    }
+    let x = hold(b)
+    x.state = 1
+    x.stop = 0
+    x.full = 0
+    x.rests = 0
+    x.due = -1.0
+    x.worth = -1.0
+    x.still = 0
+    x.ahead = ahead
+    ring(mut x)
+    let_go(b, x)
+    b
+}
+/// One more thread with its box.
+fn more(s: owl.world.state.State) -> u64 needs { Threads, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let b = make(s.box, s)?
+    let t: [u64; 1] = [0]
+    let a: [u64; 8] = [0; 8]
+    let _ = Threads.how(mut a)
+    let _ = Threads.how_deep(mut a, STACK)
+    if Threads.create(mut t, a, Threads.code(), b) != 0 { fail owl.world.jsc.Refused { why: "there is no room for another worker" } }
+    let p = hold(s.box)
+    let x = hold(b)
+    x.next = p.next
+    p.next = b
+    let_go(b, x)
+    let_go(s.box, p)
+    b
+}
+
+/// Puts a letter into a box. The bytes are copied: they lie in the memory of another machine. `text` is owned by the letter from here on.
+pub fn post(to: u64, from: u64, text: owl.world.jsc.Str, r: owl.world.jsc.Room) needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let at = owl.world.jsc.Js.malloc(std.num.max(r.len, 1u64))
+    let l = owl.world.jsc.Js.malloc(std.mem.size_of<Letter>())
+    if at == 0 || l == 0 { fail owl.world.jsc.Refused { why: "there is no memory for this message" } }
+    if r.len > 0 { let _ = owl.world.jsc.Js.copy(at, r.at, r.len) }
+    std.ffi.MutPtr.from_raw<Letter>(l).write(Letter { next: 0, from, text, at, len: r.len })
+    let x = hold(to)
+    if x.last == 0 { x.first = l } else {
+        let old = std.ffi.Ptr.from_raw<Letter>(x.last).read()
+        old.next = l
+        std.ffi.MutPtr.from_raw<Letter>(x.last).write(old)
+    }
+    x.last = l
+    x.rests = 0
+    ring(mut x)
+    let_go(to, x)
+}
+fn take(b: u64) -> Option<Letter> needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } {
+    let x = hold(b)
+    let l = x.first
+    if l == 0 { quiet(mut x); let_go(b, x); return .None }
+    let y = std.ffi.Ptr.from_raw<Letter>(l).read()
+    x.first = y.next
+    if y.next == 0 { x.last = 0; quiet(mut x) }
+    let_go(b, x)
+    owl.world.jsc.Js.free(l)
+    .Some(y)
+}
+/// The next letter as scripts get it: the number of who wrote it, its text and its bytes.
+fn read(c: owl.world.jsc.Ctx, l: Letter) -> [owl.world.jsc.Val; 3] needs { owl.world.jsc.Js, std.Unsafe } {
+    [owl.world.jsc.Js.number(c, l.from.to_f64()), owl.world.jsc.make_str(c, l.text), owl.world.jsc.give(c, l.at, l.len)]
+}
+
+/// JavaScriptCore can end every script but a loop of WebAssembly that calls nothing. Such a worker would go on for ever.
+/// `going`: some worker may still begin something, so the page must not sleep for long.
+fn look(page: u64) -> (bool, bool) needs { Threads, std.Unsafe } {
+    let now = owl.world.state.ms()
+    let going = false
+    let at = page
+    while at != 0 {
+        let x = hold(at)
+        let_go(at, x)
+        if x.page != 0 && x.state != 0 {
+            if x.since > 0 && (now > x.since + x.longest + 3000 || (x.stop > 0 && now > x.stop + 3000)) { return (true, true) }
+            if x.since > 0 || (x.still == 0 && (x.rests == 0 || x.due >= 0.0)) { going = true }
+        }
+        at = x.next
+    }
+    (false, going)
+}
+/// For the page: waits for the keeper and for letters, up to `ms`. Is there something from the keeper?
+pub fn wait_page(b: u64, ms: i32) -> bool needs { owl.world.page.Watch, owl.world.jsc.Js, Threads, owl.world.frame.Sys, std.Unsafe } {
+    let (lost, going) = look(b)
+    if lost { owl.world.page.leave("a worker computes without an end and cannot be stopped") }
+    let most: i32 = if going && (ms < 0 || ms > 1000) { 1000 } else { ms }
+    let x = hold(b)
+    let_go(b, x)
+    // Two of `struct pollfd`: the number, and in the next one what is asked for and what came.
+    let p: [i32; 4] = [0, 1, x.out, 1]
+    // While the page stands still, letters wait.
+    if x.still == 2 { p[2] = -1 }
+    let _ = owl.world.frame.Sys.poll(mut p, 2, most)
+    p[1] >> 16 != 0
+}
+fn wait(b: u64, ms: i32) needs { Threads, owl.world.frame.Sys, std.Unsafe } {
+    let x = hold(b)
+    let_go(b, x)
+    let p: [i32; 2] = [x.out, 1]
+    let _ = owl.world.frame.Sys.poll(mut p, 1, ms)
+}
+/// For the page: one letter, if there is one.
+pub fn letter(h: owl.world.state.Home) -> Option<[owl.world.jsc.Val; 3]> needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let x = hold(s.box)
+    let_go(s.box, x)
+    if x.still == 2 { return .None }
+    let .Some(l) = take(s.box) else { return .None }
+    .Some(read(s.c, l))
+}
+pub fn stop(b: u64) needs { Threads, owl.world.frame.Sys, std.Unsafe } { let x = hold(b); x.stop = owl.world.state.ms(); x.rests = 0; ring(mut x); let_go(b, x) }
+/// For the page, when the process takes more than it may: its workers go first, as a page is never ended for what they do. False: there are none,
+/// or they went a while ago and that did not help. What a machine of JavaScript had goes back a moment after its end.
+pub fn shed(b: u64) -> bool needs { Threads, owl.world.frame.Sys, std.Unsafe } {
+    if b == 0 { return false }
+    let now = owl.world.state.ms()
+    let page = hold(b)
+    let_go(b, page)
+    let new = false
+    let at = page.next
+    while at != 0 {
+        let x = hold(at)
+        if x.state != 0 && x.full == 0 { x.full = now; x.rests = 0; ring(mut x); new = true }
+        let_go(at, x)
+        at = x.next
+    }
+    if !new { return page.full != 0 && now < page.full + 3000 }
+    page = hold(b)
+    page.full = now
+    let_go(b, page)
+    true
+}
+/// The page is finished, or goes on: 0, 1 or 2, see `Box.still`.
+pub fn still(h: owl.world.state.Home, n: u64) needs { Threads, owl.world.frame.Sys, std.Unsafe } {
+    let at = h.get().box
+    while at != 0 {
+        let x = hold(at)
+        if x.still != n {
+            x.still = n
+            if n == 0 && x.page != 0 { x.rests = 0; ring(mut x) }
+            if n == 0 && x.page == 0 && x.first != 0 { ring(mut x) }
+        }
+        let_go(at, x)
+        at = x.next
+    }
+}
+/// The clock of the page was moved on. A worker whose timer is due now has something to do.
+pub fn move_on(h: owl.world.state.Home, ahead: f64, now: f64) needs { Threads, owl.world.frame.Sys, std.Unsafe } {
+    let at = h.get().box
+    while at != 0 {
+        let x = hold(at)
+        if x.page != 0 {
+            x.ahead = ahead
+            if x.due >= 0.0 && x.due <= now { x.rests = 0; ring(mut x) }
+        }
+        let_go(at, x)
+        at = x.next
+    }
+}
+/// How many workers have something to do, the next timer of all, and the next one that a page is waited for. Below 0: none. Then how many are
+/// in a script that takes long.
+pub fn state(h: owl.world.state.Home) -> [f64; 4] needs { Threads, owl.world.frame.Sys, std.Unsafe } {
+    let out: [f64; 4] = [0.0, -1.0, -1.0, 0.0]
+    let now = owl.world.state.ms()
+    let at = h.get().box
+    while at != 0 {
+        let x = hold(at)
+        let_go(at, x)
+        // A letter to the page that is not read yet counts, too.
+        if x.page == 0 { if x.first != 0 { out[0] += 1.0 } } else {
+            if x.rests == 0 && x.state != 0 { out[0] += 1.0 }
+            if x.since > 0 && now > x.since + 100 { out[3] += 1.0 }
+            if x.state != 0 && x.due >= 0.0 && (out[1] < 0.0 || x.due < out[1]) { out[1] = x.due }
+            if x.state != 0 && x.worth >= 0.0 && (out[2] < 0.0 || x.worth < out[2]) { out[2] = x.worth }
+        }
+        at = x.next
+    }
+    out
+}
+
+/// For a worker: a script begins, or is over with 0.
+fn begins(b: u64, at: u64) needs { Threads, std.Unsafe } { let x = hold(b); x.since = at; let_go(b, x) }
+/// Called while a script of a worker runs, every 5 ms. Has it to end? Each has the limit for itself, and all that run now together may use four
+/// times the limit: beyond that the one that runs longest has to go. A page is never ended for what its workers do.
+pub fn too_long(h: owl.world.state.Home, now: u64) -> bool needs { Threads, std.Unsafe } {
+    let b = h.get().box
+    let me = hold(b)
+    let_go(b, me)
+    if me.stop != 0 { return true }
+    let mine = if me.since > 0 && now > me.since { now - me.since } else { 0u64 }
+    if mine > me.longest { return true }
+    let all: u64 = 0
+    let most: u64 = 0
+    let page = hold(me.page)
+    let_go(me.page, page)
+    // The list only grows, at its beginning.
+    let _ = Threads.lock(me.page)
+    let at = page.next
+    while at != 0 {
+        let x = std.ffi.Ptr.from_raw<Box>(at + LOCK).read()
+        let t = if x.since > 0 && now > x.since { now - x.since } else { 0u64 }
+        all += t
+        most = std.num.max(most, t)
+        at = x.next
+    }
+    let _ = Threads.unlock(me.page)
+    all > me.longest * 4 && mine == most
+}
+
+/// The life of a thread: for each worker a world is made, reads letters and does what is due, until it has to end.
+@c_fn("owl_world_crew")
+pub fn live(b: u64) -> u64 {
+    provide { Threads, owl.world.stage.Load, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, owl.world.frame.Sys, std.Unsafe } {
+        while true {
+            let x = hold(b)
+            if x.state != 1 { quiet(mut x); let_go(b, x); wait(b, -1); continue }
+            x.state = 2
+            let_go(b, x)
+            let why = work(b, x)
+            if why == "memory" { let p = hold(x.page); p.full = owl.world.state.ms(); let_go(x.page, p) }
+            let end = owl.world.jsc.new("{\"crew\":\"gone\",\"why\":${std.json.encode(why)}}")
+            try { post(x.page, b, end, owl.world.jsc.Room { at: 0, len: 0 })? } catch { owl.world.jsc.Refused { .. } => {} }
+        }
+    }
+    0
+}
+fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    let pool = owl.world.modules.Objc.pool()
+    let context = owl.world.modules.context()
+    let c = owl.world.modules.context_of(context)
+    let none = owl.world.jsc.Room { at: 0, len: 0 }
+    let o = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.jsc.Js.protect(c, o)
+    let h = owl.world.state.make(owl.world.state.State {
+        sign: owl.world.state.SIGN,
+        c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: x.begun, decoders: 0, early: 0, heard: 0,
+        page: none, encoding: 0, code: 0, map: none, running: 0, longest: x.longest, memory: x.memory, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, draws: 0, alive: 0, box: b, top: x.page,
+    })
+    let loader = owl.world.modules.listen(context, h.at)
+    owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))
+    let n = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.natives.give_some(c, n, h)
+    let code = owl.world.jsc.new(owl.world.code.worker())
+    let f = owl.world.jsc.run(c, code, "owl-worker.js", 1)
+    owl.world.jsc.Js.text_free(code)
+    let made = match f { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
+    let why = if made is .Bad(e) { owl.world.jsc.describe(c, e) } else { "" }
+    if why.is_empty() { owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0) }
+    owl.world.modules.Objc.pool_end(pool)
+    if why.is_empty() {
+        turns(h, b)
+        why = match h.get().stopped { 1 => "long", 2 => "memory", _ => "" }
+    }
+    let last = owl.world.modules.Objc.pool()
+    owl.world.world.over(h)
+    owl.world.modules.Objc.release(loader)
+    owl.world.modules.Objc.pool_end(last)
+    owl.world.jsc.Js.free(h.at)
+    why
+}
+/// Ends this worker for the memory of the whole process.
+fn stop_full(h: owl.world.state.Home) needs { std.Unsafe } {
+    let s = h.get()
+    s.stopped = 2
+    h.put(s)
+}
+fn turns(h: owl.world.state.Home, b: u64) needs { Threads, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    let c = h.get().c
+    let steps: u64 = 0
+    loop {
+        let x = hold(b)
+        // The page may have changed its mind since: then `rests` says so.
+        if x.first == 0 { quiet(mut x) }
+        let_go(b, x)
+        if x.stop != 0 { return }
+        steps += 1
+        if x.full != 0 || steps % 64 == 0 && owl.world.page.full(h) { stop_full(h); return }
+        if x.still == 2 { wait(b, -1); continue }
+        let s = h.get()
+        if s.heard < s.early {
+            let v = owl.world.natives.early(h, "e ${s.heard}")
+            s.heard += 1
+            h.put(s)
+            let _ = turn(h, b, "hear", [owl.world.jsc.get(c, v, "0"), owl.world.jsc.get(c, v, "1")])
+        } else if take(b) is .Some(l) {
+            let v = read(c, l)
+            let _ = turn(h, b, "hear", [v[1], v[2]])
+        }
+        let ms = turn(h, b, "step", [owl.world.jsc.Js.number(c, x.ahead), owl.world.jsc.Js.flag(c, x.still != 0)])
+        if h.get().stopped != 0 { return }
+        if ms != 0.0 && owl.world.page.full(h) { stop_full(h); return }
+        if ms != 0.0 { wait(b, if ms < 0.0 { -1 } else { std.num.min(ms.ceil(), 1e6).to_i32() }) }
+    }
+}
+/// One call into the world of the worker, whose time counts.
+fn turn(h: owl.world.state.Home, b: u64, name: str, a: [owl.world.jsc.Val]) -> f64 needs { Threads, owl.world.page.Watch, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    if h.get().stopped != 0 { return 0.0 }
+    begins(b, owl.world.state.ms())
+    let r = owl.world.page.enter(h, name, a)
+    begins(b, 0)
+    r
+}
+/// The worker has nothing to do until `due`.
+pub fn rest(b: u64, due: f64, worth: f64) needs { Threads, std.Unsafe } {
+    let x = hold(b)
+    x.due = due
+    x.worth = worth
+    if x.first == 0 && x.rung == 0 { x.rests = 1 }
+    let_go(b, x)
+}
+/// Waits in the middle of a script for the answer with this number. What else comes is kept.
+pub fn answer(h: owl.world.state.Home, id: u64) -> owl.world.jsc.Val needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let since = owl.world.state.ms()
+    let b = h.get().box
+    begins(b, 0)
+    loop {
+        let x = hold(b)
+        let_go(b, x)
+        if x.stop != 0 { fail owl.world.jsc.Refused { why: "this worker is over" } }
+        let .Some(l) = take(b) else { wait(b, -1); continue }
+        let mine = owl.world.natives.is_answer(l.text.utf8(), id)
+        let s = h.get()
+        let v = read(s.c, l)
+        let two = owl.world.jsc.make_array(s.c, [v[1], v[2]])
+        if mine {
+            if s.running > 0 { s.running += owl.world.state.ms() - since }
+            h.put(s)
+            begins(b, s.running)
+            return two
+        }
+        owl.world.jsc.set(s.c, s.desk, "e ${s.early}", two)
+        s.early += 1
+        h.put(s)
+    }
+}

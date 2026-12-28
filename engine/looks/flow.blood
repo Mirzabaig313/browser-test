@@ -1,0 +1,1053 @@
+/// Where boxes stand: blocks below each other, floating boxes, and boxes out of the flow.
+///
+/// The box above always says how wide a box is. A box that was laid out for the same room is not touched again.
+namespace looks.lay
+
+// Floating boxes.
+
+@derive(Copy)
+priv struct Rect { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// The floating boxes that one box keeps, seen from its corner.
+pub struct Floats { left: Vec<Rect> = [], right: Vec<Rect> = [], low_left: f32 = -1.0e30, low_right: f32 = -1.0e30, top: f32 = -1.0e30 }
+
+/// Free room beside floating boxes; it is as wide up to `next`.
+@derive(Copy)
+priv struct Slot { y: f32 = 0.0, left: f32 = 0.0, right: f32 = 0.0, next: f32 = 1.0e30 }
+
+const MOST_FLOATS: u64 = 20_000
+
+fn Floats.count(f: Floats) -> u64 { f.left.len() + f.right.len() }
+
+/// Is there one that ends below `y`?
+@inline
+fn Floats.reaches(f: Floats, y: f32) -> bool { f.low_left > y || f.low_right > y }
+
+/// Below which height all floating boxes of a side end. 1 left, 2 right, 3 both.
+fn Floats.edge(f: Floats, side: u8) -> f32 { std.f32.max(if side & 1 != 0 { f.low_left } else { -1.0e30 }, if side & 2 != 0 { f.low_right } else { -1.0e30 }) }
+
+/// The first place from `y` down with room for something as wide as `w` and as tall as `h`.
+fn Floats.slot(f: Floats, y: f32, h: f32, w: f32, left: f32, right: f32) -> Slot {
+    let s = Slot { y }
+    let h = std.f32.max(h, 0.01)
+    loop {
+        s.left = left
+        s.right = right
+        s.next = 1.0e30
+        if f.low_left > s.y { for x in f.left { if x.y0 < s.y + h && x.y1 > s.y { s.left = std.f32.max(s.left, x.x1); s.next = std.f32.min(s.next, x.y1) } } }
+        if f.low_right > s.y { for x in f.right { if x.y0 < s.y + h && x.y1 > s.y { s.right = std.f32.min(s.right, x.x0); s.next = std.f32.min(s.next, x.y1) } } }
+        if s.right - s.left >= w - 0.01 || s.next >= 1.0e30 { return s }
+        s.y = s.next
+    }
+}
+
+/// Places a floating box that is laid out already. `ox` and `oy`: the corner its own place counts from.
+fn Page.put_float(mut p: Page, b: u32, a: AtomSize, y: f32, mut fl: Floats, ox: f32, oy: f32, whole: f32) {
+    let k = b.to_u64()
+    let look = p.boxes[k].look
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let (side, clear) = (p.s.owns[o].float, p.s.owns[o].clear)
+    let y = std.f32.max(std.f32.max(y, fl.top), fl.edge(clear))
+    let s = fl.slot(y, a.h, a.w, ox, ox + whole)
+    let x = if side == 2 { s.right - a.w } else { s.left }
+    fl.top = s.y
+    if a.h > 0.0 && fl.count() < MOST_FLOATS {
+        let r = Rect { x0: x, y0: s.y, x1: x + a.w, y1: s.y + a.h }
+        if side == 2 { fl.low_right = std.f32.max(fl.low_right, r.y1); fl.right.push(r) } else { fl.low_left = std.f32.max(fl.low_left, r.y1); fl.left.push(r) }
+    }
+    let (dx, dy) = p.moved(look, whole, OPEN)
+    p.boxes[k].x = x - ox + a.x + dx
+    p.boxes[k].y = s.y - oy + a.y + dy
+}
+
+// Sizes that the style says.
+
+/// A size with borders, or `OPEN` if the style leaves it to others. `extra`: border and padding.
+fn Page.size_of(p: Page, o: u64, l: looks.css.Len, whole: f32, extra: f32) -> f32 {
+    if !l.is_said() || (whole < 0.0 && p.s.kept.is_share(l)) { return OPEN }
+    let v = std.f32.max(p.s.kept.steps(l, std.f32.max(whole, 0.0)), 0.0)
+    if p.s.owns[o].border_box { std.f32.max(v, extra) } else { v + extra }
+}
+
+fn across(s: Sides) -> f32 { s.b[1] + s.b[3] + s.p[1] + s.p[3] }
+fn along(s: Sides) -> f32 { s.b[0] + s.b[2] + s.p[0] + s.p[2] }
+
+/// Keeps a width between the least and the most that the style allows.
+fn Page.hold_w(mut p: Page, b: u32, v: f32, whole: f32, extra: f32) -> f32 needs { looks.letters.Letters } {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    let (min, max) = (p.s.owns[o].min_w, p.s.owns[o].max_w)
+    let v = v
+    if max.unit != .Auto { let m = p.width_said(b, max, whole, extra); if m >= 0.0 { v = std.f32.min(v, m) } }
+    if min.unit != .Auto { let m = p.width_said(b, min, whole, extra); if m >= 0.0 { v = std.f32.max(v, m) } }
+    std.f32.max(v, extra)
+}
+
+/// The same for sizes that may be asked for by content.
+fn Page.width_said(mut p: Page, b: u32, l: looks.css.Len, whole: f32, extra: f32) -> f32 needs { looks.letters.Letters } {
+    if l.unit == .MinContent { return p.wants(b).0 }
+    if l.unit == .MaxContent { return p.wants(b).1 }
+    if l.unit == .FitContent { let x = p.wants(b); return if whole < 0.0 { x.1 } else { std.f32.max(x.0, std.f32.min(x.1, whole)) } }
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    p.size_of(o, l, whole, extra)
+}
+
+fn Page.hold_h(p: Page, o: u64, v: f32, whole: f32, extra: f32) -> f32 {
+    let (a, z) = (p.size_of(o, p.s.owns[o].min_h, whole, extra), p.size_of(o, p.s.owns[o].max_h, whole, extra))
+    let v = if z >= 0.0 { std.f32.min(v, z) } else { v }
+    std.f32.max(std.f32.max(v, a), extra)
+}
+
+/// The height that the style says, or `OPEN`.
+fn Page.tall(p: Page, b: u32, q: Room) -> f32 {
+    let look = p.boxes[b.to_u64()].look
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    if !p.s.owns[o].height.is_said() { return OPEN }
+    let extra = along(p.sides(look, q.whole_w))
+    let v = p.size_of(o, p.s.owns[o].height, q.whole_h, extra)
+    if v < 0.0 { OPEN } else { p.hold_h(o, v, q.whole_h, extra) }
+}
+
+/// The least height of the body of an old page and of what holds it: they fill the window. 0 for all others.
+fn Page.fills(p: Page, b: u32, whole: f32, s: Sides) -> f32 {
+    let x = p.boxes[b.to_u64()]
+    if !p.s.quirks || whole <= 0.0 || x.node == 0 || x.is_out || p.is_float(b) { return 0.0 }
+    let g = p.t.tag(x.node)
+    if g != looks.word.BODY && g != looks.word.HTML { return 0.0 }
+    std.f32.max(whole - s.m[0] - s.m[2], 0.0)
+}
+
+/// Fields and the like are as wide as they need, even as blocks.
+fn Page.shrinks(p: Page, b: u32) -> bool {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Table || x.kind == .Picture || x.kind == .Mark { return true }
+    if x.node == 0 { return false }
+    let g = p.t.tag(x.node)
+    g == looks.word.BUTTON || g == looks.word.INPUT || g == looks.word.SELECT || g == looks.word.TEXTAREA
+}
+
+/// The width of a box that stands alone: what its style says, else as wide as its content, but not wider than `room`.
+fn Page.fit_width(mut p: Page, b: u32, whole: f32, whole_h: f32, room: f32) -> f32 needs { looks.letters.Letters } {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Picture || x.kind == .Mark { return p.picture_size(b, Room { whole_w: whole, whole_h }, room).0 }
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let extra = across(p.sides(x.look, whole))
+    let v = p.width_said(b, p.s.owns[o].width, whole, extra)
+    if v < 0.0 && p.s.owns[o].ratio > 0.0 { let h = p.tall(b, Room { whole_w: whole, whole_h }); if h >= 0.0 { v = p.by_ratio_w(b, h, whole) } }
+    if v < 0.0 { let w = p.wants(b); v = std.f32.max(w.0, std.f32.min(w.1, room)) }
+    let v = p.hold_w(b, v, whole, extra)
+    // No table is narrower than what is in it.
+    if x.kind == .Table && !p.s.owns[o].fixed_table { std.f32.max(v, p.wants(b).0) } else { v }
+}
+
+/// The width that follows from a height.
+fn Page.by_ratio_w(p: Page, b: u32, h: f32, whole: f32) -> f32 {
+    let look = p.boxes[b.to_u64()].look
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let s = p.sides(look, whole)
+    if p.s.owns[o].border_box { h * p.s.owns[o].ratio } else { std.f32.max(h - along(s), 0.0) * p.s.owns[o].ratio + across(s) }
+}
+
+/// The height that follows from a width.
+fn Page.by_ratio_h(p: Page, b: u32, w: f32, whole: f32) -> f32 {
+    let look = p.boxes[b.to_u64()].look
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let s = p.sides(look, whole)
+    if p.s.owns[o].border_box { w / p.s.owns[o].ratio } else { std.f32.max(w - across(s), 0.0) / p.s.owns[o].ratio + along(s) }
+}
+
+/// How the width of a picture relates to its height, or 0.
+fn Page.picture_ratio(p: Page, b: u32) -> f32 {
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let v = if x.kind == .Picture { p.views[x.data.to_u64()] } else { View {} }
+    if p.s.owns[o].ratio > 0.0 { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { -p.s.owns[o].ratio }
+}
+
+/// The size of a picture with its borders. What `q` says is fixed; the sides keep their relation if one is open.
+fn Page.picture_size(p: Page, b: u32, q: Room, room: f32) -> (f32, f32) {
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let s = p.sides(x.look, q.whole_w)
+    let (ex, ey) = (across(s), along(s))
+    let v = if x.kind == .Picture { p.views[x.data.to_u64()] } else { View {} }
+    let ratio = if p.s.owns[o].ratio > 0.0 { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { -p.s.owns[o].ratio }
+    let (w, h) = (if q.w >= 0.0 { std.f32.max(q.w - ex, 0.0) } else { inner_size(p, o, p.s.owns[o].width, q.whole_w, ex, OPEN) }, if q.h >= 0.0 { std.f32.max(q.h - ey, 0.0) } else { inner_size(p, o, p.s.owns[o].height, q.whole_h, ey, OPEN) })
+    let (min_w, max_w) = (inner_size(p, o, p.s.owns[o].min_w, q.whole_w, ex, 0.0), inner_size(p, o, p.s.owns[o].max_w, q.whole_w, ex, 1.0e30))
+    let (min_h, max_h) = (inner_size(p, o, p.s.owns[o].min_h, q.whole_h, ey, 0.0), inner_size(p, o, p.s.owns[o].max_h, q.whole_h, ey, 1.0e30))
+    // Without a picture, `img` is as large as nothing; others have a size of their own.
+    let bare = x.kind == .Mark || p.t.tag(x.node) == looks.word.IMG || v.instead
+    // `max-width: max-content` and the like: as large as the picture is by itself.
+    let kind = p.s.owns[o].max_w.unit
+    if (kind == .MaxContent || kind == .MinContent || kind == .FitContent) && v.w > 0.0 { max_w = v.w }
+    if w >= 0.0 {
+        if q.w < 0.0 { w = between(w, min_w, max_w) }
+        if h < 0.0 { h = between(if ratio > 0.0 { w / ratio } else if bare || v.h > 0.0 { v.h } else { 150.0 }, min_h, max_h) } else if q.h < 0.0 { h = between(h, min_h, max_h) }
+        return (w + ex, h + ey)
+    }
+    if h >= 0.0 {
+        if q.h < 0.0 { h = between(h, min_h, max_h) }
+        w = between(if ratio > 0.0 { h * ratio } else if bare || v.w > 0.0 { v.w } else { 300.0 }, min_w, max_w)
+        return (w + ex, h + ey)
+    }
+    w = v.w
+    h = v.h
+    if x.kind == .Picture && v.w == 0.0 && v.h == 0.0 && (v.ratio > 0.0 || !bare) {
+        w = if ratio > 0.0 && (room >= 0.0 || v.ratio > 0.0 && p.s.owns[o].width.unit == .Auto && p.t.node(x.node).space == .Svg) { std.f32.max(room - ex, 0.0) } else { 300.0 }
+        h = if ratio > 0.0 { w / ratio } else { 150.0 }
+    } else if ratio > 0.0 {
+        if w == 0.0 && h > 0.0 { w = h * ratio } else if h == 0.0 && w > 0.0 { h = w / ratio } else if p.s.owns[o].ratio > 0.0 && w > 0.0 { h = w / ratio }
+    }
+    if ratio > 0.0 && w > 0.0 && h > 0.0 {
+        // Both sides give way together.
+        let k = std.f32.min(std.f32.min(max_w / w, max_h / h), 1.0)
+        w *= k
+        h *= k
+        if w < min_w { w = min_w; h = between(min_w / ratio, min_h, max_h) }
+        if h < min_h { h = min_h; w = between(min_h * ratio, min_w, max_w) }
+    }
+    (between(w, min_w, max_w) + ex, between(h, min_h, max_h) + ey)
+}
+
+// Sizes by content.
+
+/// The narrowest and the widest a box can be, with borders, if its style said no width.
+fn Page.wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    if p.boxes[k].least >= 0.0 { return (p.boxes[k].least, p.boxes[k].most) }
+    let x = p.boxes[k]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let extra = across(p.sides(x.look, 0.0))
+    let r = if p.is_shut(b) { let v = p.s.kept.points(p.s.owns[o].guess_w, 0.0); (v, v) } else if p.s.owns[o].container != 0 { (0.0f32, 0.0f32) } else { match x.kind {
+        .Lines => p.measure(b)
+        .Block => p.block_wants(b)
+        .Flex => p.flex_wants(b)
+        .Grid => p.grid_wants(b)
+        .Table => p.table_wants(b)
+        _ => { let w = p.picture_size(b, Room {}, OPEN).0 - extra; (w, w) }
+    } }
+    p.boxes[k].least = std.f32.max(r.0, 0.0) + extra
+    p.boxes[k].most = std.f32.max(r.1, r.0) + extra
+    (p.boxes[k].least, p.boxes[k].most)
+}
+
+/// The room a box asks for in the one above: with its margins, and as its style says.
+fn Page.outer_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let x = p.boxes[b.to_u64()]
+    let s = p.sides(x.look, 0.0)
+    let m = s.m[1] + s.m[3]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let extra = across(s)
+    let (w, max) = (p.s.owns[o].width, p.s.owns[o].max_w)
+    if x.kind == .Picture || x.kind == .Mark {
+        let v = p.hold_w(b, p.picture_size(b, Room { whole_h: p.known_height(b) }, OPEN).0, OPEN, extra)
+        // A share of a width that hangs on this one counts for nothing.
+        return (if w.unit == .P || w.unit == .Calc || max.unit == .P || max.unit == .Calc { m + extra } else { v + m }, v + m)
+    }
+    if x.kind == .Flex && x.data != 0 && (w.unit == .P || w.unit == .Calc || max.unit == .P || max.unit == .Calc) {
+        let own = if w.unit == .Px { p.width_said(b, w, OPEN, extra) } else { std.f32.from_bits(x.data) + extra }
+        return (p.hold_w(b, extra, OPEN, extra) + m, p.hold_w(b, own, OPEN, extra) + m)
+    }
+    let said = p.width_said(b, w, OPEN, extra)
+    let r = (said, said)
+    if said < 0.0 && p.s.owns[o].ratio > 0.0 { let h = p.tall_in_row(b); if h >= 0.0 { let v = p.by_ratio_w(b, h, 0.0); r = (v, v) } }
+    if r.0 < 0.0 { r = p.wants(b) }
+    if x.kind == .Table { let z = p.wants(b); r = (std.f32.max(r.0, z.0), std.f32.max(r.1, z.0)) }
+    (std.f32.max(p.hold_w(b, r.0, OPEN, extra) + m, 0.0), std.f32.max(p.hold_w(b, r.1, OPEN, extra) + m, 0.0))
+}
+
+/// The height of a box if styles alone say it, also that of the row it is stretched in.
+fn Page.tall_in_row(p: Page, b: u32) -> f32 {
+    let x = p.boxes[b.to_u64()]
+    let e = p.s.looks[x.look.to_u64()].own.to_u64()
+    let up = p.boxes[x.up.to_u64()]
+    let is_auto = p.s.owns[e].height.unit == .Auto
+    if x.up == 0 || is_auto && up.kind != .Flex { return p.tall(b, Room {}) }
+    let whole = p.known_height(b)
+    if !is_auto || whole < 0.0 { return p.tall(b, Room { whole_h: whole }) }
+    let o = p.s.looks[up.look.to_u64()].own.to_u64()
+    let m = p.s.owns[e].margin
+    if is_down(p.s.owns[o].flex_way) || p.s.owns[o].flex_wrap != 0 || p.align_of(o, e, false) & ~looks.css.SAFE > 1 || m[0].unit == .Auto || m[2].unit == .Auto { return OPEN }
+    let s = p.sides(x.look, 0.0)
+    p.hold_h(e, std.f32.max(whole - s.m[0] - s.m[2], 0.0), whole, along(s))
+}
+
+/// The inner height of the box around `b` if styles alone say it.
+fn Page.known_height(p: Page, b: u32) -> f32 {
+    let up = p.boxes[b.to_u64()].up
+    while up != 0 && p.boxes[up.to_u64()].kind == .Lines { up = p.boxes[up.to_u64()].up }
+    if up == 0 { return OPEN }
+    let look = p.boxes[up.to_u64()].look
+    let l = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].height
+    if !l.is_said() {
+        // An item that is as tall as its row.
+        let row = p.boxes[p.boxes[up.to_u64()].up.to_u64()]
+        if l.unit != .Auto || row.kind != .Flex || p.boxes[up.to_u64()].is_out { return OPEN }
+        let (a, i) = (p.s.looks[row.look.to_u64()].own.to_u64(), p.s.looks[look.to_u64()].own.to_u64())
+        if is_down(p.s.owns[a].flex_way) || p.s.owns[a].flex_wrap != 0 || p.align_of(a, i, false) & ~looks.css.SAFE > 1 { return OPEN }
+        let h = p.known_height(up)
+        let s = p.sides(look, 0.0)
+        return if h < 0.0 { OPEN } else { std.f32.max(h - along(s) - s.m[0] - s.m[2], 0.0) }
+    }
+    let h = p.tall(up, Room { whole_h: if p.s.kept.is_share(l) { p.known_height(up) } else { OPEN } })
+    if h < 0.0 { OPEN } else { std.f32.max(h - along(p.sides(look, 0.0)), 0.0) }
+}
+
+fn Page.block_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let (min, max, row) = (0.0f32, 0.0f32, 0.0f32)
+    let c = p.boxes[b.to_u64()].first
+    while c != 0 {
+        let x = p.boxes[c.to_u64()]
+        if !x.is_out {
+            let o = p.s.looks[x.look.to_u64()].own.to_u64()
+            let (is_float, clear) = (p.s.owns[o].float != 0, p.s.owns[o].clear)
+            let w = p.outer_wants(c)
+            min = std.f32.max(min, w.0)
+            // Floating boxes stand beside each other, and beside what keeps its own.
+            if clear != 0 { row = 0.0 }
+            if is_float { row += w.1; max = std.f32.max(max, row) } else { max = std.f32.max(max, if x.is_own || x.kind == .Lines { row + w.1 } else { w.1 }); row = 0.0 }
+        }
+        c = x.next
+    }
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    let n = p.s.owns[o].columns
+    if n > 1 { let gap = p.column_gap(b); return (min, max * n.to_f32() + gap * (n - 1).to_f32()) }
+    (min, max)
+}
+
+fn Page.column_gap(p: Page, b: u32) -> f32 {
+    let l = p.s.looks[p.boxes[b.to_u64()].look.to_u64()]
+    let g = p.s.owns[l.own.to_u64()].gap_x
+    if g.unit == .Auto { p.s.texts[l.text.to_u64()].size } else { p.s.kept.steps(g, 0.0) }
+}
+
+// Laying out.
+
+/// Lays out a box that keeps its floating boxes to itself.
+fn Page.lay_alone(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } { let fl = Floats {}; p.lay(b, q, mut fl, 0.0, 0.0) }
+
+/// How tall a box is at this width if nobody says how tall. Its line is in `answer_line`.
+fn Page.height_at(mut p: Page, b: u32, q: Room) -> f32 needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let q = Room { w: q.w, h: OPEN, whole_w: q.whole_w, whole_h: q.whole_h }
+    if p.boxes[k].answer >= 0.0 && p.boxes[k].asked == q { return p.boxes[k].answer }
+    p.lay_alone(b, q)
+    p.boxes[k].asked = q
+    p.boxes[k].answer = p.boxes[k].h
+    p.boxes[k].answer_line = p.boxes[k].line
+    p.boxes[k].h
+}
+
+/// What is in it does not count for its size: `contain: size`, or its content is not shown now.
+fn Page.is_shut(p: Page, b: u32) -> bool {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Lines || x.kind == .Picture || x.kind == .Mark { return false }
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    p.s.owns[o].contain & 4 != 0 || p.s.owns[o].shown == 1 && !(p.near.lookup(x.node) ?? false)
+}
+
+/// Notes where the elements lie whose animations follow the scrolling. True: some lie elsewhere than before and must be styled again.
+fn Page.reach_changed(mut p: Page) -> bool {
+    let any = false
+    let screen = p.s.sheets.screen
+    let top = p.boxes[p.root.to_u64()]
+    let root = [p.view_at.1, std.f32.max(std.f32.max(top.over_y, top.h) - screen.h, 0.0), p.view_at.0, std.f32.max(std.f32.max(top.over_x, top.w) - screen.w, 0.0)]
+    let (lent, by_name, moved): (Vec<(u32, u32, bool)>, Vec<u32>, bool) = ([], [], false)
+    for i in 1u64..p.boxes.len() {
+        let x = p.boxes[i]
+        if x.node == 0 { continue }
+        let o = p.s.looks[x.look.to_u64()].own.to_u64()
+        let lends = p.s.owns[o].lends[0] | p.s.owns[o].lends[1] != 0
+        if p.s.owns[o].line == 0 && !lends || p.box_of[x.node.to_u64()] != i.to_u32() { continue }
+        if p.s.owns[o].line != 0 && p.s.some_lend { by_name.push(x.node) }
+        if lends && lent.len() < 1000 {
+            for j in 0u64..2 { let l = p.s.owns[o].lends[j]; for m in 0u64..p.s.kept.get(l).len / 3 { if p.s.kept.item(l, m * 3) is .Text(name) { lent.push((name, x.node, j == 1)) } } }
+        }
+        let s = p.scroll_of(i.to_u32())
+        let mine: [f32; 14] = [0.0, x.h, x.h, s.1, std.f32.max(x.over_y - x.h, 0.0), 0.0, x.w, x.w, s.0, std.f32.max(x.over_x - x.w, 0.0), 0.0, 0.0, 0.0, 0.0]
+        if !p.same_reach(x.node | looks.css.OF_ITSELF, mine) { moved = true }
+        let (at, up) = ([x.y, x.x], x.up)
+        let (room, scrolled, most) = ([screen.h, screen.w], [root[0], root[2]], [root[1], root[3]])
+        while up != 0 {
+            let k = p.boxes[up.to_u64()]
+            let e = p.s.looks[k.look.to_u64()].own.to_u64()
+            let g = if k.node == 0 { 0u8 } else { p.t.tag(k.node) }
+            let (vx, vy) = (p.s.owns[e].over_x, p.s.owns[e].over_y)
+            if k.kind != .Lines && g != looks.word.BODY && g != looks.word.HTML && (vy != looks.css.VISIBLE && vy != looks.css.CLIP || vx != looks.css.VISIBLE && vx != looks.css.CLIP) {
+                let s = p.scroll_of(up)
+                room = [k.h, k.w]
+                scrolled = [s.1, s.0]
+                most = [std.f32.max(k.over_y - k.h, 0.0), std.f32.max(k.over_x - k.w, 0.0)]
+                break
+            }
+            at[0] += k.y
+            at[1] += k.x
+            up = k.up
+        }
+        let now: [f32; 14] = [at[0] - scrolled[0], x.h, room[0], scrolled[0], most[0], at[1] - scrolled[1], x.w, room[1], scrolled[1], most[1], root[0], root[1], root[2], root[3]]
+        if p.same_reach(x.node, now) { continue }
+        moved = moved || lends
+        p.t.mark(x.node, looks.tree.MARK_SELF)
+        any = true
+    }
+    if moved || p.s.lent != lent {
+        for n in by_name { p.t.mark(n, looks.tree.MARK_SELF) }
+        any = any || by_name.len() > 0
+        p.s.lent = lent
+    }
+    any
+}
+
+/// Is this place the one that is known? Else it is noted.
+fn Page.same_reach(mut p: Page, key: u32, now: [f32; 14]) -> bool {
+    if p.s.reach.lookup(key) is .Some(old) {
+        let same = true
+        for j in 0u64..14 { same = same && std.f32.abs(old[j] - now[j]) < 0.02 }
+        if same { return true }
+    }
+    p.s.reach.insert(key, now)
+    false
+}
+
+/// Writes down which boxes with `content-visibility: auto` are near the window. True: some were not as they are now.
+fn Page.near_changed(mut p: Page) -> bool {
+    let any = p.s.some_line && p.reach_changed()
+    if !p.s.some_wait { return any }
+    let h = p.s.sheets.screen.h
+    for i in 1u64..p.boxes.len() {
+        let x = p.boxes[i]
+        if x.node == 0 || p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].shown != 1 || p.box_of[x.node.to_u64()] != i.to_u32() { continue }
+        let (at, from, up, cut) = (x.y - p.view_at.1, x.x - p.view_at.0, x.up, [false, false])
+        while up != 0 {
+            let u = p.boxes[up.to_u64()]
+            at += u.y
+            from += u.x
+            let g = if u.node == 0 { looks.word.BODY } else { p.t.tag(u.node) }
+            let o = p.s.looks[u.look.to_u64()].own.to_u64()
+            if g != looks.word.BODY && g != looks.word.HTML { cut = [cut[0] || p.s.owns[o].over_x != looks.css.VISIBLE, cut[1] || p.s.owns[o].over_y != looks.css.VISIBLE] }
+            up = u.up
+        }
+        // The browsers look one and a half windows further, but not out of a box that hides what stands beyond its edge.
+        let far: f32 = if cut[1] { 0.0 } else { 1.5 }
+        let wide: f32 = if cut[0] { 0.0 } else { 1.5 }
+        let w = p.s.sheets.screen.w
+        let now = at <= h * (1.0 + far) && at + x.h >= -h * far && from <= w * (1.0 + wide) && from + x.w >= -w * wide
+        if now == (p.near.lookup(x.node) ?? false) { continue }
+        p.near.insert(x.node, now)
+        p.freshen(i.to_u32())
+        p.note_up(i.to_u32())
+        any = true
+    }
+    any
+}
+
+/// Lays out a box for some room. `ox`, `oy`: its corner, seen from the box that keeps the floating boxes `fl`.
+fn Page.lay(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let x = p.boxes[k]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let q = q
+    if q.h < 0.0 { q.h = p.tall(b, q); q.loose = false }
+    if q.loose && !x.minds { q.loose = false }
+    // What it does not ask for must not count as a change.
+    let shares = false
+    for i in 0u64..4 { let (m, d) = (p.s.owns[o].margin[i].unit, p.s.owns[o].padding[i].unit); shares = shares || m == .P || m == .Calc || d == .P || d == .Calc }
+    if !shares && x.kind != .Table { q.whole_w = 0.0 }
+    if x.kind != .Lines && !p.s.quirks && !p.s.kept.is_share(p.s.owns[o].min_h) && !p.s.kept.is_share(p.s.owns[o].max_h) { q.whole_h = OPEN }
+    let near = !x.is_own && fl.reaches(oy)
+    if x.is_done && !x.leaks && !near {
+        if x.room == q { return }
+        if x.room.w == q.w && x.room.whole_w == q.whole_w && q.h >= 0.0 && !x.minds {
+            // The height it had by itself; or only more room below.
+            if x.h == q.h && x.kind != .Lines { p.boxes[k].room = q; return }
+            if x.kind == .Block && x.is_own && !x.middle && p.s.owns[o].columns < 2 { p.boxes[k].h = q.h; p.boxes[k].room = q; return }
+        }
+    }
+    p.laid += 1
+    let before = fl.count()
+    p.boxes[k].w = q.w
+    p.boxes[k].shift = 0.0
+    match x.kind {
+        .Lines => p.lay_lines(b, q, mut fl, ox, oy)
+        .Block => if x.is_own { let own = Floats {}; p.lay_block(b, q, mut own, 0.0, 0.0) } else { p.lay_block(b, q, mut fl, ox, oy) }
+        .Flex => p.lay_flex(b, q)
+        .Grid => p.lay_grid(b, q)
+        .Table => p.lay_table(b, q)
+        _ => { let z = p.picture_size(b, q, OPEN); p.boxes[k].h = z.1; p.boxes[k].over_x = q.w; p.boxes[k].over_y = z.1 }
+    }
+    if q.h < 0.0 && p.is_shut(b) { let e = along(p.sides(x.look, q.whole_w)); p.boxes[k].h = p.hold_h(o, p.s.kept.points(p.s.owns[o].guess_h, 0.0) + e, q.whole_h, e) }
+    // Lines in a box that is shut off do not count for the boxes around it.
+    if p.s.owns[o].contain & 2 != 0 && x.kind != .Lines { p.boxes[k].line = NO_LINE; p.boxes[k].last_line = NO_LINE; if p.s.owns[o].contain & 4 != 0 { p.boxes[k].over_x = p.boxes[k].w; p.boxes[k].over_y = p.boxes[k].h } }
+    p.boxes[k].room = q
+    p.boxes[k].leaks = !x.is_own && fl.count() != before
+    p.boxes[k].is_done = !near
+}
+
+/// Margins that touch become one: the largest above nothing and the smallest below it. `soft`: the largest of those that old pages drop at the edges of cells.
+@derive(Copy)
+priv struct Fold { more: f32 = 0.0, less: f32 = 0.0, soft: f32 = 0.0 }
+
+fn Fold.join(a: Fold, v: f32) -> Fold { if v >= 0.0 { Fold { more: std.f32.max(a.more, v), less: a.less, soft: a.soft } } else { Fold { more: a.more, less: std.f32.min(a.less, v), soft: a.soft } } }
+fn Fold.both(a: Fold, b: Fold) -> Fold { Fold { more: std.f32.max(a.more, b.more), less: std.f32.min(a.less, b.less), soft: std.f32.max(a.soft, b.soft) } }
+fn Fold.sum(a: Fold) -> f32 { std.f32.max(a.more, a.soft) + a.less }
+
+/// Without the margins of the browser, if `drops`.
+fn Fold.hard(a: Fold, drops: bool) -> Fold { if drops { Fold { more: a.more, less: a.less } } else { a } }
+
+/// With a margin of a box, `bit` 4: the upper, 8: the lower one.
+fn Page.fold_in(p: Page, a: Fold, b: u32, v: f32, bit: u8) -> Fold {
+    let x = p.boxes[b.to_u64()]
+    if p.s.quirks && v >= 0.0 && x.node != 0 && p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].soft & bit != 0 && p.t.tag(x.node) != looks.word.HR && !(bit == 8 && p.t.tag(x.node) == looks.word.BLOCKQUOTE) { a.both(Fold { soft: v }) } else { a.join(v) }
+}
+
+/// The margin that a box leaves at its lower edge.
+fn Box.tail_fold(x: Box) -> Fold { if x.tail_soft { Fold { soft: x.tail, less: x.tail_less } } else { Fold { more: x.tail, less: x.tail_less } } }
+
+/// The page itself and the cells of tables drop margins of the browser in old pages.
+fn Page.drops_soft(p: Page, b: u32) -> bool {
+    if !p.s.quirks { return false }
+    let n = p.boxes[b.to_u64()].node
+    if n == 0 { return false }
+    let g = p.t.tag(n)
+    g == looks.word.BODY || g == looks.word.TD || g == looks.word.TH
+}
+
+/// The margin at the upper edge of a box together with those of its first boxes that touch it.
+fn Page.lead(p: Page, b: u32, whole: f32, floats: bool) -> Fold {
+    let (r, at, whole, floats, drops) = (Fold {}, b, whole, floats, false)
+    loop {
+        let x = p.boxes[at.to_u64()]
+        if x.kind == .Lines { return r }
+        let s = p.sides(x.look, whole)
+        r = r.both(p.fold_in(Fold {}, at, s.m[0], 4).hard(drops))
+        drops = drops || p.drops_soft(at)
+        if x.is_own || x.kind != .Block || s.b[0] > 0.0 || s.p[0] > 0.0 { return r }
+        // A width of its own hardly matters here: only margins in shares hang on it.
+        let c = x.first
+        let next: u32 = 0
+        while c != 0 {
+            let y = p.boxes[c.to_u64()]
+            if !y.is_out && p.is_float(c) { floats = true } else if !y.is_out {
+                if floats && p.s.owns[p.s.looks[y.look.to_u64()].own.to_u64()].clear != 0 { return r }
+                if !y.is_empty { next = c; break }
+                r = r.both(p.folded(c, whole).hard(drops))
+            }
+            c = y.next
+        }
+        if next == 0 { return r }
+        at = next
+    }
+}
+
+/// All margins of a box without content.
+fn Page.folded(p: Page, b: u32, whole: f32) -> Fold {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Lines { return Fold {} }
+    let s = p.sides(x.look, whole)
+    let r = p.fold_in(p.fold_in(Fold {}, b, s.m[0], 4), b, s.m[2], 8)
+    let c = x.first
+    while c != 0 { let y = p.boxes[c.to_u64()]; if !y.is_out && !p.is_float(c) { r = r.both(p.folded(c, whole)) }; c = y.next }
+    r
+}
+
+/// The place of a box in a row of free room by its margins, some of which may be `auto`.
+fn Page.across_at(p: Page, look: u32, s: Sides, free: f32, rtl: bool, align: u8) -> f32 {
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let (l, r) = (p.s.owns[o].margin[3].unit == .Auto, p.s.owns[o].margin[1].unit == .Auto)
+    if free > 0.0 {
+        if l && r { return s.m[3] + free / 2.0 }
+        if l { return s.m[3] + free }
+        if r { return s.m[3] }
+        if align == 6 { return s.m[3] + free / 2.0 }
+        if align == 7 { return s.m[3] + free }
+        if align == 8 { return s.m[3] }
+    }
+    if rtl && !r { s.m[3] + free } else { s.m[3] }
+}
+
+fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let me = p.boxes[k]
+    let o = p.s.looks[me.look.to_u64()].own.to_u64()
+    let t = p.text_of(me.look)
+    let s = p.sides(me.look, q.whole_w)
+    let (left, top, low) = (s.b[3] + s.p[3], s.b[0] + s.p[0], s.b[2] + s.p[2])
+    let w = std.f32.max(q.w - across(s), 0.0)
+    let columns = p.s.owns[o].columns
+    let gap = p.column_gap(b)
+    if p.s.owns[o].column_width.unit == .Px {
+        // As many columns as fit.
+        let n = std.f32.max(std.f32.floor((w + gap) / std.f32.max(p.s.owns[o].column_width.v + gap, 1.0)), 1.0).to_u32()
+        columns = if columns > 0 { std.num.min(columns, n) } else { n }
+    }
+    let full = w
+    if columns > 1 { w = looks.css.step(std.f32.max((w - gap * (columns - 1).to_f32()) / columns.to_f32(), 0.0)) }
+    let inner_h = if q.h >= 0.0 && !q.loose { std.f32.max(q.h - along(s), 0.0) } else if p.s.owns[o].ratio > 0.0 { std.f32.max(p.hold_h(o, p.by_ratio_h(b, q.w, q.whole_w), q.whole_h, along(s)) - along(s), 0.0) } else if p.fills(b, q.whole_h, s) > 0.0 { std.f32.max(p.fills(b, q.whole_h, s) - along(s), 0.0) } else if p.s.quirks { q.whole_h } else { OPEN }
+    let open_top = !me.is_own && top == 0.0
+    let open_low = !me.is_own && low == 0.0 && q.h < 0.0
+    // While nothing stands in it yet its first margins belong to the box above.
+    let (y, fold, at_top) = (top, Fold {}, open_top)
+    // Until something stands in it.
+    let drops = p.drops_soft(b)
+    let bare = drops
+    let (line, last_line, far, down) = (NO_LINE, NO_LINE, 0.0f32, 0.0f32)
+    let c = me.first
+    while c != 0 {
+        let x = p.boxes[c.to_u64()]
+        let next = x.next
+        let e = p.s.looks[x.look.to_u64()].own.to_u64()
+        let here = if at_top { y } else { y + fold.sum() }
+        if x.is_out {
+            let i = c.to_u64()
+            p.boxes[i].at_x = if t.rtl { 2 } else { 0 }
+            p.boxes[i].at_y = 0
+            p.boxes[i].still_x = if t.rtl { left + w } else { left }
+            p.boxes[i].still_y = here
+            // What would be a part of a line stands where that line would begin.
+            if p.s.owns[e].was_inline {
+                let (left, w) = (left, w)
+                if fl.count() > 0 { let slot = fl.slot(here + oy, 1.0, 0.0, ox + left, ox + left + w); left = slot.left - ox; w = slot.right - slot.left }
+                p.boxes[i].still_x = left + (if t.align == 4 || t.align == 6 { w / 2.0 } else if t.align == 2 || t.align == 7 || t.align == 3 && !t.rtl || t.align == 0 && t.rtl { w } else { 0.0 }) }
+            c = next
+            continue
+        }
+        if p.s.owns[e].float != 0 {
+            let a = p.lay_atom(c, w, inner_h)
+            p.put_float(c, a, here + oy, mut fl, ox + left, oy, w)
+            p.boxes[c.to_u64()].x += left
+            far = std.f32.max(far, p.boxes[c.to_u64()].x + a.w - a.x)
+            c = next
+            continue
+        }
+        let z = p.sides(x.look, w)
+        let clear = p.s.owns[e].clear
+        // Only floating boxes that reach below the place where this one would stand can hold it back.
+        let floats = fl.count() > 0 && fl.edge(3) - oy > y + fold.both(p.lead(c, w, false).hard(bare)).sum()
+        let to = here
+        if !(at_top && !(clear != 0 && floats)) { to = y + fold.both(p.lead(c, w, floats).hard(bare)).sum() }
+        if clear != 0 && floats { let edge = fl.edge(clear) - oy; if edge > to { to = edge; at_top = false; y = to; fold = Fold {} } }
+        let extra = across(z)
+        let room = w - z.m[1] - z.m[3]
+        let cw = if x.kind == .Lines { w } else { p.block_width(c, w, inner_h, room, extra) }
+        let left_at = left + p.across_at(x.look, z, room - cw, t.rtl, t.align)
+        if x.is_own && fl.reaches(to + oy) {
+            // It stands beside the floating boxes if there is room, else below them.
+            let auto = p.s.owns[e].width.unit == .Auto && !p.shrinks(c)
+            // A table gets narrower too.
+            let is_table = x.kind == .Table && p.s.owns[e].width.unit == .Auto
+            let need = (if auto || is_table { std.f32.min(p.wants(c).0, cw) } else { cw }) + z.m[1] + z.m[3]
+            let high = 1.0f32
+            for _ in 0u8..4 {
+                let slot = fl.slot(to + oy, high, need, ox + left, ox + left + w)
+                to = slot.y - oy
+                let wide = slot.right - slot.left
+                if auto { cw = p.hold_w(c, std.f32.max(wide - z.m[1] - z.m[3], need - z.m[1] - z.m[3]), w, extra) }
+                if is_table { cw = p.fit_width(c, w, inner_h, std.f32.max(wide - z.m[1] - z.m[3], 0.0)) }
+                left_at = slot.left - ox + p.across_at(x.look, z, wide - z.m[1] - z.m[3] - cw, t.rtl, t.align)
+                p.lay(c, Room { w: cw, whole_w: w, whole_h: inner_h }, mut fl, ox + left_at, oy + to)
+                let h = p.boxes[c.to_u64()].h
+                if h <= high { break }
+                high = h
+                let again = fl.slot(to + oy, high, need, ox + left, ox + left + w)
+                if again.y == slot.y && again.right - again.left >= wide - 0.01 { break }
+            }
+        } else { p.lay(c, Room { w: cw, whole_w: w, whole_h: inner_h }, mut fl, ox + left_at, oy + to) }
+        let r = p.boxes[c.to_u64()]
+        let (dx, dy) = p.moved(x.look, w, inner_h)
+        if r.holder != 0 { let by = p.moved_by(r.holder, w, inner_h); dx += by.0; dy += by.1 }
+        p.boxes[c.to_u64()].x = left_at + dx
+        p.boxes[c.to_u64()].y = to + dy
+        let flows = r.kind == .Block && !r.is_own
+        if flows && r.through {
+            fold = fold.both(r.tail_fold().hard(bare))
+        } else if r.kind == .Lines && r.h == 0.0 && r.line == NO_LINE { } else {
+            y = to + r.h
+            at_top = false
+            bare = false
+            fold = if flows { r.tail_fold() } else { p.fold_in(Fold {}, c, z.m[2], 8) }
+            if r.line != NO_LINE { if line == NO_LINE { line = to + r.line }; 
+                // The last line of a block is one of text: a table has none.
+                if r.kind == .Block { if r.last_line != NO_LINE { last_line = to + r.last_line } } else if r.kind == .Flex || r.kind == .Grid { last_line = to + r.line } else if r.kind != .Table { last_line = to + (if r.last_line != NO_LINE { r.last_line } else { r.line }) }
+            }
+        }
+        let shows = p.s.owns[e].over_x == looks.css.VISIBLE
+        far = std.f32.max(far, left_at + dx + (if shows { std.f32.max(r.over_x, r.w) } else { r.w }))
+        down = std.f32.max(down, to + dy + (if shows { std.f32.max(r.over_y, r.h) } else { r.h }))
+        c = next
+    }
+    let end = if open_low || at_top { y } else { y + fold.hard(drops).sum() }
+    if me.is_own { end = std.f32.max(end, fl.edge(3) - oy) }
+    end = std.f32.max(end, top)
+    // The sign of an empty item needs a line of its own.
+    if me.sign != 0 && line == NO_LINE && me.kind == .Block { let pen = p.pen(p.s.looks[me.look.to_u64()].text); line = top + pen.up; last_line = line; end = std.f32.max(end, line + pen.down) }
+    if columns > 1 { end = p.into_columns(b, columns, w + gap, top, end, if q.h >= 0.0 { q.h - low } else { OPEN }); far = left + full }
+    if p.s.owns[o].clamp > 0 && columns < 2 {
+        let c = Clamp { left: p.s.owns[o].clamp }
+        p.count_lines(b, 0.0, 0.0, mut c)
+        if c.found != 0 && c.more { end = p.cut_lines(c, mut fl, ox, oy) }
+    }
+    let through = !me.is_own && at_top && low == 0.0 && q.h <= 0.0
+    let h = q.h
+    if h < 0.0 {
+        h = end + low
+        if p.s.owns[o].ratio > 0.0 {
+            let v = p.by_ratio_h(b, q.w, q.whole_w)
+            h = if p.s.owns[o].min_h.unit == .Auto && p.s.owns[o].over_y == looks.css.VISIBLE { std.f32.max(v, h) } else { v }
+        }
+        h = std.f32.max(h, p.fills(b, q.whole_h, s))
+        let natural = h
+        h = p.hold_h(o, h, q.whole_h, along(s))
+        if h != natural { open_low = false }
+        // A shape alone can say a height too.
+        if h > 0.0 { through = false }
+    }
+    let own = s.m[2]
+    let tail = if through { p.fold_in(p.fold_in(fold, b, s.m[0], 4), b, own, 8) } else if open_low { p.fold_in(fold, b, own, 8) } else { p.fold_in(Fold {}, b, own, 8) }
+    if me.middle && h - low > end {
+        let by = std.f32.max((h - low - end) / 2.0, 0.0)
+        let c = me.first
+        while c != 0 { p.boxes[c.to_u64()].y += by; p.boxes[c.to_u64()].still_y += by; c = p.boxes[c.to_u64()].next }
+        if line != NO_LINE { line += by }
+        if last_line != NO_LINE { last_line += by }
+    }
+    p.boxes[k].h = h
+    p.boxes[k].tail = std.f32.max(tail.more, tail.soft)
+    p.boxes[k].tail_soft = tail.soft > tail.more
+    p.boxes[k].tail_less = tail.less
+    p.boxes[k].through = through
+    p.boxes[k].line = line
+    p.boxes[k].last_line = last_line
+    p.boxes[k].over_x = std.f32.max(far, q.w)
+    p.boxes[k].over_y = std.f32.max(std.f32.max(down, end), h)
+}
+
+/// The line of a block after which nothing more shall show.
+priv struct Clamp { left: u32, found: u32 = 0, x: f32 = 0.0, y: f32 = 0.0, more: bool = false }
+
+/// Counts the lines of a block and of the blocks in it.
+fn Page.count_lines(mut p: Page, b: u32, x: f32, y: f32, mut c: Clamp) {
+    let n = p.boxes[b.to_u64()].first
+    while n != 0 && !c.more {
+        let q = p.boxes[n.to_u64()]
+        let at = n
+        n = q.next
+        if q.is_out || p.own_of(q.look).float != 0 { continue }
+        if q.kind == .Block && !q.is_own { p.count_lines(at, x + q.x, y + q.y, mut c); continue }
+        if q.kind != .Lines { continue }
+        let k = q.data.to_u64()
+        let rows = p.lines[k].rows.len().to_u32()
+        if rows == 0 { continue }
+        if c.found != 0 { c.more = true } else if rows >= c.left || p.lines[k].limit != 0 {
+            c.found = at
+            c.x = x + q.x
+            c.y = y + q.y
+            c.more = rows > c.left || p.lines[k].limit != 0
+        } else { c.left -= rows }
+    }
+}
+
+/// Makes the lines of the box again that holds the last one. Gives where that ends.
+fn Page.cut_lines(mut p: Page, c: Clamp, mut fl: Floats, ox: f32, oy: f32) -> f32 needs { looks.letters.Letters } {
+    let k = p.boxes[c.found.to_u64()].data.to_u64()
+    if p.lines[k].limit != c.left {
+        p.lines[k].limit = c.left
+        let q = p.boxes[c.found.to_u64()].room
+        q.w = p.boxes[c.found.to_u64()].w
+        let _ = p.set_lines(c.found, q, q.w, mut fl, ox + c.x, oy + c.y)
+    }
+    let n = p.lines[k].rows.len()
+    if n == 0 { return c.y }
+    c.y + p.lines[k].rows[n - 1].y + p.lines[k].rows[n - 1].h
+}
+
+/// The width of a block in the flow.
+fn Page.block_width(mut p: Page, c: u32, whole: f32, whole_h: f32, room: f32, extra: f32) -> f32 needs { looks.letters.Letters } {
+    if p.shrinks(c) { return p.fit_width(c, whole, whole_h, std.f32.max(room, 0.0)) }
+    let o = p.s.looks[p.boxes[c.to_u64()].look.to_u64()].own.to_u64()
+    let l = p.s.owns[o].width
+    let v = if l.unit == .FitContent { let x = p.wants(c); std.f32.max(x.0, std.f32.min(x.1, room)) } else { p.width_said(c, l, whole, extra) }
+    if v < 0.0 && p.s.owns[o].ratio > 0.0 { let h = p.tall(c, Room { whole_w: whole, whole_h }); if h >= 0.0 { v = p.by_ratio_w(c, h, whole) } }
+    p.hold_w(c, if v < 0.0 { std.f32.max(room, 0.0) } else { v }, whole, extra)
+}
+
+/// What stands in columns: a box, or one line of a box of lines.
+@derive(Copy)
+priv struct Unit {
+    b: u32
+    line: u32
+    y: f32
+    h: f32
+    /// Down to where nothing may be parted from it; for lines that stay with the one before `STAYS`.
+    end: f32
+    /// It begins a new column whatever room there is.
+    anew: bool = false
+}
+const STAYS: f32 = -1.0e9
+
+const ALL: u32 = 0xFFFFFFFF
+
+/// Lists what may stand in different columns, from top to bottom. A plain block is opened, so that what is in it can be shared out.
+fn Page.list_parts(mut p: Page, b: u32, down: f32, depth: u32, mut all: Vec<Unit>, mut opened: Vec<(u32, u64, u64)>) {
+    let c = p.boxes[b.to_u64()].first
+    let anew = false
+    while c != 0 {
+        let x = p.boxes[c.to_u64()]
+        let y = down + x.y
+        let first = all.len()
+        if x.kind == .Lines {
+            let k = x.data.to_u64()
+            let n = p.lines[k].rows.len()
+            for i in 0u64..n {
+                let l = p.lines[k].rows[i]
+                // At least two lines stay together at both ends of a text.
+                let stays = i == 1 || i >= 3 && i + 1 == n
+                let last = if (i == 0 || i + 2 == n && i >= 2) && i + 1 < n { p.lines[k].rows[i + 1] } else { l }
+                all.push(Unit { b: c, line: i.to_u32(), y: y + l.y, h: l.h, end: if stays { STAYS } else { y + last.y + last.h } })
+            }
+        } else if !x.is_out {
+            let e = p.own_of(x.look)
+            let low = e.borders()
+            let opens = x.kind == .Block && !x.is_own && depth < 8 && x.first != 0 && (e.stays == 0 || e.stays > 2) && low[0] == 0.0 && low[2] == 0.0
+            if opens { let at = opened.len(); opened.push((c, first, first)); p.list_parts(c, y, depth + 1, mut all, mut opened); opened[at].2 = all.len()
+                // Its own room above and below goes with its first and its last part.
+                if first < all.len() {
+                    all[first].h += all[first].y - y
+                    all[first].y = y
+                    let z = all.len() - 1
+                    let more = std.f32.max(y + x.h - all[z].y - all[z].h, 0.0)
+                    all[z].h += more
+                    if all[z].end != STAYS { all[z].end = std.f32.max(all[z].end, all[z].y + all[z].h) }
+                }
+            } else { all.push(Unit { b: c, line: ALL, y, h: x.h, end: y + x.h }) }
+            if first > 0 && first < all.len() && (anew || e.parts_before == 1 || e.parts_before == 2) { all[first].anew = true }
+            anew = e.parts_after == 1 || e.parts_after == 2
+        }
+        c = x.next
+    }
+}
+
+/// Shares what stands below each other in a block out to columns of about the same height. Boxes are not cut, but lines are kept apart.
+fn Page.into_columns(mut p: Page, b: u32, columns: u32, step: f32, top: f32, end: f32, most: f32) -> f32 {
+    let all: Vec<Unit> = []
+    let opened: Vec<(u32, u64, u64)> = []
+    p.list_parts(b, 0.0, 0, mut all, mut opened)
+    let goal = if most >= 0.0 { std.f32.max(most - top, 1.0) } else { std.f32.max((end - top) / columns.to_f32(), 1.0) }
+    // The least height that needs no more columns than there are.
+    if most < 0.0 {
+        let less = goal
+        for _ in 0u8..60 { if columns_for(all, top, goal) <= columns { break }; less = goal; goal = goal * 1.2 + 1.0 }
+        for _ in 0u8..20 { if goal - less < 0.25 { break }; let half = (goal + less) / 2.0; if columns_for(all, top, half) <= columns { goal = half } else { less = half } }
+    }
+    let (n, from, high) = (0u32, top, 0.0f32)
+    let shifts: Vec<(f32, f32)> = []
+    for x in all {
+        if (x.anew || x.end - from > goal + 0.5) && x.y > from { n += 1; from = x.y - (if x.anew { std.f32.max(p.sides(p.boxes[x.b.to_u64()].look, 0.0).m[0], 0.0) } else { 0.0 }) }
+        shifts.push((n.to_f32() * step, top - from))
+        high = std.f32.max(high, x.y + top - from + x.h)
+    }
+    if n == 0 { return end }
+    // An opened box goes with its first part, and what is in it moves by what is left.
+    for o in opened {
+        if o.1 >= o.2 { continue }
+        let by = shifts[o.1]
+        p.boxes[o.0.to_u64()].x += by.0
+        p.boxes[o.0.to_u64()].y += by.1
+        for i in o.1..o.2 { shifts[i] = (shifts[i].0 - by.0, shifts[i].1 - by.1) }
+    }
+    for i in 0u64..all.len() {
+        let (x, dx, dy) = (all[i], shifts[i].0, shifts[i].1)
+        let i = x.b.to_u64()
+        if x.line == ALL { p.boxes[i].x += dx; p.boxes[i].y += dy; continue }
+        // Its lines stand elsewhere now than it knows: they are laid out anew the next time.
+        p.boxes[i].is_done = false
+        let k = p.boxes[i].data.to_u64()
+        let j = x.line.to_u64()
+        let (a, z) = (if j == 0 { LineAt { to: p.lines[k].at, frames: 0, y: 0.0, h: 0.0 } } else { p.lines[k].rows[j - 1] }, p.lines[k].rows[j])
+        for t in a.to.to_u64()..z.to.to_u64() {
+            p.toks[t].x += dx
+            p.toks[t].y += dy
+            if p.toks[t].kind == ATOM { let e = p.toks[t].a.to_u64(); p.boxes[e].x += dx; p.boxes[e].y += dy }
+        }
+        for f in a.frames.to_u64()..z.frames.to_u64() { p.lines[k].frames[f].x += dx; p.lines[k].frames[f].y += dy }
+        p.lines[k].rows[j].y += dy
+    }
+    // It reaches around all of its parts.
+    for i in 0u64..opened.len() {
+        let o = opened[opened.len() - 1 - i]
+        let k = o.0.to_u64()
+        let (x1, y1, c) = (p.boxes[k].w, 0.0f32, p.boxes[k].first)
+        while c != 0 {
+            let x = p.boxes[c.to_u64()]
+            if x.kind != .Lines && !x.is_out { x1 = std.f32.max(x1, x.x + x.w); y1 = std.f32.max(y1, x.y + x.h) }
+            c = x.next
+        }
+        for u in o.1..o.2 { if all[u].line != ALL && p.boxes[all[u].b.to_u64()].up == o.0 { let at = p.boxes[all[u].b.to_u64()]; let l = p.lines[at.data.to_u64()].rows[all[u].line.to_u64()]; y1 = std.f32.max(y1, at.y + l.y + l.h) } }
+        p.boxes[k].w = x1
+        p.boxes[k].h = y1 + p.sides(p.boxes[k].look, p.boxes[k].room.whole_w).p[2]
+        p.boxes[k].is_done = false
+    }
+    top + (if high > top { high - top } else { 0.0 })
+}
+
+fn columns_for(all: Vec<Unit>, top: f32, high: f32) -> u32 {
+    let (n, from) = (1u32, top)
+    for x in all { if (x.anew || x.end - from > high + 0.5) && x.y > from { n += 1; from = x.y } }
+    n
+}
+
+// The whole page, and boxes out of the flow.
+
+/// A frame that boxes out of the flow are placed in, seen from the corner of the box at hand.
+@derive(Copy)
+priv struct Hold { x: f32, y: f32, w: f32, h: f32 }
+
+fn Hold.from(h: Hold, x: f32, y: f32) -> Hold { Hold { x: h.x - x, y: h.y - y, w: h.w, h: h.h } }
+
+/// Gives every box its place, in a window of this size.
+pub fn Page.run(mut p: Page, w: f32, h: f32) needs { looks.letters.Letters } {
+    p.looked = 0
+    if p.root == 0 { return }
+    let r = p.root
+    let look = p.boxes[r.to_u64()].look
+    let s = p.sides(look, w)
+    let room = w - s.m[1] - s.m[3]
+    let cw = p.block_width(r, w, h, room, across(s))
+    p.lay_alone(r, Room { w: cw, whole_w: w, whole_h: h })
+    p.boxes[r.to_u64()].x = p.across_at(look, s, room - cw, false, 0)
+    p.boxes[r.to_u64()].y = s.m[0]
+    let window = Hold { x: 0.0, y: 0.0, w, h }.from(p.boxes[r.to_u64()].x, p.boxes[r.to_u64()].y)
+    if p.boxes[r.to_u64()].has_out { p.outs(r, p.holding(r, window), p.fixing(r, window)) }
+}
+
+/// How tall the page is.
+pub fn Page.height(p: Page) -> f32 { let x = p.boxes[p.root.to_u64()]; let s = p.sides(x.look, x.w); x.y + std.f32.max(x.h + s.m[2], x.over_y) }
+
+/// Some styles make a box hold even what is fixed to the window.
+fn Page.holds_all(p: Page, o: u64) -> bool { p.s.owns[o].moves != 0 || p.s.owns[o].shift != 0 || p.s.owns[o].scale != 0 || p.s.owns[o].turn != 0.0 || p.s.owns[o].blur > 0.0 || p.s.owns[o].back_blur > 0.0 || p.s.owns[o].contain & 3 != 0 }
+
+fn Page.inside_of(p: Page, b: u32) -> Hold {
+    let x = p.boxes[b.to_u64()]
+    let e = p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].borders()
+    Hold { x: e[3], y: e[0], w: std.f32.max(x.w - e[1] - e[3], 0.0), h: std.f32.max(x.h - e[0] - e[2], 0.0) }
+}
+
+fn Page.holding(p: Page, b: u32, above: Hold) -> Hold {
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    if x.kind != .Lines && (p.s.owns[o].position != looks.css.STATIC || p.holds_all(o)) { p.inside_of(b) } else { above }
+}
+
+fn Page.fixing(p: Page, b: u32, above: Hold) -> Hold { if p.holds_all(p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()) { p.inside_of(b) } else { above } }
+
+/// Lays out all boxes below `b` that are out of the flow.
+fn Page.outs(mut p: Page, b: u32, hold: Hold, window: Hold) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let c = p.boxes[k].first
+    let (whole, hold) = (hold, hold)
+    while c != 0 {
+        let i = c.to_u64()
+        if p.boxes[i].is_out {
+            let o = p.s.looks[p.boxes[i].look.to_u64()].own.to_u64()
+            let h = if p.s.owns[o].position == looks.css.FIXED { window } else if p.boxes[i].holder != 0 { p.frame_of(b, p.boxes[i].holder) ?? hold } else { p.areas.lookup(c) ?? hold }
+            p.place_out(c, h, b)
+        }
+        if p.boxes[i].has_out {
+            let (x, y) = (p.boxes[i].x, p.boxes[i].y)
+            if p.boxes[k].kind == .Table && p.looked < 2_000_000 { let t = p.boxes[k].data.to_u64(); p.looked += p.tables[t].cells.len(); hold = p.row_hold(t, c) ?? whole }
+            p.outs(c, p.holding(c, hold.from(x, y)), p.fixing(c, window.from(x, y)))
+        }
+        let x = p.boxes[i]
+        let e = p.s.looks[x.look.to_u64()].own.to_u64()
+        if p.s.owns[e].position != looks.css.FIXED {
+            let shows = p.s.owns[e].over_x == looks.css.VISIBLE
+            p.boxes[k].over_x = std.f32.max(p.boxes[k].over_x, x.x + (if shows { std.f32.max(x.over_x, x.w) } else { x.w }))
+            p.boxes[k].over_y = std.f32.max(p.boxes[k].over_y, x.y + (if shows { std.f32.max(x.over_y, x.h) } else { x.h }))
+        }
+        c = x.next
+    }
+}
+
+/// The frame of an inline element that boxes out of the flow are placed in, seen from `b`. Blocks inside of the element part it: its pieces stand in several boxes of lines.
+fn Page.frame_of(mut p: Page, b: u32, node: u32) -> Option<Hold> {
+    let me = p.boxes[b.to_u64()]
+    let in_lines = me.kind == .Lines
+    let r = Around {}
+    if in_lines { p.add_frames(b, node, 0.0, 0.0, mut r) }
+    // Whole in one place, or too much to look through.
+    if !(r.any && r.starts && r.ends) && p.looked < 2_000_000 {
+        let c = if in_lines { p.boxes[me.up.to_u64()].first } else { me.first }
+        while c != 0 {
+            let x = p.boxes[c.to_u64()]
+            p.looked += 1
+            if x.kind == .Lines && c != b { if in_lines { p.add_frames(c, node, x.x - me.x, x.y - me.y, mut r) } else { p.add_frames(c, node, x.x, x.y, mut r) } }
+            c = x.next
+        }
+    }
+    if r.any { .Some(Hold { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 }) } else { .None }
+}
+
+priv struct Around { any: bool = false, starts: bool = false, ends: bool = false, x0: f32 = 1.0e30, y0: f32 = 1.0e30, x1: f32 = -1.0e30, y1: f32 = -1.0e30 }
+
+fn Page.add_frames(mut p: Page, b: u32, node: u32, x: f32, y: f32, mut r: Around) {
+    let k = p.boxes[b.to_u64()].data.to_u64()
+    p.looked += p.lines[k].frames.len()
+    for f in p.lines[k].frames {
+        if f.node != node { continue }
+        r.any = true
+        r.starts = r.starts || f.first
+        r.ends = r.ends || f.last
+        r.x0 = std.f32.min(r.x0, x + f.x)
+        r.y0 = std.f32.min(r.y0, y + f.y)
+        r.x1 = std.f32.max(r.x1, x + f.x + f.w)
+        r.y1 = std.f32.max(r.y1, y + f.y + f.h)
+    }
+}
+
+fn Page.place_out(mut p: Page, b: u32, h: Hold, up: u32) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let x = p.boxes[k]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let s = p.sides(x.look, h.w)
+    let rtl = p.text_of(p.boxes[up.to_u64()].look).rtl
+    let inset = p.s.owns[o].inset
+    let margin = p.s.owns[o].margin
+    let at: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let said: [bool; 4] = [false, false, false, false]
+    for i in 0u64..4 { if inset[i].unit != .Auto { said[i] = true; at[i] = p.s.kept.steps(inset[i], if i % 2 == 0 { h.h } else { h.w }) } }
+    // Across.
+    let extra = across(s)
+    let still = x.still_x - h.x
+    let start = if said[3] { at[3] } else if said[1] || x.at_x != 0 { 0.0 } else { still }
+    let stop = if said[1] { at[1] } else if !said[3] && x.at_x == 2 { h.w - still } else { 0.0 }
+    let room = std.f32.max(h.w - start - stop - s.m[1] - s.m[3], 0.0)
+    let stretches = p.s.owns[o].open_w() && said[1] && said[3] && (x.kind != .Table && x.kind != .Picture)
+    let is_plain = x.kind != .Picture && x.kind != .Mark && x.kind != .Table
+    let by_ratio = p.s.owns[o].ratio > 0.0 && is_plain
+    // With a relation the width comes first, unless only the height is known.
+    let has_ratio = p.s.owns[o].ratio > 0.0 && (p.s.owns[o].height.is_said() || !stretches && said[0] && said[2])
+    let w = if stretches && !has_ratio { p.hold_w(b, room, h.w, extra) } else { p.fit_width(b, h.w, h.h, room) }
+    // Down.
+    let more = along(s)
+    let height = p.tall(b, Room { whole_w: h.w, whole_h: h.h })
+    let soft = p.s.owns[o].soft & 2 != 0
+    if (height < 0.0 && is_plain || soft) && said[0] && said[2] && p.s.owns[o].open_h() && (!by_ratio || has_ratio && p.s.owns[o].width.unit == .Auto) { height = p.hold_h(o, std.f32.max(h.h - at[0] - at[2] - s.m[0] - s.m[2], 0.0), h.h, more) }
+    if has_ratio && height >= 0.0 && p.s.owns[o].width.unit == .Auto { w = p.hold_w(b, p.by_ratio_w(b, height, h.w), h.w, extra) }
+    p.lay_alone(b, Room { w, h: height, whole_w: h.w, whole_h: h.h })
+    let high = p.boxes[k].h
+    let free = h.w - at[3] - at[1] - s.m[1] - s.m[3] - w
+    let px = if said[3] && said[1] {
+        let (l, r) = (margin[3].unit == .Auto, margin[1].unit == .Auto)
+        at[3] + s.m[3] + (if l && r { if free > 0.0 { free / 2.0 } else { 0.0 } } else if l { free } else if !r && rtl { free } else { 0.0 })
+    } else if said[3] { at[3] + s.m[3] } else if said[1] { h.w - at[1] - s.m[1] - w } else if x.at_x == 0 { still + s.m[3] } else if x.at_x == 1 { still - w / 2.0 } else { still - s.m[1] - w }
+    let free = h.h - at[0] - at[2] - s.m[0] - s.m[2] - high
+    let still = x.still_y - h.y
+    let py = if said[0] && said[2] {
+        let (a, z) = (margin[0].unit == .Auto, margin[2].unit == .Auto)
+        at[0] + s.m[0] + (if a && z { if free > 0.0 { free / 2.0 } else { 0.0 } } else if a { free } else { 0.0 })
+    } else if said[0] { at[0] + s.m[0] } else if said[2] { h.h - at[2] - s.m[2] - high } else if x.at_y == 0 { still + s.m[0] } else if x.at_y == 1 { still - high / 2.0 } else { still - s.m[2] - high }
+    p.boxes[k].x = h.x + px
+    p.boxes[k].y = h.y + py
+}
+
+fn inner_size(p: Page, o: u64, l: looks.css.Len, whole: f32, extra: f32, or: f32) -> f32 { let r = p.size_of(o, l, whole, extra); if r < 0.0 { or } else { r - extra } }
+
+fn between(v: f32, a: f32, z: f32) -> f32 { std.f32.max(std.f32.min(v, z), a) }

@@ -1,0 +1,95 @@
+/// Random pages for tests: every one must be laid out and drawn without ending the program.
+namespace looks.wild
+
+pub struct Dice { pub x: u64 }
+
+pub fn Dice.next(mut d: Dice, n: u64) -> u64 {
+    d.x = looks.atoms.join(d.x, 0x9E3779B97F4A7C15)
+    if n == 0 { 0 } else { (d.x >> 7) % n }
+}
+
+fn Dice.of(mut d: Dice, list: str) -> str {
+    let v: [u8] = list
+    let count: u64 = 1
+    for c in v { if c == ' ' { count += 1 } }
+    let (skip, i) = (d.next(count), 0u64)
+    while skip > 0 { if v[i] == ' ' { skip -= 1 }; i += 1 }
+    let end = i
+    while end < v.len && v[end] != ' ' { end += 1 }
+    std.text.from_utf8_lossy(v[i..end])
+}
+
+const TAGS: str = "div div div div p span span span b i a ul ol li table tbody tr td th caption colgroup col img input select option textarea button svg h1 pre br hr dl dt dd fieldset legend details summary center font sup canvas video label q ruby rt wbr progress meter iframe"
+const DRAWN: str = "path rect circle g text use line polygon svg symbol defs linearGradient stop clipPath mask ellipse tspan"
+const WORDS: str = "a word longer_words_without_any_places_to_break_at_all_in_them שלום العربية 日本語、テスト。 😀 e\u{301} x- - 12.5% (a) “q” \u{AD} \u{200B} \u{202E} \u{2067} ﷽ ."
+const NAMES: str = "display display position float clear width height min-width max-width min-height max-height margin margin-left margin-top padding border border-width border-radius box-sizing overflow overflow-x flex flex-direction flex-wrap flex-grow flex-basis align-items align-self justify-content order gap grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows columns column-count column-gap column-span top left right bottom inset z-index opacity transform rotate scale translate transform-origin filter backdrop-filter mix-blend-mode isolation mask clip-path background background-size background-position background-repeat background-clip box-shadow text-shadow outline outline-offset font font-size font-weight line-height letter-spacing word-spacing text-indent text-align text-overflow -webkit-line-clamp white-space word-break overflow-wrap direction unicode-bidi vertical-align table-layout border-collapse border-spacing caption-side list-style list-style-position content counter-reset counter-increment quotes aspect-ratio object-fit color fill stroke stroke-width stroke-dasharray text-decoration visibility container-type all writing-mode --v tab-size break-inside border-style"
+const VALUES: str = "none auto 0 1 2 -1 3 7 10px -10px 1px 0.3px 50% 100% -30% 200% 1em 5rem 10vw 3ch 1e9px -1e9px 1e38 99999999999px calc(100%-3px) calc(1px*(2+3)/0) min(10px,50%) clamp(1px,5%,3em) var(--v) var(--w,3px) block inline inline-block flex inline-flex grid inline-grid table table-row table-cell table-column contents list-item flow-root absolute relative fixed sticky static left right both center start end stretch space-between baseline row column wrap wrap-reverse row-reverse column-reverse dense span min-content max-content fit-content 1fr 0fr 2.5fr repeat(3,1fr) repeat(auto-fill,20px) repeat(auto-fit,minmax(0,1fr)) repeat(9999,1px) minmax(10px,1fr) 1/3 1/-1 span/2 -5 9999 hidden scroll clip visible border-box solid dashed dotted double groove inset red blue transparent #abc #ff000080 rgb(1,2,3) currentColor hsl(120deg,50%,50%) oklch(0.5,0.1,20) rotate(45deg) scale(0) scale(-3) translate(50%,1e6px) skew(90deg) matrix(1,2,3,4,5,6) blur(5px) blur(1e6px) linear-gradient(red,blue) repeating-linear-gradient(45deg,red,blue,1px) radial-gradient(circle,red,blue) conic-gradient(red,blue) polygon(0,0,50%,50%,100%,0) circle(30%) inset(10%) cover contain repeat-x text break-all break-word nowrap pre pre-wrap ellipsis rtl ltr bidi-override isolate plaintext underline wavy bold 900 italic serif monospace collapse separate multiply inherit initial unset revert size inline-size open-quote counter(a) \"x\" attr(id) , / ! important"
+const HEADS: str = "div p span .a .b #c * li td :first-child :nth-child(2n+1) :nth-last-child(-n+3) :not(.a) :has(.b) :is(p,.b) :empty ::before ::after ::marker ::first-line ::first-letter :hover [id] [class~=a] :root body table tr > + ~"
+
+fn Dice.lines(mut d: Dice, most: u64, mut out: str) {
+    for _ in 0u64..d.next(most) + 1 {
+        out.push(d.of(NAMES))
+        out.push(":")
+        for i in 0u64..d.next(4) + 1 { if i > 0 { out.push(" ") }; out.push(d.of(VALUES)) }
+        out.push(";")
+    }
+}
+
+/// The text of a style sheet.
+pub fn Dice.sheet(mut d: Dice) -> str {
+    let out: str = ""
+    for _ in 0u64..d.next(14) {
+        let around = d.next(12)
+        if around == 0 { out.push("@media (min-width:100px){") } else if around == 1 { out.push("@container (width > 50px){") } else if around == 2 { out.push("@layer x{") } else if around == 3 { out.push("@supports (display:grid){") }
+        for i in 0u64..d.next(4) + 1 { if i > 0 && d.next(2) == 0 { out.push(if d.next(3) == 0 { "," } else { " " }) }; out.push(d.of(HEADS)) }
+        out.push("{")
+        d.lines(6, mut out)
+        if d.next(8) == 0 { out.push("& .a{"); d.lines(3, mut out); out.push("}") }
+        out.push("}")
+        if around < 4 { out.push("}") }
+    }
+    d.harm(mut out)
+    out
+}
+
+/// Now and then a few letters are lost or doubled.
+fn Dice.harm(mut d: Dice, mut text: str) {
+    if d.next(4) != 0 || text.len == 0 { return }
+    let v: Vec<u8> = []
+    let bytes: [u8] = text
+    let odd = d.next(bytes.len)
+    for i in 0u64..bytes.len { if i != odd { v.push(bytes[i]) } else { for c in b"{(\"" { if d.next(3) == 0 { v.push(c) } } } }
+    text = std.text.from_utf8_lossy(v.view_of())
+}
+
+/// Fills `to` with random elements.
+pub fn Dice.fill(mut d: Dice, mut t: looks.tree.Tree, to: u32, deep: u32, drawn: bool) {
+    for _ in 0u64..d.next(if deep == 0 { 9 } else { 5 }) {
+        if t.nodes.len() > 400 { return }
+        if d.next(3) == 0 {
+            let words = ""
+            for i in 0u64..d.next(9) + 1 { if i > 0 { words.push(" ") }; words.push(d.of(WORDS)) }
+            let n = t.text(words)
+            let _ = t.put(to, n, 0)
+            continue
+        }
+        let tag = d.of(if drawn { DRAWN } else { TAGS })
+        let is_drawn = drawn || tag == "svg"
+        let n = t.element(if is_drawn { .Svg } else { .Html }, tag)
+        d.dress(mut t, n, is_drawn)
+        let _ = t.put(to, n, 0)
+        if deep < 9 { d.fill(mut t, n, deep + 1, is_drawn) }
+    }
+}
+
+/// Random attributes.
+pub fn Dice.dress(mut d: Dice, mut t: looks.tree.Tree, n: u32, drawn: bool) {
+    if d.next(2) == 0 { let v = ""; d.lines(5, mut v); t.set_attr(n, "style", v) }
+    if d.next(3) == 0 { t.set_attr(n, "class", d.of("a b x")) }
+    if d.next(9) == 0 { t.set_attr(n, "id", d.of("c g s")) }
+    if d.next(6) == 0 { t.set_attr(n, d.of("width height colspan rowspan span size cols rows align dir border cellpadding hidden open start value type max viewBox x y r"), d.of("0 1 3 -1 100 50% 99999999 rtl auto right 1e30 0,0,10,10 0,0,0,0 checkbox range")) }
+    if drawn {
+        t.set_attr(n, "d", d.of("M0,0L10,10 M1e9,0h-2e9v3z M5,5a3,4,20,1,0,9,9z m1-1c3,3,4,4,5,5s1,1,2,2q1,1,2,2t9,9 MMM M0,0A0,0,0,0,0,5,5 L5,5"))
+        t.set_attr(n, d.of("transform fill stroke clip-path stroke-width points href"), d.of("rotate(30) scale(0) translate(1e9) matrix(1,2,3) url(#g) url(#c) url(#s) #s #c red 3 1e9 1,2,3,4,5"))
+    }
+}

@@ -1,0 +1,173 @@
+/// owl: text in an old encoding, for forms and addresses. What does not fit becomes a number, as in browsers.
+/// https://encoding.spec.whatwg.org/#legacy-single-byte-encodings and the ones after it.
+///
+/// The tables are those of the decoders, searched from the beginning: the texts are short, and a table the other way round would be as
+/// large again.
+namespace marrow
+
+/// The encoding with this number, see `Encoding.number`.
+pub fn encoding_at(n: u64) -> Encoding { if n < 40 { ALL[n] } else { .Utf8 } }
+pub fn Encoding.number(e: Encoding) -> u64 {
+    for i in 0u64..40 { if ALL[i] == e { return i } }
+    0
+}
+priv const ALL: [Encoding; 40] = [
+    .Utf8, .Ibm866, .Iso8859_2, .Iso8859_3, .Iso8859_4, .Iso8859_5, .Iso8859_6, .Iso8859_7, .Iso8859_8, .Iso8859_8I, .Iso8859_10, .Iso8859_13, .Iso8859_14, .Iso8859_15, .Iso8859_16, .Koi8R, .Koi8U, .Macintosh, .Windows874, .Windows1250, .Windows1251, .Windows1252, .Windows1253, .Windows1254, .Windows1255, .Windows1256, .Windows1257, .Windows1258, .XMacCyrillic, .Gbk, .Gb18030, .Big5, .EucJp, .Iso2022Jp, .ShiftJis, .EucKr, .Replacement, .Utf16Be, .Utf16Le, .XUserDefined,
+]
+priv const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+
+priv fn en_find(t: [u16], cp: u32, from: u64) -> u64 {
+    if cp > 0xFFFF { return NONE }
+    let u = cp.to_u16()
+    for i in from..t.len { if t[i] == u { return i } }
+    NONE
+}
+priv fn en_big5(cp: u32) -> u64 {
+    // The first rows are from Hong Kong and only read. For a few signs the last place counts.
+    let last = cp == 0x2550 || cp == 0x255E || cp == 0x2561 || cp == 0x256A || cp == 0x5341 || cp == 0x5345
+    let found = NONE
+    let low = (cp & 0xFFFF).to_u16()
+    for i in 5024u64..BIG5.len() {
+        if BIG5[i] == low && ((BIG5_ASTRAL[i / 8].to_u32() >> (i % 8).to_u32()) & 1) * 2 == cp >> 16 {
+            found = i
+            if !last { break }
+        }
+    }
+    found
+}
+priv fn en_push2(mut out: Vec<u8>, a: u64, b: u64) {
+    out.push(a.to_u8())
+    out.push(b.to_u8())
+}
+priv fn en_number(mut out: Vec<u8>, cp: u32) { out.push_str("&#$cp;") }
+
+priv const KATAKANA: [u16; 63] = [
+    0x3002, 0x300C, 0x300D, 0x3001, 0x30FB, 0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3, 0x30E5, 0x30E7, 0x30C3, 0x30FC, 0x30A2,
+    0x30A4, 0x30A6, 0x30A8, 0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3, 0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4,
+    0x30C6, 0x30C8, 0x30CA, 0x30CB, 0x30CC, 0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2,
+    0x30E4, 0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F3, 0x309B, 0x309C,
+]
+
+/// Letters that the standard of 2022 moved, and where they were: the first and the last byte, the first is FE.
+priv const GB_MOVED: [(u32, u8); 18] = [
+    (0xE81E, 0x59), (0xE826, 0x61), (0xE82B, 0x66), (0xE82C, 0x67), (0xE832, 0x6D), (0xE843, 0x7E), (0xE854, 0x90), (0xE864, 0xA0),
+    (0xE78D, 0), (0xE78E, 0), (0xE78F, 0), (0xE790, 0), (0xE791, 0), (0xE792, 0), (0xE793, 0), (0xE794, 0), (0xE795, 0), (0xE796, 0),
+]
+priv fn en_gb(mut out: Vec<u8>, cp: u32, small: bool) -> bool {
+    if cp == 0xE5E5 { return false }
+    if small && cp == 0x20AC {
+        out.push(0x80)
+        return true
+    }
+    for m in GB_MOVED {
+        if m.0 == cp {
+            if m.1 != 0 { en_push2(mut out, 0xFE, m.1.to_u64()) } else {
+                let rows: [u8; 10] = [0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xEC, 0xED, 0xF3]
+                en_push2(mut out, 0xA6, rows[(cp - 0xE78D).to_u64()].to_u64())
+            }
+            return true
+        }
+    }
+    let p = en_find(GB18030, cp, 0)
+    if p != NONE {
+        let t = p % 190
+        en_push2(mut out, p / 190 + 0x81, t + (if t < 0x3F { 0x40u64 } else { 0x41u64 }))
+        return true
+    }
+    if small { return false }
+    let q: u64 = 7457
+    if cp != 0xE7C7 {
+        let i = GB_OFFSETS.len() - 1
+        while i > 0 && GB_OFFSETS[i] > cp { i -= 1 }
+        q = (GB_POINTERS[i] + cp - GB_OFFSETS[i]).to_u64()
+    }
+    en_push2(mut out, q / 12600 + 0x81, q % 12600 / 1260 + 0x30)
+    en_push2(mut out, q % 1260 / 10 + 0x81, q % 10 + 0x30)
+    true
+}
+
+/// `s` is valid UTF-8. Encodings that are only read give UTF-8.
+pub fn encode(s: [u8], e: Encoding) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if e == .Utf8 || e == .Utf16Le || e == .Utf16Be || e == .Replacement {
+        out.push_bytes(s)
+        return out
+    }
+    // Of ISO-2022-JP: 0 ASCII, 1 Roman, 2 the large table.
+    let set: u8 = 0
+    let w: Vec<u16> = []
+    push_wide(mut w, s)
+    let i: u64 = 0
+    while i < w.len() {
+        let cp = w[i].to_u32()
+        i += 1
+        if cp >= 0xD800 && cp < 0xDC00 {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (w[i].to_u32() - 0xDC00)
+            i += 1
+        }
+        if e == .Iso2022Jp {
+            if cp == 0x2212 { cp = 0xFF0D }
+            if cp >= 0xFF61 && cp <= 0xFF9F { cp = KATAKANA[(cp - 0xFF61).to_u64()].to_u32() }
+            let roman = cp == 0xA5 || cp == 0x203E
+            let p = if cp < 0x80 || roman { NONE } else { en_find(JIS0208, cp, 0) }
+            let bad = (cp >= 0x80 && !roman && p == NONE) || cp == 0x0E || cp == 0x0F || cp == 0x1B
+            // owl: what cannot be written changes the table only when the large one is on.
+            let want: u8 = if bad { if set == 1 { 1 } else { 0 } } else if p != NONE { 2 } else if roman || (set == 1 && cp != 0x5C && cp != 0x7E) { 1 } else { 0 }
+            if want != set {
+                out.push_str(if want == 0 { "\x1B(B" } else if want == 1 { "\x1B(J" } else { "\x1B$$B" })
+                set = want
+            }
+            if bad { en_number(mut out, if cp < 0x80 { 0xFFFDu32 } else { cp }) } else if p != NONE { en_push2(mut out, p / 94 + 0x21, p % 94 + 0x21) } else { out.push(if cp == 0xA5 { 0x5C } else if cp == 0x203E { 0x7E } else { cp.to_u8() }) }
+            continue
+        }
+        if cp < 0x80 {
+            out.push(cp.to_u8())
+            continue
+        }
+        let ok = match e {
+            .Gbk => en_gb(mut out, cp, true)
+            .Gb18030 => en_gb(mut out, cp, false)
+            .Big5 => {
+                let p = en_big5(cp)
+                if p != NONE { let t = p % 157; en_push2(mut out, p / 157 + 0x81, t + (if t < 0x3F { 0x40u64 } else { 0x62u64 })) }
+                p != NONE
+            }
+            .EucKr => {
+                let p = en_find(EUC_KR, cp, 0)
+                if p != NONE { en_push2(mut out, p / 190 + 0x81, p % 190 + 0x41) }
+                p != NONE
+            }
+            .EucJp | .ShiftJis => {
+                let half = cp >= 0xFF61 && cp <= 0xFF9F
+                if cp == 0xA5 { out.push(0x5C); true } else if cp == 0x203E { out.push(0x7E); true } else if e == .ShiftJis && cp == 0x80 { out.push(0x80); true } else if half {
+                    if e == .EucJp { out.push(0x8E) }
+                    out.push((cp - 0xFF61 + 0xA1).to_u8())
+                    true
+                } else {
+                    if cp == 0x2212 { cp = 0xFF0D }
+                    let p = en_find(JIS0208, cp, 0)
+                    // These are there twice.
+                    if e == .ShiftJis && p != NONE && p >= 8272 && p <= 8835 { p = en_find(JIS0208, cp, 8836) }
+                    if p == NONE { false } else if e == .EucJp { en_push2(mut out, p / 94 + 0xA1, p % 94 + 0xA1); true } else {
+                        let l = p / 188
+                        let t = p % 188
+                        en_push2(mut out, l + (if l < 0x1F { 0x81u64 } else { 0xC1u64 }), t + (if t < 0x3F { 0x40u64 } else { 0x41u64 }))
+                        true
+                    }
+                }
+            }
+            .XUserDefined => {
+                if cp >= 0xF780 && cp <= 0xF7FF { out.push((cp - 0xF780 + 0x80).to_u8()); true } else { false }
+            }
+            _ => {
+                let row = single_byte_row(e)
+                let p = en_find(SINGLE_BYTE[row..row + 128], cp, 0)
+                if p != NONE { out.push((p + 0x80).to_u8()) }
+                p != NONE
+            }
+        }
+        if !ok { en_number(mut out, cp) }
+    }
+    if set != 0 { out.push_str("\x1B(B") }
+    out
+}

@@ -1,0 +1,1309 @@
+/// One function per insertion mode. Each answers `true` when the token must be reprocessed.
+namespace marrow
+
+@inline(always)
+priv fn tb_process(mut t: Tree, k: Kind) {
+    if t.b.skip_lf {
+        t.b.skip_lf = false
+        if k == .Text {
+            let s = dm_str_view(t.d, t.tok.data)
+            if s[0] == '\n' {
+                t.tok.data = Str { off: t.tok.data.off + 1, len: t.tok.data.len - 1 }
+                if t.tok.data.len == 0 { return }
+            }
+        }
+    }
+    loop {
+        let again = if tb_in_foreign(t, k) { tb_foreign(mut t, k) } else {
+            let mode = t.b.mode
+            tb_step(mut t, mode, k)
+        }
+        if !again { break }
+    }
+    let n = tb_adjusted_current(t)
+    t.tok.allow_cdata = n != 0 && t.d.namespace_of(n) != .Html
+}
+
+priv fn tb_in_foreign(t: Tree, k: Kind) -> bool {
+    if t.b.open.len() == 0 || k == .Eof { return false }
+    let n = tb_adjusted_current(t)
+    let x = dm_node(t.d, n)
+    if x.ns == .Html { return false }
+    let chars = k == .Text || k == .Null
+    if tb_math_text_point(t, n) {
+        if chars { return false }
+        if k == .Start && t.tok.name != N_MGLYPH && t.tok.name != N_MALIGNMARK { return false }
+    }
+    if x.ns == .MathMl && x.name == N_ANNOTATION__XML && k == .Start && t.tok.name == N_SVG { return false }
+    if (k == .Start || chars) && tb_html_point(t, n) { return false }
+    true
+}
+
+@inline(always)
+priv fn tb_step(mut t: Tree, mode: Mode, k: Kind) -> bool {
+    match mode {
+        .Initial => tb_initial(mut t, k),
+        .BeforeHtml => tb_before_html(mut t, k),
+        .BeforeHead => tb_before_head(mut t, k),
+        .InHead => tb_in_head(mut t, k),
+        .InHeadNoscript => tb_in_head_noscript(mut t, k),
+        .AfterHead => tb_after_head(mut t, k),
+        .InBody => tb_in_body(mut t, k),
+        .Text => tb_text_mode(mut t, k),
+        .InTable => tb_in_table(mut t, k),
+        .InTableText => tb_in_table_text(mut t, k),
+        .InCaption => tb_in_caption(mut t, k),
+        .InColumnGroup => tb_in_column_group(mut t, k),
+        .InTableBody => tb_in_table_body(mut t, k),
+        .InRow => tb_in_row(mut t, k),
+        .InCell => tb_in_cell(mut t, k),
+        .InTemplate => tb_in_template(mut t, k),
+        .AfterBody => tb_after_body(mut t, k),
+        .InFrameset => tb_in_frameset(mut t, k),
+        .AfterFrameset => tb_after_frameset(mut t, k),
+        .AfterAfterBody => tb_after_after_body(mut t, k),
+        .AfterAfterFrameset => tb_after_after_frameset(mut t, k),
+    }
+}
+
+/// Drop leading whitespace from a text token; `false` if nothing else is left.
+priv fn tb_skip_ws_token(mut t: Tree) -> bool {
+    let _ = tb_take_ws(mut t)
+    t.tok.data.len != 0
+}
+
+priv fn tb_initial(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            if !tb_skip_ws_token(mut t) { return false }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, DOC)
+            return false
+        }
+        .Doctype => {
+            tb_doctype_node(mut t)
+            t.b.mode = .BeforeHtml
+            return false
+        }
+        _ => {}
+    }
+    if t.b.context == 0 { t.d.quirks_mode = .Yes }
+    t.b.mode = .BeforeHtml
+    true
+}
+
+priv fn tb_before_html(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Doctype => return false,
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, DOC)
+            return false
+        }
+        .Text => {
+            if !tb_skip_ws_token(mut t) { return false }
+        }
+        .Start if t.tok.name == N_HTML => {
+            let _ = tb_insert_token(mut t)
+            t.b.mode = .BeforeHead
+            return false
+        }
+        .End if t.tok.name != N_HEAD && t.tok.name != N_BODY && t.tok.name != N_HTML && t.tok.name != N_BR => return false,
+        _ => {}
+    }
+    let _ = tb_insert_implied(mut t, N_HTML)
+    t.b.mode = .BeforeHead
+    true
+}
+
+priv fn tb_before_head(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            if !tb_skip_ws_token(mut t) { return false }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            return false
+        }
+        .Doctype => return false,
+        .Start if t.tok.name == N_HTML => return tb_in_body(mut t, k),
+        .Start if t.tok.name == N_HEAD => {
+            t.b.head = tb_insert_token(mut t)
+            t.b.mode = .InHead
+            return false
+        }
+        .End if t.tok.name != N_HEAD && t.tok.name != N_BODY && t.tok.name != N_HTML && t.tok.name != N_BR => return false,
+        _ => {}
+    }
+    t.b.head = tb_insert_implied(mut t, N_HEAD)
+    t.b.mode = .InHead
+    true
+}
+
+priv fn tb_in_head(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            let ws = tb_take_ws(mut t)
+            tb_insert_text(mut t, ws)
+            if t.tok.data.len == 0 { return false }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            return false
+        }
+        .Doctype => return false,
+        .Start => {
+            match t.tok.name {
+                N_HTML => return tb_in_body(mut t, k),
+                N_BASE | N_BASEFONT | N_BGSOUND | N_LINK | N_META => {
+                    if t.b.tentative && t.tok.name == N_META { tb_note_charset(mut t) }
+                    tb_insert_void(mut t)
+                    return false
+                }
+                N_TITLE => {
+                    tb_raw_element(mut t, .Rcdata)
+                    return false
+                }
+                N_NOFRAMES | N_STYLE => {
+                    tb_raw_element(mut t, .Rawtext)
+                    return false
+                }
+                N_NOSCRIPT => {
+                    if t.b.scripting {
+                        tb_raw_element(mut t, .Rawtext)
+                    } else {
+                        let _ = tb_insert_token(mut t)
+                        t.b.mode = .InHeadNoscript
+                    }
+                    return false
+                }
+                N_SCRIPT => {
+                    tb_raw_element(mut t, .Script)
+                    return false
+                }
+                N_TEMPLATE => {
+                    tb_marker(mut t)
+                    t.b.frameset_ok = false
+                    t.b.mode = .InTemplate
+                    t.b.templates.push(.InTemplate)
+                    let _ = tb_insert_token(mut t)
+                    return false
+                }
+                N_HEAD => return false,
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_HEAD => {
+                    let _ = tb_pop(mut t)
+                    t.b.mode = .AfterHead
+                    return false
+                }
+                N_BODY | N_HTML | N_BR => {}
+                N_TEMPLATE => {
+                    if !tb_has_template(t) { return false }
+                    tb_implied_thoroughly(mut t)
+                    tb_pop_until(mut t, N_TEMPLATE)
+                    tb_clear_to_marker(mut t)
+                    tb_pop_template_mode(mut t)
+                    tb_reset_mode(mut t)
+                    return false
+                }
+                _ => return false,
+            }
+        }
+        _ => {}
+    }
+    let _ = tb_pop(mut t)
+    t.b.mode = .AfterHead
+    true
+}
+
+priv fn tb_in_head_noscript(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Doctype => return false,
+        .Comment | .Pi => return tb_in_head(mut t, k),
+        .Text => {
+            let ws = tb_take_ws(mut t)
+            tb_insert_text(mut t, ws)
+            if t.tok.data.len == 0 { return false }
+        }
+        .Start => {
+            match t.tok.name {
+                N_HTML => return tb_in_body(mut t, k),
+                N_BASEFONT | N_BGSOUND | N_LINK | N_META | N_NOFRAMES | N_STYLE => return tb_in_head(mut t, k),
+                N_HEAD | N_NOSCRIPT => return false,
+                _ => {}
+            }
+        }
+        .End => {
+            if t.tok.name == N_NOSCRIPT {
+                let _ = tb_pop(mut t)
+                t.b.mode = .InHead
+                return false
+            }
+            if t.tok.name != N_BR { return false }
+        }
+        _ => {}
+    }
+    let _ = tb_pop(mut t)
+    t.b.mode = .InHead
+    true
+}
+
+priv fn tb_after_head(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            let ws = tb_take_ws(mut t)
+            tb_insert_text(mut t, ws)
+            if t.tok.data.len == 0 { return false }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            return false
+        }
+        .Doctype => return false,
+        .Start => {
+            match t.tok.name {
+                N_HTML => return tb_in_body(mut t, k),
+                N_BODY => {
+                    let _ = tb_insert_token(mut t)
+                    t.b.frameset_ok = false
+                    t.b.mode = .InBody
+                    return false
+                }
+                N_FRAMESET => {
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InFrameset
+                    return false
+                }
+                N_BASE | N_BASEFONT | N_BGSOUND | N_LINK | N_META | N_NOFRAMES | N_SCRIPT | N_STYLE | N_TEMPLATE | N_TITLE => {
+                    let head = t.b.head
+                    tb_push_open(mut t, head)
+                    let again = tb_in_head(mut t, k)
+                    tb_stack_remove(mut t, head)
+                    return again
+                }
+                N_HEAD => return false,
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_TEMPLATE => return tb_in_head(mut t, k),
+                N_BODY | N_HTML | N_BR => {}
+                _ => return false,
+            }
+        }
+        _ => {}
+    }
+    let _ = tb_insert_implied(mut t, N_BODY)
+    t.b.frameset_ok = true
+    t.b.mode = .InBody
+    true
+}
+
+/// Add the token's attributes that `n` does not already have.
+priv fn tb_merge_attrs(mut t: Tree, n: u32) {
+    let high = n.to_u64() << 32
+    // name 0 is never an attribute, so it marks "the element's own names are in the set"
+    if !t.b.merged_names.contains(high) {
+        t.b.merged_names.insert(high, true)
+        let x = dm_node(t.d, n)
+        let own = x.a.to_u64()
+        for k in own..own + x.b.to_u64() {
+            t.b.merged_names.insert(high | t.d.st.attrs[k].name.to_u64(), true)
+        }
+    }
+    let at = t.tok.attr_at.to_u64()
+    for k in at..at + t.tok.attr_len.to_u64() {
+        let a = t.d.st.attrs[k]
+        let key = high | a.name.to_u64()
+        if t.b.merged_names.contains(key) { continue }
+        t.b.merged_names.insert(key, true)
+        t.b.merged.push((n, a))
+    }
+}
+
+/// Move each merged-into element's attributes to one fresh run, once.
+priv fn tb_apply_merged(mut t: Tree) {
+    let n: u32 = 0
+    loop {
+        n = next_target(t.b.merged.view_of(), n)
+        if n == 0 { break }
+        dm_own_attrs(mut t.d, n)
+        for i in 0..t.b.merged.len() {
+            let (m, a) = t.b.merged[i]
+            if m != n { continue }
+            t.d.st.attrs.push(a)
+            t.d.nodes[n.to_u64()].b += 1
+        }
+        dm_refresh_bloom(mut t.d, n)
+    }
+}
+
+/// The smallest merged-into id above `after`, or 0. There are only ever `<html>` and `<body>`.
+priv fn next_target(merged: [(u32, Attr)], after: u32) -> u32 {
+    let best: u32 = 0
+    for k in 0..merged.len {
+        let (n, _) = merged[k]
+        if n > after && (best == 0 || n < best) { best = n }
+    }
+    best
+}
+
+/// Close any open element up to and including an `li`/`dd`/`dt` ancestor, per the list rules.
+priv fn tb_close_item(mut t: Tree, first: u32, second: u32) {
+    t.b.frameset_ok = false
+    let i = t.b.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.b.open[i]
+        let x = dm_node(t.d, n)
+        if x.ns == .Html && (x.name == first || x.name == second) {
+            tb_implied(mut t, x.name)
+            tb_pop_until(mut t, x.name)
+            break
+        }
+        if tb_special(t, n) && !(x.ns == .Html && (x.name == N_ADDRESS || x.name == N_DIV || x.name == N_P)) { break }
+    }
+    if tb_has_p(t) { tb_close_p(mut t) }
+    let _ = tb_insert_token(mut t)
+}
+
+priv fn tb_other_end(mut t: Tree) {
+    let name = t.tok.name
+    let i = t.b.open.len()
+    while i > 0 {
+        i -= 1
+        let n = t.b.open[i]
+        if tb_is(t, n, name) {
+            tb_implied(mut t, name)
+            tb_pop_until_node(mut t, n)
+            return
+        }
+        if tb_special(t, n) { return }
+    }
+}
+
+@inline(always)
+priv fn tb_body_text(mut t: Tree) {
+    tb_reconstruct(mut t)
+    if t.b.frameset_ok {
+        let s = dm_str_view(t.d, t.tok.data)
+        for i in 0..s.len {
+            if !is_ws(s[i]) {
+                t.b.frameset_ok = false
+                break
+            }
+        }
+    }
+    tb_insert_text(mut t, t.tok.data)
+}
+
+@inline(always)
+priv fn tb_in_body(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            tb_body_text(mut t)
+            false
+        }
+        .Start => tb_body_start(mut t),
+        .End => tb_body_end(mut t),
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            false
+        }
+        .Eof => {
+            if t.b.templates.len() != 0 { return tb_in_template(mut t, k) }
+            false
+        }
+        _ => false,
+    }
+}
+
+@inline(always)
+priv fn tb_body_start(mut t: Tree) -> bool {
+    let name = t.tok.name
+    match name {
+        N_DIV | N_P | N_UL | N_OL | N_SECTION | N_ARTICLE | N_NAV | N_HEADER | N_FOOTER | N_ASIDE | N_MAIN | N_ADDRESS | N_BLOCKQUOTE | N_CENTER | N_DETAILS | N_DIALOG | N_DIR | N_DL | N_FIELDSET | N_FIGCAPTION | N_FIGURE | N_HGROUP | N_MENU | N_SEARCH | N_SUMMARY => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            let _ = tb_insert_token(mut t)
+        }
+        N_A => {
+            let existing = tb_formatting(t, N_A)
+            if existing != 0 {
+                let _ = tb_adopt(mut t, N_A)
+                let at = tb_afe_index(t, existing)
+                if at != NEED { tb_afe_remove_at(mut t, at) }
+                tb_stack_remove(mut t, existing)
+            }
+            tb_reconstruct(mut t)
+            let n = tb_insert_token(mut t)
+            tb_push_formatting(mut t, n)
+        }
+        N_B | N_BIG | N_CODE | N_EM | N_FONT | N_I | N_S | N_SMALL | N_STRIKE | N_STRONG | N_TT | N_U => {
+            tb_reconstruct(mut t)
+            let n = tb_insert_token(mut t)
+            tb_push_formatting(mut t, n)
+        }
+        N_SPAN => {
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+        }
+        N_LI => tb_close_item(mut t, N_LI, N_LI),
+        N_DD | N_DT => tb_close_item(mut t, N_DD, N_DT),
+        N_H1 | N_H2 | N_H3 | N_H4 | N_H5 | N_H6 => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            if (tb_flags(t, tb_current(t)) & F_HEADING) != 0 { let _ = tb_pop(mut t) }
+            let _ = tb_insert_token(mut t)
+        }
+        N_BR | N_IMG | N_WBR | N_AREA | N_EMBED | N_KEYGEN => {
+            tb_reconstruct(mut t)
+            tb_insert_void(mut t)
+            t.b.frameset_ok = false
+        }
+        N_INPUT => {
+            if t.b.context != 0 && tb_is(t, t.b.context, N_SELECT) { return false }
+            if tb_has_in(t, N_SELECT, .Default) { tb_pop_until(mut t, N_SELECT) }
+            tb_reconstruct(mut t)
+            tb_insert_void(mut t)
+            if !tb_hidden_input(t) { t.b.frameset_ok = false }
+        }
+        N_HTML => {
+            if !tb_has_template(t) { tb_merge_attrs(mut t, t.b.open[0]) }
+        }
+        N_BASE | N_BASEFONT | N_BGSOUND | N_LINK | N_META | N_NOFRAMES | N_SCRIPT | N_STYLE | N_TEMPLATE | N_TITLE => return tb_in_head(mut t, .Start),
+        N_BODY => {
+            if t.b.open.len() > 1 && tb_is(t, t.b.open[1], N_BODY) && !tb_has_template(t) {
+                t.b.frameset_ok = false
+                tb_merge_attrs(mut t, t.b.open[1])
+            }
+        }
+        N_FRAMESET => {
+            if t.b.open.len() < 2 || !tb_is(t, t.b.open[1], N_BODY) || !t.b.frameset_ok { return false }
+            t.d.remove(t.b.open[1])
+            while t.b.open.len() > 1 {
+                let _ = tb_pop(mut t)
+            }
+            let _ = tb_insert_token(mut t)
+            t.b.mode = .InFrameset
+        }
+        N_PRE | N_LISTING => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            let _ = tb_insert_token(mut t)
+            t.b.skip_lf = true
+            t.b.frameset_ok = false
+        }
+        N_FORM => {
+            let templated = tb_parsing_template(t)
+            if t.b.form != 0 && !templated { return false }
+            if tb_has_p(t) { tb_close_p(mut t) }
+            let n = tb_insert_token(mut t)
+            if !templated { t.b.form = n }
+        }
+        N_PLAINTEXT => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            let _ = tb_insert_token(mut t)
+            t.tok.state = .Plaintext
+        }
+        N_BUTTON => {
+            if tb_has_in(t, N_BUTTON, .Default) {
+                tb_implied(mut t, 0)
+                tb_pop_until(mut t, N_BUTTON)
+            }
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+            t.b.frameset_ok = false
+        }
+        N_NOBR => {
+            tb_reconstruct(mut t)
+            if tb_has_in(t, N_NOBR, .Default) {
+                if !tb_adopt(mut t, N_NOBR) { tb_other_end(mut t) }
+                tb_reconstruct(mut t)
+            }
+            let n = tb_insert_token(mut t)
+            tb_push_formatting(mut t, n)
+        }
+        N_APPLET | N_MARQUEE | N_OBJECT => {
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+            tb_marker(mut t)
+            t.b.frameset_ok = false
+        }
+        N_TABLE => {
+            if t.d.quirks_mode != .Yes && tb_has_p(t) { tb_close_p(mut t) }
+            let _ = tb_insert_token(mut t)
+            t.b.frameset_ok = false
+            t.b.mode = .InTable
+        }
+        N_PARAM | N_SOURCE | N_TRACK => tb_insert_void(mut t),
+        N_HR => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            if tb_has_in(t, N_SELECT, .Default) { tb_implied(mut t, 0) }
+            tb_insert_void(mut t)
+            t.b.frameset_ok = false
+        }
+        N_IMAGE => {
+            t.tok.name = N_IMG
+            return true
+        }
+        N_TEXTAREA => {
+            tb_raw_element(mut t, .Rcdata)
+            t.b.skip_lf = true
+            t.b.frameset_ok = false
+        }
+        N_XMP => {
+            if tb_has_p(t) { tb_close_p(mut t) }
+            tb_reconstruct(mut t)
+            t.b.frameset_ok = false
+            tb_raw_element(mut t, .Rawtext)
+        }
+        N_IFRAME => {
+            t.b.frameset_ok = false
+            tb_raw_element(mut t, .Rawtext)
+        }
+        N_NOEMBED => tb_raw_element(mut t, .Rawtext),
+        N_NOSCRIPT if t.b.scripting => tb_raw_element(mut t, .Rawtext),
+        N_SELECT => {
+            if t.b.context != 0 && tb_is(t, t.b.context, N_SELECT) { return false }
+            if tb_has_in(t, N_SELECT, .Default) {
+                tb_pop_until(mut t, N_SELECT)
+            } else {
+                tb_reconstruct(mut t)
+                let _ = tb_insert_token(mut t)
+                t.b.frameset_ok = false
+            }
+        }
+        N_OPTION => {
+            if tb_has_in(t, N_SELECT, .Default) {
+                tb_implied(mut t, N_OPTGROUP)
+            } else if tb_current_is(t, N_OPTION) {
+                let _ = tb_pop(mut t)
+            }
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+        }
+        N_OPTGROUP => {
+            if tb_has_in(t, N_SELECT, .Default) {
+                tb_implied(mut t, 0)
+            } else if tb_current_is(t, N_OPTION) {
+                let _ = tb_pop(mut t)
+            }
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+        }
+        N_RB | N_RTC => {
+            if tb_has_in(t, N_RUBY, .Default) { tb_implied(mut t, 0) }
+            let _ = tb_insert_token(mut t)
+        }
+        N_RP | N_RT => {
+            if tb_has_in(t, N_RUBY, .Default) { tb_implied(mut t, N_RTC) }
+            let _ = tb_insert_token(mut t)
+        }
+        N_MATH => tb_enter_foreign(mut t, .MathMl),
+        N_SVG => tb_enter_foreign(mut t, .Svg),
+        N_CAPTION | N_COL | N_COLGROUP | N_FRAME | N_HEAD | N_TBODY | N_TD | N_TFOOT | N_TH | N_THEAD | N_TR => {}
+        _ => {
+            tb_reconstruct(mut t)
+            let _ = tb_insert_token(mut t)
+        }
+    }
+    false
+}
+
+priv fn tb_hidden_input(t: Tree) -> bool {
+    let at = t.tok.attr_at.to_u64()
+    for k in at..at + t.tok.attr_len.to_u64() {
+        if t.d.st.attrs[k].name != N_TYPE { continue }
+        let v = dm_attr_value(t.d, k)
+        return v.len == 6 && starts_ci(v, 0, "hidden")
+    }
+    false
+}
+
+@inline(always)
+priv fn tb_body_end(mut t: Tree) -> bool {
+    let name = t.tok.name
+    match name {
+        N_P => {
+            if !tb_has_p(t) { let _ = tb_insert_implied(mut t, N_P) }
+            tb_close_p(mut t)
+        }
+        N_A | N_B | N_BIG | N_CODE | N_EM | N_FONT | N_I | N_NOBR | N_S | N_SMALL | N_STRIKE | N_STRONG | N_TT | N_U => {
+            if !tb_adopt(mut t, name) { tb_other_end(mut t) }
+        }
+        N_DIV | N_UL | N_OL | N_SECTION | N_ARTICLE | N_NAV | N_HEADER | N_FOOTER | N_ASIDE | N_MAIN | N_ADDRESS | N_BLOCKQUOTE | N_BUTTON | N_CENTER | N_DETAILS | N_DIALOG | N_DIR | N_DL | N_FIELDSET | N_FIGCAPTION | N_FIGURE | N_HGROUP | N_LISTING | N_MENU | N_PRE | N_SEARCH | N_SELECT | N_SUMMARY => {
+            if tb_has_in(t, name, .Default) {
+                tb_implied(mut t, 0)
+                tb_pop_until(mut t, name)
+            }
+        }
+        N_LI => {
+            if tb_has_in(t, N_LI, .ListItem) {
+                tb_implied(mut t, N_LI)
+                tb_pop_until(mut t, N_LI)
+            }
+        }
+        N_DD | N_DT => {
+            if tb_has_in(t, name, .Default) {
+                tb_implied(mut t, name)
+                tb_pop_until(mut t, name)
+            }
+        }
+        N_H1 | N_H2 | N_H3 | N_H4 | N_H5 | N_H6 => {
+            if tb_has_heading_in_scope(t) {
+                tb_implied(mut t, 0)
+                loop {
+                    let n = tb_pop(mut t)
+                    if n == 0 || (tb_flags(t, n) & F_HEADING) != 0 { break }
+                }
+            }
+        }
+        N_BODY | N_HTML => {
+            if !tb_has_in(t, N_BODY, .Default) { return false }
+            t.b.mode = .AfterBody
+            return name == N_HTML
+        }
+        N_TEMPLATE => return tb_in_head(mut t, .End),
+        N_FORM => {
+            if !tb_parsing_template(t) {
+                let n = t.b.form
+                t.b.form = 0
+                if n == 0 || !tb_node_in_scope(t, n) { return false }
+                tb_implied(mut t, 0)
+                tb_stack_remove(mut t, n)
+            } else if tb_has_in(t, N_FORM, .Default) {
+                tb_implied(mut t, 0)
+                tb_pop_until(mut t, N_FORM)
+            }
+        }
+        N_APPLET | N_MARQUEE | N_OBJECT => {
+            if tb_has_in(t, name, .Default) {
+                tb_implied(mut t, 0)
+                tb_pop_until(mut t, name)
+                tb_clear_to_marker(mut t)
+            }
+        }
+        N_BR => {
+            t.tok.attr_len = 0
+            tb_reconstruct(mut t)
+            tb_insert_void(mut t)
+            t.b.frameset_ok = false
+        }
+        _ => tb_other_end(mut t),
+    }
+    false
+}
+
+priv fn tb_text_mode(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            tb_insert_text(mut t, t.tok.data)
+            false
+        }
+        .Eof => {
+            let _ = tb_pop(mut t)
+            t.b.mode = t.b.orig
+            true
+        }
+        _ => {
+            let n = tb_pop(mut t)
+            if tb_is(t, n, N_SCRIPT) { t.script = n } // owl: see live.blood
+            t.b.mode = t.b.orig
+            t.tok.state = .Data
+            false
+        }
+    }
+}
+
+// ---- tables ----
+
+priv fn tb_clear_to(mut t: Tree, a: u32, b: u32, c: u32) {
+    loop {
+        let n = tb_current(t)
+        if n == 0 || tb_is(t, n, N_HTML) || tb_is(t, n, N_TEMPLATE) || tb_is(t, n, a) || tb_is(t, n, b) || tb_is(t, n, c) { break }
+        let _ = tb_pop(mut t)
+    }
+}
+
+priv fn tb_clear_to_table(mut t: Tree) {
+    tb_clear_to(mut t, N_TABLE, N_TABLE, N_TABLE)
+}
+
+priv fn tb_table_context(t: Tree) -> bool {
+    let n = tb_current(t)
+    if n == 0 { return false }
+    let x = dm_node(t.d, n)
+    x.ns == .Html && (x.name == N_TABLE || x.name == N_TBODY || x.name == N_TEMPLATE || x.name == N_TFOOT || x.name == N_THEAD || x.name == N_TR)
+}
+
+/// The "anything else" entry of the in-table mode.
+priv fn tb_foster_body(mut t: Tree, k: Kind) -> bool {
+    t.b.foster = true
+    let again = tb_in_body(mut t, k)
+    t.b.foster = false
+    again
+}
+
+priv fn tb_in_table(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text | .Null => {
+            if tb_table_context(t) {
+                t.b.pending.clear()
+                t.b.pending_text = false
+                t.b.orig = t.b.mode
+                t.b.mode = .InTableText
+                return true
+            }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            return false
+        }
+        .Doctype => return false,
+        .Start => {
+            match t.tok.name {
+                N_CAPTION => {
+                    tb_clear_to_table(mut t)
+                    tb_marker(mut t)
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InCaption
+                    return false
+                }
+                N_COLGROUP => {
+                    tb_clear_to_table(mut t)
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InColumnGroup
+                    return false
+                }
+                N_COL => {
+                    tb_clear_to_table(mut t)
+                    let _ = tb_insert_implied(mut t, N_COLGROUP)
+                    t.b.mode = .InColumnGroup
+                    return true
+                }
+                N_TBODY | N_TFOOT | N_THEAD => {
+                    tb_clear_to_table(mut t)
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InTableBody
+                    return false
+                }
+                N_TD | N_TH | N_TR => {
+                    tb_clear_to_table(mut t)
+                    let _ = tb_insert_implied(mut t, N_TBODY)
+                    t.b.mode = .InTableBody
+                    return true
+                }
+                N_TABLE => {
+                    if !tb_has_in(t, N_TABLE, .Table) { return false }
+                    tb_pop_until(mut t, N_TABLE)
+                    tb_reset_mode(mut t)
+                    return true
+                }
+                N_STYLE | N_SCRIPT | N_TEMPLATE => return tb_in_head(mut t, k),
+                N_INPUT => {
+                    if tb_hidden_input(t) {
+                        tb_insert_void(mut t)
+                        return false
+                    }
+                }
+                N_FORM => {
+                    let templated = tb_parsing_template(t)
+                    if t.b.form != 0 && !templated { return false }
+                    let n = tb_insert_token(mut t)
+                    if !templated { t.b.form = n }
+                    let _ = tb_pop(mut t)
+                    return false
+                }
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_TABLE => {
+                    if !tb_has_in(t, N_TABLE, .Table) { return false }
+                    tb_pop_until(mut t, N_TABLE)
+                    tb_reset_mode(mut t)
+                    return false
+                }
+                N_BODY | N_CAPTION | N_COL | N_COLGROUP | N_HTML | N_TBODY | N_TD | N_TFOOT | N_TH | N_THEAD | N_TR => return false,
+                N_TEMPLATE => return tb_in_head(mut t, k),
+                _ => {}
+            }
+        }
+        .Eof => return tb_in_body(mut t, k),
+        _ => {}
+    }
+    tb_foster_body(mut t, k)
+}
+
+priv fn tb_in_table_text(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Null => return false,
+        .Text => {
+            let s = dm_str_view(t.d, t.tok.data)
+            for i in 0..s.len {
+                if !is_ws(s[i]) {
+                    t.b.pending_text = true
+                    break
+                }
+            }
+            t.b.pending.push(t.tok.data)
+            return false
+        }
+        _ => {}
+    }
+    let held = t.tok.data
+    for i in 0..t.b.pending.len() {
+        t.tok.data = t.b.pending[i]
+        if t.b.pending_text {
+            let _ = tb_foster_body(mut t, .Text)
+        } else {
+            tb_insert_text(mut t, t.tok.data)
+        }
+    }
+    t.tok.data = held
+    t.b.pending.clear()
+    t.b.mode = t.b.orig
+    true
+}
+
+priv fn tb_close_caption(mut t: Tree) -> bool {
+    if !tb_has_in(t, N_CAPTION, .Table) { return false }
+    tb_implied(mut t, 0)
+    tb_pop_until(mut t, N_CAPTION)
+    tb_clear_to_marker(mut t)
+    t.b.mode = .InTable
+    true
+}
+
+priv fn tb_in_caption(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .End => {
+            match t.tok.name {
+                N_CAPTION => {
+                    let _ = tb_close_caption(mut t)
+                    return false
+                }
+                N_TABLE => return tb_close_caption(mut t),
+                N_BODY | N_COL | N_COLGROUP | N_HTML | N_TBODY | N_TD | N_TFOOT | N_TH | N_THEAD | N_TR => return false,
+                _ => {}
+            }
+        }
+        .Start => {
+            match t.tok.name {
+                N_CAPTION | N_COL | N_COLGROUP | N_TBODY | N_TD | N_TFOOT | N_TH | N_THEAD | N_TR => return tb_close_caption(mut t),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    tb_in_body(mut t, k)
+}
+
+priv fn tb_in_column_group(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            let ws = tb_take_ws(mut t)
+            tb_insert_text(mut t, ws)
+            if t.tok.data.len == 0 { return false }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, 0)
+            return false
+        }
+        .Doctype => return false,
+        .Start => {
+            match t.tok.name {
+                N_HTML => return tb_in_body(mut t, k),
+                N_COL => {
+                    tb_insert_void(mut t)
+                    return false
+                }
+                N_TEMPLATE => return tb_in_head(mut t, k),
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_COLGROUP => {
+                    if !tb_current_is(t, N_COLGROUP) { return false }
+                    let _ = tb_pop(mut t)
+                    t.b.mode = .InTable
+                    return false
+                }
+                N_COL => return false,
+                N_TEMPLATE => return tb_in_head(mut t, k),
+                _ => {}
+            }
+        }
+        .Eof => return tb_in_body(mut t, k),
+        _ => {}
+    }
+    if !tb_current_is(t, N_COLGROUP) {
+        // only the offending character is dropped, not the whitespace after it
+        if k == .Text {
+            let s = dm_str_view(t.d, t.tok.data)
+            let i: u64 = 0
+            while i < s.len && !is_ws(s[i]) {
+                i += 1
+            }
+            if i < s.len {
+                t.tok.data = Str { off: t.tok.data.off + i.to_u32(), len: t.tok.data.len - i.to_u32() }
+                return true
+            }
+        }
+        return false
+    }
+    let _ = tb_pop(mut t)
+    t.b.mode = .InTable
+    true
+}
+
+priv fn tb_has_table_section(t: Tree) -> bool {
+    tb_has_in(t, N_TBODY, .Table) || tb_has_in(t, N_THEAD, .Table) || tb_has_in(t, N_TFOOT, .Table)
+}
+
+priv fn tb_close_section(mut t: Tree) {
+    tb_clear_to(mut t, N_TBODY, N_TFOOT, N_THEAD)
+    let _ = tb_pop(mut t)
+    t.b.mode = .InTable
+}
+
+priv fn tb_in_table_body(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Start => {
+            match t.tok.name {
+                N_TR => {
+                    tb_clear_to(mut t, N_TBODY, N_TFOOT, N_THEAD)
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InRow
+                    return false
+                }
+                N_TH | N_TD => {
+                    tb_clear_to(mut t, N_TBODY, N_TFOOT, N_THEAD)
+                    let _ = tb_insert_implied(mut t, N_TR)
+                    t.b.mode = .InRow
+                    return true
+                }
+                N_CAPTION | N_COL | N_COLGROUP | N_TBODY | N_TFOOT | N_THEAD => {
+                    if !tb_has_table_section(t) { return false }
+                    tb_close_section(mut t)
+                    return true
+                }
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_TBODY | N_TFOOT | N_THEAD => {
+                    if !tb_has_in(t, t.tok.name, .Table) { return false }
+                    tb_close_section(mut t)
+                    return false
+                }
+                N_TABLE => {
+                    if !tb_has_table_section(t) { return false }
+                    tb_close_section(mut t)
+                    return true
+                }
+                N_BODY | N_CAPTION | N_COL | N_COLGROUP | N_HTML | N_TD | N_TH | N_TR => return false,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    tb_in_table(mut t, k)
+}
+
+priv fn tb_close_row(mut t: Tree) -> bool {
+    if !tb_has_in(t, N_TR, .Table) { return false }
+    tb_clear_to(mut t, N_TR, N_TR, N_TR)
+    let _ = tb_pop(mut t)
+    t.b.mode = .InTableBody
+    true
+}
+
+priv fn tb_in_row(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Start => {
+            match t.tok.name {
+                N_TH | N_TD => {
+                    tb_clear_to(mut t, N_TR, N_TR, N_TR)
+                    let _ = tb_insert_token(mut t)
+                    t.b.mode = .InCell
+                    tb_marker(mut t)
+                    return false
+                }
+                N_CAPTION | N_COL | N_COLGROUP | N_TBODY | N_TFOOT | N_THEAD | N_TR => return tb_close_row(mut t),
+                _ => {}
+            }
+        }
+        .End => {
+            match t.tok.name {
+                N_TR => {
+                    let _ = tb_close_row(mut t)
+                    return false
+                }
+                N_TABLE => return tb_close_row(mut t),
+                N_TBODY | N_TFOOT | N_THEAD => {
+                    if !tb_has_in(t, t.tok.name, .Table) { return false }
+                    return tb_close_row(mut t)
+                }
+                N_BODY | N_CAPTION | N_COL | N_COLGROUP | N_HTML | N_TD | N_TH => return false,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    tb_in_table(mut t, k)
+}
+
+priv fn tb_close_cell(mut t: Tree) {
+    tb_implied(mut t, 0)
+    loop {
+        let n = tb_pop(mut t)
+        if n == 0 || tb_is(t, n, N_TD) || tb_is(t, n, N_TH) { break }
+    }
+    tb_clear_to_marker(mut t)
+    t.b.mode = .InRow
+}
+
+priv fn tb_in_cell(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .End => {
+            match t.tok.name {
+                N_TD | N_TH => {
+                    if !tb_has_in(t, t.tok.name, .Table) { return false }
+                    tb_implied(mut t, 0)
+                    tb_pop_until(mut t, t.tok.name)
+                    tb_clear_to_marker(mut t)
+                    t.b.mode = .InRow
+                    return false
+                }
+                N_BODY | N_CAPTION | N_COL | N_COLGROUP | N_HTML => return false,
+                N_TABLE | N_TBODY | N_TFOOT | N_THEAD | N_TR => {
+                    if !tb_has_in(t, t.tok.name, .Table) { return false }
+                    tb_close_cell(mut t)
+                    return true
+                }
+                _ => {}
+            }
+        }
+        .Start => {
+            match t.tok.name {
+                N_CAPTION | N_COL | N_COLGROUP | N_TBODY | N_TD | N_TFOOT | N_TH | N_THEAD | N_TR => {
+                    if !tb_has_in(t, N_TD, .Table) && !tb_has_in(t, N_TH, .Table) { return false }
+                    tb_close_cell(mut t)
+                    return true
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    tb_in_body(mut t, k)
+}
+
+priv fn tb_switch_template(mut t: Tree, mode: Mode) {
+    tb_pop_template_mode(mut t)
+    t.b.templates.push(mode)
+    t.b.mode = mode
+}
+
+priv fn tb_in_template(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text | .Null | .Comment | .Pi | .Doctype => tb_in_body(mut t, k),
+        .Start => {
+            match t.tok.name {
+                N_BASE | N_BASEFONT | N_BGSOUND | N_LINK | N_META | N_NOFRAMES | N_SCRIPT | N_STYLE | N_TEMPLATE | N_TITLE => return tb_in_head(mut t, k),
+                N_CAPTION | N_COLGROUP | N_TBODY | N_TFOOT | N_THEAD => tb_switch_template(mut t, .InTable),
+                N_COL => tb_switch_template(mut t, .InColumnGroup),
+                N_TR => tb_switch_template(mut t, .InTableBody),
+                N_TD | N_TH => tb_switch_template(mut t, .InRow),
+                _ => tb_switch_template(mut t, .InBody),
+            }
+            true
+        }
+        .End => {
+            if t.tok.name == N_TEMPLATE { return tb_in_head(mut t, k) }
+            false
+        }
+        .Eof => {
+            if !tb_has_template(t) { return false }
+            tb_pop_until(mut t, N_TEMPLATE)
+            tb_clear_to_marker(mut t)
+            tb_pop_template_mode(mut t)
+            tb_reset_mode(mut t)
+            true
+        }
+        _ => false,
+    }
+}
+
+// ---- after body, framesets ----
+
+priv fn tb_after_body(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => {
+            let n = tb_leading_ws(t)
+            if n != 0 {
+                let ws = tb_take_ws(mut t)
+                let rest = t.tok.data
+                t.tok.data = ws
+                let _ = tb_in_body(mut t, .Text)
+                t.tok.data = rest
+                if rest.len == 0 { return false }
+            }
+        }
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, t.b.open[0])
+            return false
+        }
+        .Doctype => return false,
+        .Start if t.tok.name == N_HTML => return tb_in_body(mut t, k),
+        .End if t.tok.name == N_HTML => {
+            if t.b.context == 0 { t.b.mode = .AfterAfterBody }
+            return false
+        }
+        .Eof => return false,
+        _ => {}
+    }
+    t.b.mode = .InBody
+    true
+}
+
+/// Framesets keep only the whitespace of a text run.
+priv fn tb_whitespace_only(mut t: Tree, through_body: bool) {
+    let s = t.tok.data
+    let i: u32 = 0
+    while i < s.len {
+        let start = i
+        while i < s.len && is_ws(dm_str_view(t.d, s)[i.to_u64()]) {
+            i += 1
+        }
+        if i > start {
+            t.tok.data = Str { off: s.off + start, len: i - start }
+            if through_body {
+                let _ = tb_in_body(mut t, .Text)
+            } else {
+                tb_insert_text(mut t, t.tok.data)
+            }
+        }
+        while i < s.len && !is_ws(dm_str_view(t.d, s)[i.to_u64()]) {
+            i += 1
+        }
+    }
+}
+
+priv fn tb_in_frameset(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => tb_whitespace_only(mut t, false),
+        .Comment | .Pi => tb_insert_misc(mut t, k, 0),
+        .Start => {
+            match t.tok.name {
+                N_HTML => return tb_in_body(mut t, k),
+                N_FRAMESET => {
+                    let _ = tb_insert_token(mut t)
+                }
+                N_FRAME => tb_insert_void(mut t),
+                N_NOFRAMES => return tb_in_head(mut t, k),
+                _ => {}
+            }
+        }
+        .End => {
+            if t.tok.name == N_FRAMESET && t.b.open.len() > 1 {
+                let _ = tb_pop(mut t)
+                if t.b.context == 0 && !tb_current_is(t, N_FRAMESET) { t.b.mode = .AfterFrameset }
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+priv fn tb_after_frameset(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Text => tb_whitespace_only(mut t, false),
+        .Comment | .Pi => tb_insert_misc(mut t, k, 0),
+        .Start if t.tok.name == N_HTML => return tb_in_body(mut t, k),
+        .Start if t.tok.name == N_NOFRAMES => return tb_in_head(mut t, k),
+        .End if t.tok.name == N_HTML => t.b.mode = .AfterAfterFrameset,
+        _ => {}
+    }
+    false
+}
+
+priv fn tb_after_after_body(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Comment | .Pi => {
+            tb_insert_misc(mut t, k, DOC)
+            return false
+        }
+        .Doctype => return tb_in_body(mut t, k),
+        .Text => {
+            let n = tb_leading_ws(t)
+            if n != 0 {
+                let ws = tb_take_ws(mut t)
+                let rest = t.tok.data
+                t.tok.data = ws
+                let _ = tb_in_body(mut t, .Text)
+                t.tok.data = rest
+                if rest.len == 0 { return false }
+            }
+        }
+        .Start if t.tok.name == N_HTML => return tb_in_body(mut t, k),
+        .Eof => return false,
+        _ => {}
+    }
+    t.b.mode = .InBody
+    true
+}
+
+priv fn tb_after_after_frameset(mut t: Tree, k: Kind) -> bool {
+    match k {
+        .Comment | .Pi => tb_insert_misc(mut t, k, DOC),
+        .Doctype => return tb_in_body(mut t, k),
+        .Text => tb_whitespace_only(mut t, true),
+        .Start if t.tok.name == N_HTML => return tb_in_body(mut t, k),
+        .Start if t.tok.name == N_NOFRAMES => return tb_in_head(mut t, k),
+        _ => {}
+    }
+    false
+}
+
+/// The first encoding a `<meta>` element declares, by `charset` or as a content-type pragma.
+priv fn tb_note_charset(mut t: Tree) {
+    let at = t.tok.attr_at.to_u64()
+    let charset = NEED
+    let equiv = NEED
+    let content = NEED
+    for k in at..at + t.tok.attr_len.to_u64() {
+        let name = t.d.st.attrs[k].name
+        if name == N_CHARSET {
+            charset = k
+        } else if name == N_HTTP__EQUIV {
+            equiv = k
+        } else if name == N_CONTENT {
+            content = k
+        }
+    }
+    let found: Option<Encoding> = .None
+    if charset != NEED { found = encoding_for_label(owned(dm_attr_value(t.d, charset))) }
+    if found.is_none() && equiv != NEED && content != NEED {
+        let pragma = lowered(dm_attr_value(t.d, equiv))
+        if pragma == "content-type" {
+            let value: Vec<u8> = []
+            value.push_bytes(dm_attr_value(t.d, content))
+            for c in mut value {
+                c = lower(c)
+            }
+            found = charset_in_content(value.view_of())
+        }
+    }
+    if found is .Some(e) {
+        t.b.declared = .Some(declarable(e))
+        t.b.tentative = false
+    }
+}

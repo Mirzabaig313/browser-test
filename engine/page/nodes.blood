@@ -1,0 +1,360 @@
+/// The nodes of the process: `looks.tree.Tree`, and what scripts need beside it.
+///
+/// A node has its attributes or its text in one place only: here as long as no script has seen it, and in its script object from then on.
+/// Then it is `held`. Links and ids stay here for all.
+namespace owl.world.nodes
+
+pub struct Desk {
+    pub t: looks.tree.Tree
+    /// For each node what JavaScript wants to know without a call. JavaScript sees this list, so nothing here is ever read from it:
+    /// kind (3 texts, 8 comments, 9 roots, 1 elements) + 16 x namespace + `ID`, `CLASS`, `CUSTOM`, `LOUD` + 1024 x atom of the tag.
+    pub what: Vec<u32>
+    held: Vec<bool> = [true, true]
+    /// While somebody measures (`gauge.blood`): which numbers got a new node since the last look.
+    pub watched: bool = false
+    pub fresh: Vec<bool> = []
+    /// Atoms of the elements that `LOUD` is for.
+    loud: Vec<u32> = []
+    /// Atoms of the elements whose text nobody reads.
+    silent: Vec<u32> = []
+    is_atom: u32 = 0
+    /// The first node with an id, and after a node the next one with the same: in any tree, in no order.
+    ids: std.Map<u32, u32> = std.Map.new()
+    more: std.Map<u32, u32> = std.Map.new()
+    /// Parsers at work.
+    pub growers: Vec<Option<owl.world.grow.Grower>> = []
+}
+
+const ID: u32 = 64
+const CLASS: u32 = 128
+/// Its name has a `-`, or it has the attribute `is`: it can be a custom element.
+const CUSTOM: u32 = 256
+/// Its kind does something when it comes into a page.
+const LOUD: u32 = 512
+/// More atoms than this cannot be told in `what`.
+const MOST_ATOMS: u32 = 4_194_304
+
+pub fn desk() -> Desk {
+    let what = Vec.with_capacity<u32>(looks.tree.ROOM)
+    what.push(0)
+    what.push(9)
+    let d = Desk { t: looks.tree.Tree.new(), what }
+    d.is_atom = d.t.atoms.add("is")
+    d
+}
+
+priv fn Desk.note(mut d: Desk, n: u32, what: u32, held: bool) -> u32 {
+    let i = n.to_u64()
+    if d.watched { while d.fresh.len() <= i { d.fresh.push(false) }; d.fresh[i] = true }
+    if i == d.what.len() {
+        d.what.push(what)
+        d.held.push(held)
+        // How many there are goes along with the page, which JavaScript looks at after each call that makes nodes.
+        d.what[1] = 9 | d.what.len().to_u32() << 4
+    } else { d.what[i] = what; d.held[i] = held }
+    n
+}
+/// A new element. `describe` it when its attributes are there. 0: there is no room.
+pub fn Desk.element(mut d: Desk, space: looks.tree.Space, name: u32) -> u32 {
+    if name >= MOST_ATOMS { return 0 }
+    let n = d.t.fresh(looks.tree.Cell { kind: .Element, space, name })
+    if n == 0 { return 0 }
+    d.note(n, 0, false)
+}
+pub fn Desk.describe(mut d: Desk, n: u32) {
+    let id = d.t.nodes[n.to_u64()].id
+    if id != 0 { d.link_id(n, id) }
+    d.what[n.to_u64()] = d.word(n)
+}
+/// What `what` says of an element.
+priv fn Desk.word(d: Desk, n: u32) -> u32 {
+    let x = d.t.nodes[n.to_u64()]
+    1 | (match x.space { .Html => 0u32, .Svg => 16, .Math => 32, .Other => 48 }) | (if x.id != 0 { ID } else { 0 }) | (if x.class_len != 0 { CLASS } else { 0 }) | d.describes(n) | x.name << 10
+}
+pub fn Desk.is_loud(d: Desk, n: u32) -> bool { let a = d.t.nodes[n.to_u64()].name; for x in d.loud { if x == a { return true } }; false }
+pub fn Desk.can_be_custom(d: Desk, n: u32) -> bool { d.describes(n) & CUSTOM != 0 }
+pub fn Desk.make_loud(mut d: Desk, name: [u8]) { let a = d.t.atoms.add(name); if !d.loud.contains(a) { d.loud.push(a) } }
+pub fn Desk.make_silent(mut d: Desk, name: [u8]) { let a = d.t.atoms.add(name); if !d.silent.contains(a) { d.silent.push(a) } }
+pub fn Desk.is_held(d: Desk, n: u32) -> bool { d.held[n.to_u64()] }
+pub fn Desk.text(mut d: Desk, s: [u8]) -> u32 { let n = d.t.text(s); if n == 0 { 0 } else { d.note(n, 3, false) } }
+pub fn Desk.comment(mut d: Desk, s: [u8]) -> u32 { let n = d.t.other(s); if n == 0 { 0 } else { d.note(n, 8, false) } }
+/// A node that a script made and has. `kind` as in JavaScript.
+pub fn Desk.of_script(mut d: Desk, kind: u32, name: u32, space: u32) -> u32 {
+    let s: looks.tree.Space = if space == 1 { .Svg } else if space == 2 { .Math } else { .Html }
+    if kind == 1 {
+        let n = d.element(s, name)
+        if n != 0 { d.describe(n); d.held[n.to_u64()] = true }
+        return n
+    }
+    let n = if kind == 3 || kind == 4 { d.t.text([]) } else if kind == 9 || kind == 11 { d.t.top() } else { d.t.other([]) }
+    if n == 0 { return 0 }
+    d.note(n, kind, true)
+}
+/// The script object has what was here.
+pub fn Desk.hold(mut d: Desk, n: u32) { if d.held[n.to_u64()] { return }; d.t.let_go(n); d.held[n.to_u64()] = true }
+
+// ---- Ids
+
+priv fn Desk.link_id(mut d: Desk, n: u32, id: u32) {
+    if d.ids.get_cloned(id) is .Some(first) { d.more.insert(n, first) }
+    d.ids.insert(id, n)
+}
+priv fn Desk.unlink_id(mut d: Desk, n: u32) {
+    let id = d.t.nodes[n.to_u64()].id
+    if id == 0 { return }
+    let next = d.more.remove(n) ?? 0
+    let at = d.ids.get(id) ?? 0
+    if at == n { if next == 0 { let _ = d.ids.remove(id) } else { d.ids.insert(id, next) }; return }
+    let left = d.t.nodes.len()
+    while at != 0 {
+        assert left > 0
+        left -= 1
+        let y = d.more.get(at) ?? 0
+        if y == n { if next == 0 { let _ = d.more.remove(at) } else { d.more.insert(at, next) }; return }
+        at = y
+    }
+}
+/// May this be lent to the tree? An id is always there, and its list hangs on it, so it can only be the one that is known.
+pub fn Desk.may_lend(d: Desk, n: u32, name: [u8], value: [u8]) -> bool { d.is_held(n) && (!looks.atoms.equal(name, "id") || looks.atoms.equal(d.id_of(n), value)) }
+pub fn Desk.id_of(d: Desk, n: u32) -> [u8] { d.t.atoms.text(d.t.nodes[n.to_u64()].id) }
+/// A script gave an element another id, or with an empty text none.
+pub fn Desk.set_id(mut d: Desk, n: u32, id: [u8]) {
+    let i = n.to_u64()
+    if d.t.nodes[i].kind != .Element { return }
+    d.unlink_id(n)
+    let a = if id.len == 0 { 0 } else { d.t.atoms.add(id) }
+    d.t.nodes[i].id = a
+    if a != 0 { d.link_id(n, a) }
+    d.what[i] = d.word(n)
+}
+pub fn Desk.root_of(d: Desk, n: u32) -> u32 {
+    let at = n
+    let left = d.t.nodes.len()
+    loop {
+        let up = d.t.parent[at.to_u64()]
+        if up == 0 { return at }
+        assert left > 0
+        left -= 1
+        at = up
+    }
+    at
+}
+/// All below `root` with this id, in the order of the page.
+pub fn Desk.with_id(d: Desk, root: u32, id: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let .Some(id) = d.t.atoms.find(id) else { return out }
+    if id == 0 { return out }
+    let at = d.ids.get(id) ?? 0
+    while at != 0 {
+        assert out.len() < d.t.nodes.len()
+        if d.root_of(at) == root { out.push(at) }
+        at = d.more.get(at) ?? 0
+    }
+    if out.len() < 2 { return out }
+    let n = out.len()
+    out = []
+    let at = root
+    let left = d.t.nodes.len()
+    while at != 0 && out.len() < n {
+        assert left > 0
+        left -= 1
+        if d.t.nodes[at.to_u64()].id == id { out.push(at) }
+        at = d.t.after(at, root)
+    }
+    out
+}
+
+// ---- The end of nodes
+
+/// A node and all below it go, and their numbers are used again. Not when a script has one of them, unless `all`, or a parser still needs one.
+pub fn Desk.free(mut d: Desk, n: u32, all_too: bool) -> bool {
+    if n <= looks.tree.PAGE || d.t.nodes[n.to_u64()].kind == .Free { return false }
+    let at = n
+    let all: Vec<u32> = []
+    while at != 0 {
+        assert all.len() < d.t.nodes.len()
+        if !all_too && d.held[at.to_u64()] { return false }
+        for g in d.growers { if g is .Some(x) && x.uses(at) { return false } }
+        all.push(at)
+        at = d.t.after(at, n)
+    }
+    for i in all { d.unlink_id(i); d.what[i.to_u64()] = 0; d.held[i.to_u64()] = false }
+    d.t.free(n)
+    true
+}
+/// Gives a node this text as its only child, as long as no script has seen what is there now. False: it was not that simple.
+pub fn Desk.say(mut d: Desk, parent: u32, s: [u8]) -> bool {
+    let c = d.t.first[parent.to_u64()]
+    if c == 0 {
+        if !d.t.is_element(parent) { return false }
+        let n = d.text(s)
+        if n == 0 { return false }
+        d.t.add(parent, n)
+        return true
+    }
+    if d.t.next[c.to_u64()] != 0 || d.is_held(c) || d.t.nodes[c.to_u64()].kind != .Text { return false }
+    d.t.set_text(c, s)
+    true
+}
+/// The roots of all trees but that of the page.
+pub fn Desk.roots(d: Desk) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 2u64..d.t.nodes.len() { if d.t.parent[i] == 0 && d.t.nodes[i].kind != .Free { out.push(i.to_u32()) } }
+    out
+}
+
+// ---- Changes of many nodes at once
+
+/// All children of `from` go to `to`, before `before` or to the end. JavaScript has looked whether that may be.
+pub fn Desk.move_all(mut d: Desk, from: u32, to: u32, before: u32) {
+    let left = d.t.nodes.len()
+    loop {
+        let n = d.t.first[from.to_u64()]
+        if n == 0 { break }
+        assert left > 0 && d.t.put(to, n, before)
+        left -= 1
+    }
+}
+/// A copy of a node and all below it, as long as no script has any of them and none is one that JavaScript must hear of. Otherwise 0.
+pub fn Desk.twin(mut d: Desk, top: u32, custom: bool) -> u32 {
+    let stop = LOUD | (if custom { CUSTOM } else { 0 })
+    let at = top
+    let left = d.t.nodes.len()
+    while at != 0 {
+        assert left > 0
+        left -= 1
+        let i = at.to_u64()
+        if d.held[i] || d.describes(at) & stop != 0 { return 0 }
+        at = d.t.after(at, top)
+    }
+    let first = d.copy_one(top)
+    if first == 0 { return 0 }
+    let (at, to) = (top, first)
+    left = d.t.nodes.len()
+    loop {
+        assert left > 0
+        left -= 1
+        let down = d.t.first[at.to_u64()]
+        if down != 0 {
+            at = down
+        } else {
+            while at != top && d.t.next[at.to_u64()] == 0 { assert left > 0; left -= 1; at = d.t.parent[at.to_u64()]; to = d.t.parent[to.to_u64()] }
+            if at == top { return first }
+            at = d.t.next[at.to_u64()]
+            to = d.t.parent[to.to_u64()]
+        }
+        let n = d.copy_one(at)
+        if n == 0 { let _ = d.free(first, true); return 0 }
+        d.t.add(to, n)
+        to = n
+    }
+    first
+}
+/// The bits of `what`, made anew.
+priv fn Desk.describes(d: Desk, n: u32) -> u32 {
+    let x = d.t.nodes[n.to_u64()]
+    if x.kind != .Element { return 0 }
+    let b = d.t.atoms.text(x.name)
+    (if d.is_loud(n) { LOUD } else { 0 }) | (if std.bytes.find_byte(b, 0, b.len, '-') < b.len || d.t.has(n, d.is_atom) { CUSTOM } else { 0 })
+}
+priv fn Desk.copy_one(mut d: Desk, n: u32) -> u32 {
+    let x = d.t.nodes[n.to_u64()]
+    match x.kind {
+        .Element => {
+            let c = d.element(x.space, x.name)
+            if c == 0 { return 0 }
+            for i in 0u64..d.t.attr_count(n) {
+                let (a, v) = d.t.attr_at(n, i)
+                let v = v.to_vec()
+                d.t.put_attr(c, a, v)
+            }
+            d.describe(c)
+            c
+        }
+        .Text => { let s = d.t.letters(n).to_vec(); d.text(s) }
+        .Other => { let s = d.t.letters(n).to_vec(); d.comment(s) }
+        _ => 0
+    }
+}
+
+// ---- Search
+
+/// What an element must have: 0 stands for anything, and for a name that no element has.
+pub struct Need { a: u32, b: u32, id: u32, class: u32, attr: u32 }
+
+/// Lines of tag, other tag, id, class and attribute with a 1 in between. An empty one: it does not matter. What nobody has is left out.
+pub fn Desk.needs_of(d: Desk, s: [u8]) -> Vec<Need> {
+    let out: Vec<Need> = []
+    let at = 0u64
+    while at < s.len {
+        let end = std.bytes.find_byte(s, at, s.len, 10)
+        let part: [u32; 5] = [0; 5]
+        let (missing, tags, class) = (false, false, false)
+        for i in 0u64..5 {
+            let stop = std.bytes.find_byte(s, at, end, 1)
+            if stop > at {
+                match d.t.atoms.find(s[at..stop]) {
+                    .Some(a) => part[i] = a
+                    // A script object can have a class or an attribute that is not known here.
+                    .None => if i == 2 { missing = true } else if i > 2 { part[i] = MOST_ATOMS } 
+                }
+                if i < 2 { tags = true }
+            }
+            at = if stop < end { stop + 1 } else { end }
+        }
+        if !missing && !(tags && part[0] == 0 && part[1] == 0) { out.push(Need { a: part[0], b: part[1], id: part[2], class: part[3], attr: part[4] }) }
+        at = end + 1
+    }
+    out
+}
+fn has(all: [u32], x: u32) -> bool { for y in all { if y == x { return true } }; false }
+/// Elements below `root`, behind `from`, that have what one of `all` says, in the order of the page and `most` at once. Of those that a script has,
+/// class and attributes are not known here: they are always named.
+pub fn Desk.search(d: Desk, root: u32, from: u32, all: [Need], most: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = from
+    let left = d.t.nodes.len()
+    loop {
+        at = d.t.after(at, root)
+        if at == 0 || out.len() >= most { return out }
+        assert left > 0
+        left -= 1
+        let x = d.t.nodes[at.to_u64()]
+        if x.kind != .Element { continue }
+        for y in all {
+            if (y.a != 0 || y.b != 0) && x.name != y.a && x.name != y.b { continue }
+            if y.id != 0 && x.id != y.id { continue }
+            if !d.held[at.to_u64()] {
+                if y.class != 0 && (x.class_len == 0 || !has(d.t.classes_of(at), y.class)) { continue }
+                if y.attr != 0 && !d.t.has(at, y.attr) { continue }
+            }
+            out.push(at)
+            break
+        }
+    }
+    out
+}
+
+/// How long the text below `root` is, in letters as JavaScript counts them and without that of silent elements. What scripts have is not
+/// known here: the numbers of those texts come behind it, and with `elements` also of their elements.
+pub fn Desk.size(d: Desk, root: u32, elements: bool) -> Vec<u32> {
+    let out: Vec<u32> = [0]
+    let size = 0u32
+    let at = d.t.after(root, root)
+    let left = d.t.nodes.len()
+    while at != 0 {
+        assert left > 0
+        left -= 1
+        let x = d.t.nodes[at.to_u64()]
+        let mine = d.held[at.to_u64()]
+        if x.kind == .Element {
+            if d.silent.contains(x.name) { at = d.t.after_all(at, root); continue }
+            if mine && elements { out.push(at) }
+        } else if x.kind == .Text {
+            if mine { out.push(at) } else { for c in d.t.letters(at) { if c < 128 || c >= 192 { size += if c >= 240 { 2 } else { 1 } } } }
+        }
+        at = d.t.after(at, root)
+    }
+    out[0] = size
+    out
+}

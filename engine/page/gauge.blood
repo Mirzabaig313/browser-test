@@ -1,0 +1,276 @@
+/// True sizes and places for the scripts of a page: `offsetHeight`, `getBoundingClientRect` and the like. `looks` styles the living page and lays it
+/// out. It begins with the first such question, so a page that asks nothing pays nothing, and afterwards only what has changed is worked out anew.
+///
+/// The parser and scripts change the links of the tree without telling anybody. What moved is found by comparing the links with those of the
+/// last look. Attributes and texts that scripts have are lent to the tree, as for a picture (`still.blood`), but until the end.
+namespace owl.world.gauge
+
+pub struct Gauge {
+    pub v: owl.world.picture.View
+    /// Of the last look, for each node: above it, behind it, and what it is.
+    parent: Vec<u32> = []
+    next: Vec<u32> = []
+    what: Vec<u64> = []
+    /// How many pictures were wanted when `missing` looked last.
+    looked: u64 = 0
+    s: owl.world.still.Still = owl.world.still.Still {}
+    screen: looks.css.Screen = looks.css.Screen {}
+    /// The document that sheets and pictures are about.
+    doc: u32 = looks.tree.PAGE
+}
+/// So many documents of frames are measured.
+const MOST_FRAMES: u64 = 24
+
+
+pub fn begin(mut d: owl.world.nodes.Desk, w: f32, h: f32) -> Gauge { Gauge { v: owl.world.picture.begin(mut d, w, h) } }
+
+/// What the window and the screen are now. True: it was another one, so all sheets must be read again.
+pub fn Gauge.window(mut g: Gauge, mut d: owl.world.nodes.Desk, w: f32, h: f32, scale: f32, dark: bool, touch: bool, still: bool) -> bool {
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let changed = false
+    if g.v.w.turn_to(looks.tree.PAGE) {
+        let _ = g.v.w.now.is_new_window()
+        g.v.w.now.set_window(owl.world.picture.side_of(w), owl.world.picture.side_of(h))
+        g.screen = g.v.w.now.s.sheets.screen
+        g.screen.scale = owl.world.picture.dots_of(scale)
+        g.screen.dark = dark
+        g.screen.touch = touch
+        g.screen.still = still
+        changed = g.dress() || g.v.w.now.is_new_window()
+        g.looked = 0
+    }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    changed
+}
+/// Tells the document that is `now` what kind of screen this is. True: it knew another one.
+priv fn Gauge.dress(mut g: Gauge) -> bool {
+    let (s, x) = (g.v.w.now.s.sheets.screen, g.screen)
+    if s.scale == x.scale && s.dark == x.dark && s.touch == x.touch && s.still == x.still { return false }
+    g.v.w.now.s.sheets.screen.scale = x.scale
+    g.v.w.now.s.sheets.screen.dark = x.dark
+    g.v.w.now.s.sheets.screen.touch = x.touch
+    g.v.w.now.s.sheets.screen.still = x.still
+    true
+}
+/// From here on the document of this node is `now`, while the tree is with `looks`. False: that one is not measured.
+priv fn Gauge.turn(mut g: Gauge, n: u32) -> bool {
+    if g.v.frames.len() == 0 { return true }
+    let root = g.v.w.now.t.document_of(n)
+    root != 0 && g.v.w.turn_to(root)
+}
+/// Sheets and pictures are about this document from now on: that of the page, or of a frame that is measured.
+pub fn Gauge.face(mut g: Gauge, mut d: owl.world.nodes.Desk, root: u32) -> bool {
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let good = g.v.w.turn_to(root)
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    if good { g.doc = root }
+    good
+}
+/// Before work on sheets, as questions may have turned to another one.
+pub fn Gauge.face_again(mut g: Gauge, mut d: owl.world.nodes.Desk) { if g.v.frames.len() > 0 { let _ = g.face(mut d, g.doc) } }
+
+priv fn Gauge.frame_of(g: Gauge, root: u32) -> Option<u64> { for i in 0..g.v.frames.len() { if g.v.frames[i].1 == root { return .Some(i) } }; .None }
+/// Measures the document `root` in the frame `n`, too.
+pub fn Gauge.frame(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, root: u32) -> bool {
+    let size = d.t.nodes.len()
+    if n.to_u64() >= size || root.to_u64() >= size || root == looks.tree.PAGE || !d.t.is_element(n) || d.t.nodes[root.to_u64()].kind != .Page { return false }
+    if g.v.frames.len() >= MOST_FRAMES { return false }
+    for (a, b) in g.v.frames { if a == n || b == root { return false } }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let screen = g.v.w.now.s.sheets.screen
+    let good = g.v.w.open(root, screen)
+    if good { g.v.w.set_frame(n, root); g.v.frames.push((n, root)) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    good
+}
+/// That document is in no frame any more. Its nodes may be gone already.
+pub fn Gauge.unframe(mut g: Gauge, mut d: owl.world.nodes.Desk, root: u32) needs { looks.letters.Letters } {
+    let .Some(i) = g.frame_of(root) else { return }
+    let _ = g.face(mut d, looks.tree.PAGE)
+    let _ = g.v.w.close(root)
+    g.v.w.set_frame(g.v.frames[i].0, 0)
+    let _ = g.v.frames.swap_remove(i) catch { _ => return }
+}
+priv fn Gauge.points(mut g: Gauge, n: u32, name: str) -> f64 needs { looks.letters.Letters } {
+    let out = ""
+    if !g.v.w.now.style_text(n, 0, name, mut out) { return 0.0 }
+    std.num.parse_f64(out.replace("px", "")) catch { _ => 0.0 }
+}
+/// Gives the document of a frame the size that the frame has now: width, height, where it
+/// begins inside of the frame's own box, and 1 when the size is another than before. Nothing: the frame has no box.
+pub fn Gauge.fit(mut g: Gauge, mut d: owl.world.nodes.Desk, root: u32) -> Vec<f64> needs { looks.letters.Letters } {
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let out: Vec<f64> = []
+    if g.frame_of(root) is .Some(i) {
+        let n = g.v.frames[i].0
+        let box: Option<looks.lay.Sizes> = if n.to_u64() < g.v.w.now.t.nodes.len() && g.v.w.now.t.is_element(n) && g.turn(n) { g.v.w.now.box(n) } else { .None }
+        let (l, t, r, e) = if box is .Some(_) { (g.points(n, "padding-left"), g.points(n, "padding-top"), g.points(n, "padding-right"), g.points(n, "padding-bottom")) } else { (0.0f64, 0.0f64, 0.0f64, 0.0f64) }
+        if box is .Some(b) && g.v.w.turn_to(root) {
+            let (w, h) = (std.num.max(b.in_w - l - r, 0.0).round(), std.num.max(b.in_h - t - e, 0.0).round())
+            let _ = g.v.w.now.is_new_window()
+            g.v.w.now.set_window(w.to_f32(), h.to_f32())
+            out = [w, h, b.left + l, b.top + t, if g.dress() || g.v.w.now.is_new_window() { 1.0 } else { 0.0 }]
+        }
+    }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    out
+}
+
+/// What a node is. For a text also how long it is: the parser adds to it.
+fn what_of(t: looks.tree.Tree, i: u64) -> u64 {
+    let x = t.nodes[i]
+    match x.kind { .Free => 0, .Element => 1 | x.name.to_u64() << 8, .Text => 2 | x.len.to_u64() << 8, _ => 3 }
+}
+/// Tells `looks` what was moved, made and freed since the last time.
+pub fn Gauge.follow(mut g: Gauge, mut d: owl.world.nodes.Desk) {
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    g.compare(d.fresh)
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    d.fresh.clear()
+    d.watched = true
+}
+priv fn Gauge.compare(mut g: Gauge, fresh: Vec<bool>) {
+    let all = g.v.w.now.t.nodes.len()
+    let before = g.parent.len()
+    // The first time all is worked out anyway. The page itself is number 1.
+    let moved: Vec<(u32, u32)> = []
+    let ordered: Vec<u32> = []
+    let freed: Vec<u32> = []
+    let last = 0u32
+    for i in 0u64..all {
+        let parent = g.v.w.now.t.parent[i]
+        let next = g.v.w.now.t.next[i]
+        let what = what_of(g.v.w.now.t, i)
+        if i >= before {
+            if before != 0 && what != 0 { moved.push((i.to_u32(), 0)) }
+            g.parent.push(parent); g.next.push(next); g.what.push(what)
+            continue
+        }
+        if i < 2 { continue }
+        let old = g.parent[i]
+        let other = g.what[i] != 0 && (what == 0 || (i < fresh.len() && fresh[i]))
+        if other { freed.push(i.to_u32()) }
+        if other || parent != old || what != g.what[i] {
+            if what != 0 { moved.push((i.to_u32(), old)) } else if old != 0 { ordered.push(old) }
+        } else if next != g.next[i] && parent != 0 && parent != last { ordered.push(parent); last = parent }
+        g.parent[i] = parent
+        g.next[i] = next
+        g.what[i] = what
+    }
+    if before == 0 { return }
+    let roots: Vec<u32> = [looks.tree.PAGE]
+    for (_, root) in g.v.frames { roots.push(root) }
+    let many = moved.len() > all / 3
+    // Which document a node was in is not known any more.
+    if freed.len() > 0 || many { for root in roots { if g.v.w.turn_to(root) { for n in freed { g.v.w.now.was_freed(n) }; if many { g.v.w.now.renew_all() } } } }
+    if many { return }
+    for (n, old) in moved {
+        let up = if old != 0 && g.what[old.to_u64()] != 0 { old } else { 0u32 }
+        // It may have come from another document.
+        if up != 0 && roots.len() > 1 && g.v.w.now.t.document_of(up) != g.v.w.now.t.document_of(n) { if g.turn(up) { g.v.w.now.was_ordered(up) }; up = 0 }
+        if g.turn(n) { g.v.w.now.was_moved(n, up) }
+    }
+    for up in ordered { if g.what[up.to_u64()] != 0 && g.turn(up) { g.v.w.now.was_ordered(up) } }
+}
+
+/// An attribute or, without a name, the text of a node that a script has.
+pub fn Gauge.lend(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, name: [u8], value: [u8]) {
+    if n.to_u64() >= d.t.nodes.len() || !d.may_lend(n, name, value) { return }
+    g.s.note(n)
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let _ = g.turn(n)
+    if name.len == 0 { g.v.w.now.set_text(n, value) } else { g.v.w.now.set_attr(n, name, value) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+}
+/// Takes away all attributes but these, with a space behind each.
+pub fn Gauge.keep(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, names: str) {
+    if n.to_u64() >= d.t.nodes.len() || !d.is_held(n) || !d.t.is_element(n) { return }
+    let out: Vec<str> = []
+    for i in 0u64..d.t.attr_count(n) {
+        let name = std.text.from_utf8_lossy(d.t.atoms.text(d.t.attr_at(n, i).0))
+        if !" $names".contains(" $name ") && d.may_lend(n, name, "") { out.push(name) }
+    }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let _ = g.turn(n)
+    for name in out { g.v.w.now.drop_attr(n, name) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+}
+pub fn Gauge.join(mut g: Gauge, mut d: owl.world.nodes.Desk, host: u32, root: u32, by_hand: bool) {
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let _ = g.turn(host)
+    if g.v.w.now.join_shadow(host, root, by_hand) { g.s.has_host(host) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+}
+pub fn Gauge.drop(mut g: Gauge, number: u32) { g.v.w.now.drop_sheet(number) }
+
+/// Moves the content of an element, that of `<html>` for the window. Gives where it is then.
+pub fn Gauge.scroll(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, x: f64, y: f64) -> (f64, f64) needs { looks.letters.Letters } {
+    // Others are near the window then.
+    g.looked = 0
+    if n.to_u64() >= d.t.nodes.len() || !d.t.is_element(n) { return (0.0, 0.0) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let at = if g.turn(n) { g.v.w.now.set_scroll(n, x, y) } else { (0.0, 0.0) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    at
+}
+/// Pictures whose file has to say how large they are, down to this line of the window: address, what it counts from, and its atom. Nothing when
+/// nothing was added since the last time and it is not to look `again`.
+pub fn Gauge.missing(mut g: Gauge, mut d: owl.world.nodes.Desk, down: f64, again: bool) -> Vec<(Vec<u8>, Vec<u8>, u32)> needs { looks.letters.Letters } {
+    let out: Vec<(Vec<u8>, Vec<u8>, u32)> = []
+    let is_page = g.doc == looks.tree.PAGE
+    if is_page && !again && g.v.w.now.wanted.len() == g.looked { return out }
+    if is_page { g.looked = g.v.w.now.wanted.len() }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let all: Vec<(u32, u32)> = []
+    for b in g.v.w.now.boxes { if b.kind == .Picture && b.node != 0 { let v = g.v.w.now.views[b.data.to_u64()]; if v.waits && v.address != 0 { all.push((b.node, v.address)) } } }
+    let had: std.Map<u32, bool> = std.Map.new()
+    for (n, a) in all {
+        if had.contains(a) { continue }
+        let .Some(z) = g.v.w.now.box(n) else { continue }
+        let .Some(r) = g.v.w.now.rect(n) else { continue }
+        if (z.in_w >= 1.0 && z.in_h >= 1.0) || r.y0.to_f64() > down { continue }
+        had.insert(a, true)
+        let s = g.v.w.now.t.atoms.text(a)
+        out.push((looks.css.address_of(s).to_vec(), looks.css.sheet_of(s).to_vec(), a))
+    }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    out
+}
+pub fn Gauge.know(mut g: Gauge, d: owl.world.nodes.Desk, a: u32, w: u32, h: u32) { if a.to_u64() < d.t.atoms.len() && w <= 100_000 && h <= 100_000 { g.v.w.now.know_size(a, w, h) } }
+/// What a script asks for. `what`: 0 `offset*` and `client*`, 1 the frame, 2 the frames of all its pieces, 3 its content for scrolling,
+/// 4 the element at a point of the window of this document. Nothing: it has no box.
+pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x: f64, y: f64) -> Vec<f64> needs { looks.letters.Letters } {
+    if n.to_u64() >= d.t.nodes.len() || (what != 4 && !d.t.is_element(n)) { return [] }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    if !g.turn(n) { std.mem.swap(mut d.t, mut g.v.w.now.t); return [] }
+    let out: Vec<f64> = match what {
+        0 => if g.v.w.now.box(n) is .Some(b) { [b.x, b.y, b.w, b.h, b.left, b.top, b.in_w, b.in_h, b.parent.to_f64()] } else { [] }
+        1 => if g.v.w.now.rect(n) is .Some(r) { [r.x0.to_f64(), r.y0.to_f64(), r.w().to_f64(), r.h().to_f64()] } else { [] }
+        2 => {
+            let all: Vec<looks.geom.Rect> = []
+            g.v.w.now.frames(n, mut all)
+            let l: Vec<f64> = []
+            for r in all { l.push(r.x0.to_f64()); l.push(r.y0.to_f64()); l.push(r.w().to_f64()); l.push(r.h().to_f64()) }
+            l
+        }
+        3 => { let s = g.v.w.now.scroll(n); [s.w, s.h] }
+        _ => [g.v.w.now.at(x.to_f32(), y.to_f32()).to_f64()]
+    }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    out
+}
+/// A property as `getComputedStyle` gives it.
+pub fn Gauge.style(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, part: u32, name: str) -> Option<str> needs { looks.letters.Letters } {
+    if n.to_u64() >= d.t.nodes.len() || !d.t.is_element(n) || part > 3 { return .None }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    let out = ""
+    let good = g.turn(n) && g.v.w.now.style_text(n, part.to_u8(), name, mut out)
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    if good { .Some(out) } else { .None }
+}
+/// The page has its nodes again as they were.
+pub fn end(mut d: owl.world.nodes.Desk, mut g: Gauge) {
+    d.watched = false
+    d.fresh = []
+    owl.world.still.end(mut d, mut g.s)
+}

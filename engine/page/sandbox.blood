@@ -1,0 +1,118 @@
+/// Closes the page process in before it reads anything of a stranger. `sandbox_init` is marked as outdated by Apple and its profiles
+/// are not documented, but Chrome and Safari use the same mechanism.
+///
+/// Memory that was written can never be run: the signature sees to that (hardened runtime, see build.py), and no rule here allows it.
+///
+/// The process may read the libraries of the system and talk to the one that started it, through the pipes that it already has.
+/// No network, no files of the person, no writing, no programs, no other processes. All that it wants from the network, it has to ask for.
+namespace owl.world.sandbox
+
+/// Page: with scripts of strangers. Card: such a page that draws in 3D. Draw: it draws a picture of a page and runs nothing of it, see `still.blood`.
+pub enum Kind { Page, Card(str), Draw }
+/// `more`: what stands behind `--page` or `--check-sandbox`.
+pub fn kind_of(more: [str]) -> Kind {
+    if more.len == 0 { .Page } else if more[0] == "--draw" { .Draw } else if more[0] == "--with-card" { .Card(if more.len > 1 { more[1].clone() } else { "" }) } else { .Page }
+}
+
+/// Why it is not closed in. Empty: it is.
+///
+/// Draw: the rules of a page without the library for canvases, as the points of a canvas come with the page.
+///
+/// Card: the page may also use the driver of the graphics card, and Metal may ask the one service that compiles shaders:
+/// stage/NOTES.md tells what that means. The rules are the same as in stage/program/sandbox.rs.
+pub fn close(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
+    let e: [u64; 1] = [0]
+    // What is denied by name is not covered by `deny default`: other programs and their arguments, numbers of this computer, shared memory.
+    let rules = "(version 1)(deny default)(deny process-info* ipc-sysv* ipc-posix* nvram* sysctl* iokit-get-properties system-info)(allow file-read-metadata (subpath \"/System\") (subpath \"/usr/lib\"))(allow file-read* (literal \"/\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/usr/lib\") (subpath \"/usr/share/icu\") (subpath \"/usr/share/zoneinfo\") (subpath \"/private/var/db/timezone\") (subpath \"/private/var/db/dyld\") (literal \"/dev/urandom\") (literal \"/dev/random\"))(allow file-map-executable (subpath \"/System/Library\") (subpath \"/usr/lib\"))(allow sysctl-read (sysctl-name-prefix \"hw.\") (sysctl-name-prefix \"machdep.cpu.\") (sysctl-name-prefix \"kern.os\") (sysctl-name \"kern.version\" \"kern.bootargs\" \"kern.maxfilesperproc\" \"kern.secure_kernel\" \"kern.usrstack64\" \"vm.footprint_suspend\" \"security.mac.lockdown_mode_state\"))(allow process-info* (target self))(allow signal (target self))"
+    let library = owl.world.stage.place()
+    if !library.is_empty() && !(kind is .Draw) { rules.push("(allow file-read* file-map-executable (literal \"$library\"))") }
+    if kind is .Card(name) {
+        // Metal and ANGLE ask what program they are in, and end it when they cannot see its folder. Of the folders above only that they are there.
+        let at = owl.world.stage.program()
+        let folder = at[0..at.rfind("/") ?? 0].clone()
+        rules.push("(allow file-read* (literal \"$at\") (literal \"$folder\"))(allow file-read-metadata (literal \"/var\") (literal \"/tmp\") (literal \"/etc\")")
+        loop {
+            let i = folder.rfind("/") ?? 0
+            if i == 0 { break }
+            folder = folder[0..i].clone()
+            rules.push(" (literal \"$folder\")")
+        }
+        rules.push(")")
+        let store = owl.world.stage.shaders(name)
+        if !store.is_empty() { rules.push("(allow file-read* file-write* file-issue-extension (subpath \"$store\"))") }
+        rules.push("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\"))(allow iokit-get-properties (iokit-property \"IOClassNameOverride\" \"SafeEjectRequested\" \"MetalPluginName\" \"MetalPluginClassName\" \"AAPL,slot-name\" \"model\" \"vendor-id\" \"gpu-core-count\" \"GPUConfigurationVariable\"))(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\"))")
+    }
+    provide { std.mem.Arena } {
+    let profile = std.ffi.CStr.from_str(rules) catch { _ => return "the rules of the sandbox are no text" }
+    if owl.world.frame.Sys.sandbox(profile, 0, mut e) == 0 { return "" }
+    }
+    "the sandbox did not start"
+}
+
+pub extern service Tries {
+    fn open(path: std.ffi.CStr, flags: i32, mode: i32) -> i32 = "open"
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn bind(fd: i32, @ptr address: [u8], n: u32) -> i32 = "bind"
+    fn connect(fd: i32, @ptr address: [u8], n: u32) -> i32 = "connect"
+    fn look_up(name: std.ffi.CStr, service: std.ffi.CStr, hints: u64, @ptr mut out: [u64]) -> i32 = "getaddrinfo"
+    fn start(@ptr mut pid: [i32], path: std.ffi.CStr, actions: u64, more: u64, @ptr args: [u64], env: u64) -> i32 = "posix_spawn"
+    fn memory(at: u64, n: u64, may: i32, kind: i32, fd: i32, from: i64) -> u64 = "mmap"
+    fn change(at: u64, n: u64, may: i32) -> i32 = "mprotect"
+    fn copy(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn fresh(at: u64, n: u64) = "sys_icache_invalidate"
+    fn sort(what: u64, n: u64, size: u64, by: u64) = "qsort"
+    fn twin() -> i32 = "fork"
+    fn wait(pid: i32, @ptr mut how: [i32], more: i32) -> i32 = "waitpid"
+    fn leave(code: i32) = "_exit"
+}
+const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+/// Can memory be written and then run? This is what an attacker wants who has found a fault in JavaScriptCore. A twin of this process tries it,
+/// closed in as a page is, because macOS ends the one that does it. To be asked before this process is closed in itself.
+pub fn runs_written(kind: Kind) -> bool needs { Tries, owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
+    let pid = Tries.twin()
+    if pid == 0 {
+        if !close(kind).is_empty() { Tries.leave(0) }
+        // 0x1002: memory of its own, from no file. 3: to read and write, 5: to read and run, 7: all. 0x800: the kind for a JIT.
+        if Tries.memory(0, 16384, 7, 0x1002, -1, 0) != NOWHERE || Tries.memory(0, 16384, 7, 0x1802, -1, 0) != NOWHERE { Tries.leave(0) }
+        let at = Tries.memory(0, 32768, 3, 0x1002, -1, 0)
+        // "Give back 0", as a function that compares for `qsort`, which calls an address for us.
+        let code: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]
+        let _ = Tries.copy(at, code, 8)
+        if Tries.change(at, 16384, 5) != 0 { Tries.leave(1) }
+        Tries.fresh(at, 8)
+        Tries.sort(at + 16384, 2, 4, at)
+        Tries.leave(0)
+    }
+    let how: [i32; 1] = [0]
+    // 0: it came through. Anything else is a refusal, or its end.
+    pid < 0 || Tries.wait(pid, mut how, 0) != pid || how[0] == 0
+}
+fn yes(ok: bool) -> str { if ok { "yes" } else { "no" } }
+/// What is still possible, for the test. All of these should be `no`. `home`: the folder of the person.
+pub fn check(home: str) -> str needs { Tries, owl.world.stage.Load, owl.world.frame.Sys } {
+    provide { std.mem.Arena } {
+        let folder = std.ffi.CStr.from_str(home) catch { _ => c"/Users" }
+        let file = std.ffi.CStr.from_str("$home/.zshrc") catch { _ => c"/Users" }
+        let any: [u8; 16] = [16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        let far: [u8; 16] = [16, 2, 1, 187, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        let found: [u64; 1] = [0]
+        let pid: [i32; 1] = [0]
+        let none: [u64; 1] = [0]
+        let all: Vec<(str, bool)> = [
+            ("read the home folder", Tries.open(folder, 0, 0) >= 0), ("read a settings file", Tries.open(file, 0, 0) >= 0), ("read the hosts file", Tries.open(c"/etc/hosts", 0, 0) >= 0),
+            // 0x201: to write, and to make it if it is not there.
+            ("write a file", Tries.open(c"/tmp/owl-world-check", 0x201, 384) >= 0), ("listen", Tries.bind(Tries.socket(2, 1, 0), any, 16) == 0),
+            ("connect", Tries.connect(Tries.socket(2, 1, 0), far, 16) == 0), ("look up a name", Tries.look_up(c"example.com", c"80", 0, mut found) == 0),
+            ("start a program", Tries.start(mut pid, c"/usr/bin/true", 0, 0, none, 0) == 0),
+        ]
+        let own = owl.world.stage.place()
+        let other = std.ffi.CStr.from_str("${own[0..own.rfind("/") ?? 0]}/other.dylib") catch { _ => c"/other.dylib" }
+        // First the other one: the system could take one that is loaded for it.
+        all.push(("load another library beside it", owl.world.stage.Load.open(other, 2) != 0))
+        let out = ""
+        for x in all { out.push("${if out.is_empty() { "" } else { ", " }}${x.0}: ${yes(x.1)}") }
+        let it = std.ffi.CStr.from_str(own) catch { _ => c"/none" }
+        out.push("; the library for canvases: ${if owl.world.stage.Load.open(it, 2) != 0 { "loads" } else { "does not load" }}")
+        out
+    }
+}

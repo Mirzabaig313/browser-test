@@ -1,0 +1,109 @@
+namespace owl.world.tests
+
+fn names(s: str) -> str {
+    let out = ""
+    let b: [u8] = s
+    for f in owl.world.scan.scan(b, true) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(match f.kind { .Name => std.text.from_utf8_lossy(b[f.from..f.to]), .With => "with", .Call => "call", .Meta => "meta" })
+    }
+    out
+}
+test "finds modules" {
+    assert names("import a from 'a';import{b as c}from\"b\";import*as d from'd';import 'e'\nexport*from'f';export{g}from'g';export * as h from 'h'") == "'a' \"b\" 'd' 'e' 'f' 'g' 'h'"
+    assert names("import x, { default as y } from './x.js' with { type: 'json' };") == "'./x.js' with"
+    assert names("const m = await import('./a.js'); import.meta.url") == "call meta"
+    assert names("const from=1;export{from};export{from as default};import{from as q}from 'q'") == "'q'"
+    assert names("export { a, b };\nfoo('from', \"x\"); import('y')") == "call"
+}
+test "leaves the rest" {
+    let not = "'import \"a\"'; `import \"b\" \x24{ `import(\"c\")` } import \"d\"`; // import 'e'\n/* import 'f' */"
+    assert names(not) == ""
+    for s in ["x = /import 'a'/; y = a / 2; z = b / import('c') / 3", "if (x) /'/.test(y); import('a')", "a = {} / 1; b = '/'; import('a')", "function f() {} /'/.test(y); import('a')",
+        "f(a)/2+'/'; g[1]/2+\"/\"; import('a')", "return{a:1}/2; import('a')"] { assert names(s) == "call" }
+    assert names("class A { import(a, b = import('x')) { return import(a) } static import() {} }") == "call call"
+    assert names("obj.import('a'); obj.import; ({ import: 1 })") == ""
+    assert names("x = `\x24{ {a:1}.a }'`; import 'b'") == "'b'"
+    assert names("x = a ? /[/']/ : `\\``; import 'b'") == "'b'"
+}
+fn small(s: str) -> str {
+    let .Some(b) = owl.world.scan.narrow(s) else { return "none" }
+    let out: Vec<u8> = []
+    for c in b { owl.world.jsc.push_letter(mut out, c.to_u32()) }
+    std.text.from_utf8_lossy(out)
+}
+test "narrows" {
+    assert small("a='é'") == "a='é'"
+    assert small("a='é…'+`…\x24{b}…`+/[…]/.test('😀')") == "a='é\\u2026'+`\\u2026\x24{b}\\u2026`+/[\\u2026]/.test('\\ud83d\\ude00')"
+    assert small("a='\\\\…'") == "a='\\\\\\u2026'"
+    // A function can ask how a template is written, a name is no text, and the sign at the beginning of a file is a space.
+    for s in ["css`…`", "f(a)`x\x24{1}…`", "…=1", "// …", "'\\…'", "'\u{2028}'", "\u{feff}a='x'"] { assert small(s) == "none" }
+}
+test "a script is read whole only when a bracket can follow import" {
+    for s in ["import(a)", "x=import (a)", "import\n\t(a)", "import/* b */(a)", "import // b\n(a)", "'!important';import(a)"] { assert owl.world.scan.scan(s, false).len() == 1 }
+    for s in ["'!important'", "importance(a)", "x.import(a)", "'import(a)'", "import", "import ", "a.b={import:1}"] { assert owl.world.scan.scan(s, false).len() == 0 }
+}
+test "narrow reads up to the last large letter" {
+    assert small("'…'; a = `b`") == "'\\u2026'; a = `b`"
+    assert small("`a\x24{'…'}b`;'\\\\…'") == "`a\x24{'\\u2026'}b`;'\\\\\\u2026'"
+    assert small("'é\\\\\\…'") == "none"
+}
+test "import maps" {
+    provide { owl.world.url.Names } {
+    let m = owl.world.maps.ImportMap {}
+    m.add("{\"imports\":{\"vue\":\"/v/vue.js\",\"lib/\":\"./lib/\",\"no\":null,\"three\":\"https://c.example/three.js\",\"three/addons/\":\"https://c.example/jsm/\"},\"scopes\":{\"/old/\":{\"vue\":\"/v/old.js\"}}}", "https://a.example/x/p.html")?
+    m = std.json.decode<owl.world.maps.ImportMap>(std.json.encode(m))?
+    assert m.resolve("vue", "https://a.example/m.js")? == "https://a.example/v/vue.js"
+    assert m.resolve("vue", "https://a.example/old/m.js")? == "https://a.example/v/old.js"
+    assert m.resolve("lib/a.js", "https://b.example/")? == "https://a.example/x/lib/a.js"
+    assert m.resolve("three/addons/a.js", "https://b.example/")? == "https://c.example/jsm/a.js"
+    assert m.resolve("./b.js", "https://a.example/d/a.js")? == "https://a.example/d/b.js"
+    assert m.resolve("data:text/javascript,let a = {}", "https://a.example/")? == "data:text/javascript,let%20a%20=%20%7B%7D"
+        for s in ["no", "react", "lib/../../a.js"] {
+        assert (try { m.resolve(s, "https://a.example/")? } catch { owl.world.maps.Unknown { .. } => "refused" }) == "refused"
+    }
+    }
+}
+test "rewrites on the same line" {
+    provide { owl.world.url.Names } {
+    let s = "import {\n a\n} from './a.js' with {\n type: 'json' };\nimport.meta.url;import('b')"
+    let r = owl.world.scan.rewrite(s, owl.world.scan.scan(s, true), "https://a.example/m/x.js", owl.world.maps.ImportMap {})?
+    assert std.text.from_utf8_lossy(r.code ?? []) == "import {\n a\n} from \"https://a.example/m/a.js#owl:json\" \n;\n__owl_meta(\"https://a.example/m/x.js\").url;__owl_import(\"https://a.example/m/x.js\",'b')"
+    assert r.needs.len() == 1 && r.needs[0] == "https://a.example/m/a.js#owl:json"
+    let odd = "import './a.js' with { kind: 'json' }"
+    assert (try { owl.world.scan.rewrite(odd, owl.world.scan.scan(odd, true), "https://a.example/", owl.world.maps.ImportMap {})?.needs[0] } catch { owl.world.maps.Unknown { .. } => "refused" }) == "refused"
+    }
+}
+fn sheet(s: str) -> str {
+    let w: Vec<u16> = []
+    marrow.push_wide(mut w, s)
+    let out = ""
+    for n in owl.world.natives.rules_in(w) { out.push("$n ") }
+    out
+}
+test "rules of a sheet" {
+    assert sheet("@import 'a;';a{b:c}@media x{d{e:'}'}f{g:h}}i{j:k") == "0 -1 12 13 13 14 18 19 19 27 42 43 43 44 48 48 "
+    assert sheet("a\\{{b:c}} d{}") == "0 3 7 8 8 -1 8 9 9 11 12 13 "
+}
+fn part(address: str, name: str, value: str) -> str needs { owl.world.url.Names } {
+    if owl.world.url.read(address, "") is .Some(u) { owl.world.url.put(u, name, value).href() } else { "none" }
+}
+test "parts of an address" {
+    provide { owl.world.url.Names } {
+    assert part("https://a.example/x?y#z", "protocol", "http") == "http://a.example/x?y#z"
+    assert part("https://a.example:80/", "protocol", "http") == "http://a.example/"
+    assert part("https://a.example/", "host", "b.example:8080/c") == "https://b.example:8080/"
+    assert part("https://a.example/", "port", "80a") == "https://a.example:80/"
+    assert part("https://a.example/", "username", "a b") == "https://a%20b@a.example/"
+    assert part("https://a.example/", "pathname", "../b/./c d") == "https://a.example/b/c%20d"
+    assert part("mailto:a", "pathname", "/b") == "mailto:a"
+    assert part("https://a.example/?a#b", "search", "") == "https://a.example/#b"
+    assert part("https://a.example/", "hash", "#x y") == "https://a.example/#x%20y"
+    }
+}
+test "encoding of a page" {
+    assert owl.world.page.encoding_of("<meta charset=\"koi8-r\">", "", true) == .Koi8R
+    assert owl.world.page.encoding_of("<meta charset=koi8-r>", "text/html; charset=Shift_JIS", true) == .ShiftJis
+    assert owl.world.page.encoding_of("<meta http-equiv=x content='text/html;charset=utf-16'>", "", true) == .Utf8
+    assert owl.world.page.encoding_of("<p>", "text/html", false) == .Windows1252
+}

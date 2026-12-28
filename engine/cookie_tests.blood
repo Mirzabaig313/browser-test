@@ -1,0 +1,112 @@
+namespace owl.cookie
+
+priv fn sent(j: Jar, url: str, now: i64) -> str {
+    let out = ""
+    for c in j.matching(owl.address.host_of(url), owl.address.path_of(url), url.starts_with("https:"), now) { out.push("${c.name}=${c.value};") }
+    out
+}
+
+priv fn put(mut j: Jar, url: str, line: str, now: i64) { j.store(owl.address.host_of(url), owl.address.path_of(url), url.starts_with("https:"), line, now) }
+
+test "dates as websites write them" {
+    assert date("Sun, 06 Nov 1994 08:49:37 GMT") == .Some(784_111_777)
+    assert date("Sunday, 06-Nov-94 08:49:37 GMT") == .Some(784_111_777)
+    assert date("Sun Nov  6 08:49:37 1994") == .Some(784_111_777)
+    assert date("6 november 1994 8:49:37") == .Some(784_111_777)
+    assert date("Thu, 01-Jan-1970 00:00:00 GMT") == .Some(0)
+    assert date("Tue, 19 Jan 2038 03:14:07 GMT") == .Some(2_147_483_647)
+    for bad in ["", "tomorrow", "31 Feb 2030 00:00:00", "1 Jan 2030", "1 Jan 2030 25:00:00", "Sun, 06 Nov 1994", "1 Jan 1500 00:00:00"] { assert date(bad) == .None }
+}
+
+test "how long a cookie lasts" {
+    let a = "https://a.example/"
+    let j = Jar {}
+    put(mut j, a, "s=1", 100)
+    put(mut j, a, "m=1; Max-Age=50; Expires=Thu, 01 Jan 1970 00:00:00 GMT", 100)
+    put(mut j, a, "e=1; Expires=Thu, 01 Jan 1970 00:03:20 GMT", 100)
+    put(mut j, a, "x=1; Max-Age=99999999999999999999999", 100)
+    assert j.kept[3].until == .Some(100 + LONGEST)
+    assert sent(j, a, 149) == "s=1;m=1;e=1;x=1;" && sent(j, a, 150) == "s=1;e=1;x=1;" && sent(j, a, 200) == "s=1;x=1;"
+    put(mut j, a, "s=2", 100)
+    assert sent(j, a, 200) == "s=2;x=1;"
+    put(mut j, a, "s=; Max-Age=0", 100)
+    put(mut j, a, "x=; Max-Age=-1", 100)
+    assert sent(j, a, 100) == "m=1;e=1;"
+}
+
+test "the longest path comes first, and folders are whole" {
+    let j = Jar {}
+    put(mut j, "https://a.example/one/two/page?x=/y", "deep=1", 1)
+    put(mut j, "https://a.example/", "top=1", 1)
+    put(mut j, "https://a.example/", "one=1; Path=/one", 1)
+    assert sent(j, "https://a.example/one/two/", 2) == "deep=1;one=1;top=1;"
+    assert sent(j, "https://a.example/one", 2) == "one=1;top=1;" && sent(j, "https://a.example/onetwo", 2) == "top=1;"
+}
+
+test "what is not allowed is left out" {
+    let j = Jar {}
+    for line in ["", "=", "; Secure", "=__Host-a=1", "=a=b", "==c", "__SECURE-a", "__Http-a=1; Secure", "__Host-Http-a=1; Secure; Path=/", "a=1\nb=2", "a=1; Domain=other.example", "a=1; Domain=example", "a=1; Domain=xa.example", "a=1; SameSite=None", "__Secure-a=1", "__Host-a=1; Secure", "__Host-a=1; Secure; Path=/; Domain=a.example"] { put(mut j, "https://a.example/", line, 1) }
+    put(mut j, "http://a.example/", "a=1; Secure", 1)
+    put(mut j, "https://127.0.0.1/", "a=1; Domain=0.0.1", 1)
+    put(mut j, "https://a.example/", "big=${std.text.from_utf8_lossy(Vec.filled<u8>(4096, 'x'))}", 1)
+    assert j.kept.len() == 0
+    put(mut j, "https://a.example/", "__Host-a=1; Secure; Path=/", 1)
+    assert sent(j, "https://a.example/", 2) == "__Host-a=1;" && sent(j, "https://b.a.example/", 2) == ""
+}
+
+test "names as browsers take them" {
+    let j = Jar {}
+    for line in ["novalue", "a b=1", "@c=2", "ü=3", "__Http-d=4; Secure; HttpOnly"] { put(mut j, "https://a.example/", line, 1) }
+    assert sent(j, "https://a.example/", 2) == "=novalue;a b=1;@c=2;ü=3;__Http-d=4;"
+    put(mut j, "https://a.example/", "=other", 3)
+    assert sent(j, "https://a.example/", 4).starts_with("=other;a b=1;")
+}
+
+test "an empty domain at the end means only this name" {
+    let j = Jar {}
+    put(mut j, "https://evil.github.io/", "a=1; Domain=github.io; Domain=", 1)
+    assert sent(j, "https://evil.github.io/", 2) == "a=1;" && sent(j, "https://github.io/", 2) == "" && sent(j, "https://x.evil.github.io/", 2) == "" && sent(j, "https://other.github.io/", 2) == ""
+}
+
+test "nobody sets cookies for strangers" {
+    let j = Jar {}
+    for end in ["; Domain=github.io", "; Domain=.github.io"] { put(mut j, "https://evil.github.io/", "a=1$end", 1) }
+    put(mut j, "https://evil.co.uk/", "a=1; Domain=co.uk", 1)
+    put(mut j, "https://evil.adv.br/", "a=1; Domain=adv.br", 1)
+    put(mut j, "https://evil.s3.amazonaws.com/", "a=1; Domain=amazonaws.com", 1)
+    put(mut j, "https://evil.co.uk./", "a=1; Domain=co.uk.", 1)
+    assert j.kept.len() == 0
+    // Such an ending can be a site itself.
+    put(mut j, "https://github.io/", "own=1; Domain=github.io", 1)
+    assert sent(j, "https://github.io/", 2) == "own=1;" && sent(j, "https://me.github.io/", 2) == ""
+    put(mut j, "https://www.example.co.uk/", "wide=1; Domain=example.co.uk", 1)
+    assert sent(j, "https://shop.example.co.uk/", 2) == "wide=1;"
+}
+
+test "a page without TLS cannot touch a secure cookie" {
+    let j = Jar {}
+    put(mut j, "https://a.example/", "id=1; Secure; Domain=a.example", 1)
+    put(mut j, "http://a.example/", "id=2", 1)
+    put(mut j, "http://b.a.example/", "id=3", 1)
+    assert sent(j, "https://a.example/", 2) == "id=1;" && sent(j, "https://b.a.example/", 2) == "id=1;" && sent(j, "http://a.example/", 2) == ""
+}
+
+test "there is not room for everything" {
+    let j = Jar {}
+    put(mut j, "https://a.example/", "keep=1; Secure", 1)
+    for i in 0..190 { put(mut j, "https://a.example/", "c$i=1", 1) }
+    assert j.kept.len() == 180 && sent(j, "https://a.example/", 2).starts_with("keep=1;c11=1;")
+    for i in 0..3400 { put(mut j, "http://h$i.example/", "a=1", 1) }
+    assert j.kept.len() == 3300 && sent(j, "https://a.example/", 2) == "keep=1;"
+}
+
+test "one website with many names cannot push out others" {
+    let j = Jar {}
+    put(mut j, "http://bank.example/", "plain=1", 1)
+    put(mut j, "https://shop.example/", "safe=1; Secure", 1)
+    for h in 0..20 { for i in 0..175 { put(mut j, "https://h$h.evil.example/", "c$i=1; Secure", 1) } }
+    assert j.kept.len() == 182 && j.dropped.len() == 3320
+    // Nor can one with many websites of its own: the largest gives way.
+    for h in 0..20 { for i in 0..175 { put(mut j, "https://evil$h.example/", "c$i=1; Secure", 1) } }
+    assert j.kept.len() == 3300 && sent(j, "http://bank.example/", 2) == "plain=1;" && sent(j, "https://shop.example/", 2) == "safe=1;"
+}

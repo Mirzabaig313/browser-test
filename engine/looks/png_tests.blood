@@ -1,0 +1,88 @@
+/// The PNG writer: what it packs must come out again.
+namespace looks.png_tests
+
+fn number(b: [u8], at: u64) -> u64 { b[at].to_u64() << 24 | b[at + 1].to_u64() << 16 | b[at + 2].to_u64() << 8 | b[at + 3].to_u64() }
+
+/// Reads a file of the writer: the three bytes of all points. None if anything in it is wrong.
+fn read(file: [u8], w: u64, h: u64) -> Option<Vec<u8>> {
+    let packed: Vec<u8> = []
+    let at: u64 = 8
+    let is_whole = false
+    while at + 12 <= file.len() {
+        let n = number(file, at)
+        if std.hash.crc32(file[at + 4..at + 8 + n]).to_u64() != number(file, at + 8 + n) { return .None }
+        if file[at + 4..at + 8] == b"IDAT" { packed.push_bytes(file[at + 8..at + 8 + n]) }
+        if file[at + 4..at + 8] == b"IEND" { is_whole = true }
+        at += 12 + n
+    }
+    if !is_whole || at != file.len() { return .None }
+    let raw = try { std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options.default())? } catch { _ => return .None }
+    if raw.len() != (w * 3 + 1) * h { return .None }
+    let out: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w * 3 {
+            let v = raw[y * (w * 3 + 1) + 1 + x].to_u32()
+            let left: u32 = if x < 3 { 0 } else { out[out.len() - 3].to_u32() }
+            let up: u32 = if y == 0 { 0 } else { out[out.len() - w * 3].to_u32() }
+            let more: u32 = match raw[y * (w * 3 + 1)] { 0 => 0, 1 => left, 2 => up, _ => return .None }
+            out.push((v + more).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+fn comes_back(w: u64, h: u64, points: [u32], rows: u64) -> bool {
+    let .Some(p) = looks.png.Writer.start(w, h) else { return false }
+    let y: u64 = 0
+    while y < h { let end = std.num.min(y + rows, h); p.add(points[y * w..end * w]); y = end }
+    let .Some(got) = read(p.out, w, h) else { return false }
+    for i in 0..w * h {
+        if got[i * 3] != points[i].to_u8() || got[i * 3 + 1] != (points[i] >> 8).to_u8() || got[i * 3 + 2] != (points[i] >> 16).to_u8() { return false }
+    }
+    true
+}
+
+test "one colour, stripes and noise come back" {
+    let plain: Vec<u32> = Vec.filled(300 * 400, 0xff336699)
+    assert comes_back(300, 400, plain, 64)
+    let mixed: Vec<u32> = []
+    let state: u64 = 1
+    for i in 0u64..300 * 400 {
+        state = (state * 48271) % 2147483647
+        mixed.push(if i / 300 < 150 { ((i % 300) * 3).to_u32() } else if i / 300 < 300 { state.to_u32() } else { ((i / 7) % 5 * 50).to_u32() })
+    }
+    assert comes_back(300, 400, mixed, 64)
+    assert comes_back(300, 400, mixed, 1)
+    assert comes_back(1, 1, [77], 1)
+}
+
+test "very rare signs beside very common ones come back" {
+    let points: Vec<u32> = []
+    let state: u64 = 1
+    for k in 0u64..17 { for _ in 0u64..1u64 << k { points.push((k * 13 % 17 * 0x010101).to_u32()) } }
+    // Mixed, so that nothing repeats.
+    for i in 0..points.len() {
+        state = (state * 48271) % 2147483647
+        let j = state % points.len()
+        let (a, b) = (points[i], points[j])
+        points[i] = b
+        points[j] = a
+    }
+    points.truncate(131070)
+    assert comes_back(131070, 1, points, 1)
+    assert comes_back(655, 200, points, 64)
+}
+
+test "any points come back" (seed: u64, mut t: std.Tape) {
+    let (w, h, colors) = (1 + t.pick(40), 1 + t.pick(60), 1 + t.pick(300))
+    let points: Vec<u32> = []
+    while points.len() < w * h {
+        if points.len() > 0 && t.pick(3) == 0 {
+            let from = t.pick(points.len())
+            for i in 0..t.pick(300) { if points.len() < w * h { points.push(points[from + i]) } }
+        } else {
+            points.push((t.pick(colors) * 77777).to_u32())
+        }
+    }
+    assert comes_back(w, h, points, 1 + t.pick(20))
+}

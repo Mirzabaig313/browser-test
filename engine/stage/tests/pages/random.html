@@ -1,0 +1,68 @@
+<canvas id="c" width="64" height="64"></canvas>
+<script src="check.js"></script>
+<script type="module">
+// Passes, copies and writes in a random order, and what is in every texture afterwards. The program runs this page twice, with
+// and without the saving of memory for attachments (OWL_STAGE_PLAIN), and the answers must be the same. See lean.rs.
+const start = 1, skip = new Set([]); let seed = start; const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+const a = await navigator.gpu.requestAdapter(), d = await a.requestDevice(), format = 'rgba8unorm', U = GPUTextureUsage, B = GPUBufferUsage;
+let faults = 0; d.addEventListener('uncapturederror', () => faults++);
+const m = d.createShaderModule({ code: `
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>; @group(0) @binding(1) var<storage> s: array<vec4f, 2>; @group(0) @binding(2) var t: texture_2d<f32>;
+@vertex fn v(@builtin(vertex_index) i: u32, @location(0) o: vec2f) -> @builtin(position) vec4f { let p = array(vec2f(-.7,-.7), vec2f(.7,-.6), vec2f(.1,.8)); return vec4f(p[i] + o * .3 + u[1].xy * .3, u[1].z, 1); }
+@fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(u[0].rgb * .5 + s[0].rgb * .3 + textureLoad(t, vec2u(p.xy), 0).rgb * .2, 1); }` });
+const change = d.createShaderModule({ code: `@group(0) @binding(0) var<storage, read_write> s: array<vec4f, 2>; @compute @workgroup_size(1) fn c() { s[0] = fract(s[0] * 1.7 + vec4f(.13, .37, .59, 0)); }` });
+const layout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: 3, buffer: {} }, { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: 2, texture: {} }] });
+const pl = d.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex = { module: m, buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] };
+const draw = d.createRenderPipeline({ layout: pl, vertex, fragment: { module: m, targets: [{ format }] }, multisample: { count: 4 }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } });
+const compute = d.createComputePipeline({ layout: 'auto', compute: { module: change } });
+const size = [32, 32], tex = (usage, sampleCount = 1, f = format) => d.createTexture({ size, format: f, sampleCount, usage });
+const N = 3;
+const ms = Array.from({ length: N }, () => tex(U.RENDER_ATTACHMENT | U.COPY_SRC | U.COPY_DST, 4)), zs = Array.from({ length: N }, () => tex(U.RENDER_ATTACHMENT, 4, 'depth24plus')), flat = Array.from({ length: N + 1 }, () => tex(U.RENDER_ATTACHMENT | U.COPY_SRC | U.COPY_DST | U.TEXTURE_BINDING));
+const buf = (usage) => Array.from({ length: N }, () => d.createBuffer({ size: 32, usage: usage | B.COPY_DST | B.COPY_SRC })), us = buf(B.UNIFORM), ss = buf(B.STORAGE), vs = buf(B.VERTEX);
+const num = () => rnd(256) / 255, fill = (b) => d.queue.writeBuffer(b, 0, new Float32Array(Array.from({ length: 8 }, num)));
+[...us, ...ss, ...vs].forEach(fill);
+const group = (u, s, t) => d.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: us[u] } }, { binding: 1, resource: { buffer: ss[s] } }, { binding: 2, resource: flat[t].createView() }] });
+const cgs = ss.map((b) => d.createBindGroup({ layout: compute.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: b } }] }));
+// wgpu 31 looks for thrown away contents when commands are recorded, not when they are sent: so what throws away is sent at once.
+let thrown = false; const discard = (x) => { thrown ||= x; return x ? 'discard' : 'store'; };
+const op = {
+  pass(e) {
+    const c = rnd(N), z = rnd(4) ? c : rnd(N), to = rnd(N), load = rnd(5) === 0, from = (to + 1 + rnd(N - 1)) % N;
+    const p = e.beginRenderPass({ colorAttachments: [{ view: ms[c].createView(), resolveTarget: rnd(5) ? flat[to].createView() : undefined, loadOp: load ? 'load' : 'clear', storeOp: discard(rnd(6) === 0), clearValue: [num(), num(), num(), 1] }],
+      depthStencilAttachment: { view: zs[z].createView(), depthLoadOp: rnd(6) ? 'clear' : 'load', depthClearValue: .5 + num() / 2, depthStoreOp: discard(rnd(4) === 0) } });
+    const n = rnd(4), use = () => { for (let i = 0; i < n; i++) { q.setPipeline(draw); q.setBindGroup(0, group(rnd(N), rnd(N), from)); q.setVertexBuffer(0, vs[rnd(N)]); q.draw(3); } }; let q = p;
+    if (rnd(4) === 0) { q = d.createRenderBundleEncoder({ colorFormats: [format], depthStencilFormat: 'depth24plus', sampleCount: 4 }); use(); p.executeBundles([q.finish()]); } else use();
+    p.end();
+  },
+  compute(e) { const p = e.beginComputePass(); p.setPipeline(compute); p.setBindGroup(0, cgs[rnd(N)]); p.dispatchWorkgroups(1); p.end(); },
+  copy(e) { const x = rnd(N), y = (x + 1) % N, l = rnd(3) ? flat : ms; e.copyTextureToTexture({ texture: l[x] }, { texture: l[y] }, size); },
+  move(e) { const x = rnd(N); e.copyBufferToBuffer(us[x], 0, us[(x + 1) % N], 0, 16); },
+};
+const kinds = ['pass', 'pass', 'pass', 'pass', 'compute', 'copy', 'move'];
+const sum = async () => {
+  // Every texture with samples is loaded once more, and resolved.
+  const r = d.createBuffer({ size: 256 * 32 * N * 2, usage: B.COPY_DST | B.MAP_READ }), e = d.createCommandEncoder();
+  flat.slice(0, N).forEach((t, i) => e.copyTextureToBuffer({ texture: t }, { buffer: r, offset: i * 8192, bytesPerRow: 256 }, size));
+  ms.forEach((t, i) => { const p = e.beginRenderPass({ colorAttachments: [{ view: t.createView(), resolveTarget: flat[N].createView(), loadOp: 'load', storeOp: 'store' }] }); p.end(); e.copyTextureToBuffer({ texture: flat[N] }, { buffer: r, offset: (N + i) * 8192, bytesPerRow: 256 }, size); });
+  d.queue.submit([e.finish()]); await r.mapAsync(GPUMapMode.READ);
+  const w = new Uint8Array(r.getMappedRange()); const out = []; for (let i = 0; i < N * 2; i++) { let h = 7; for (let y = 0; y < 32; y++) for (let x = 0; x < 128; x++) h = (Math.imul(h, 31) + w[i * 8192 + y * 256 + x]) >>> 0; out.push(h.toString(16)); } r.destroy(); return out.join(' ');
+};
+const sums = [], list = [];
+// Every step begins with its own number, so that steps can be left out (`skip`) to find the smallest set that shows a fault.
+for (let n = 0; n < 300; n++) {
+  seed = Math.imul(start + 1, n * 2654435 + 77) >>> 0; if (skip.has(n)) continue;
+  const w = rnd(15);
+  if (w < 2) fill([us, ss, vs][rnd(3)][rnd(N)]);
+  else if (w === 2) d.queue.writeTexture({ texture: flat[rnd(N)] }, new Uint8Array(4096).fill(rnd(256)), { bytesPerRow: 128 }, size);
+  else if (w === 3) await 0;
+  else if (w === 4) await new Promise((r) => setTimeout(r));
+  else if (w === 5) await d.queue.onSubmittedWorkDone();
+  else if (w === 6) { const i = rnd(N); vs[i].destroy(); vs[i] = d.createBuffer({ size: 32, usage: B.VERTEX | B.COPY_DST | B.COPY_SRC }); fill(vs[i]); }
+  else if (w === 7) { if (rnd(3) === 0) sums.push(await sum()); }
+  else { const e = d.createCommandEncoder(), n = 1 + rnd(3); for (let k = 0; k < n; k++) op[kinds[rnd(kinds.length)]](e); if (thrown) { list.push(e.finish()); d.queue.submit(list.splice(0)); thrown = false; } else if (rnd(5)) d.queue.submit([e.finish()]); else list.push(e.finish()); }
+  if (list.length && rnd(3) === 0) d.queue.submit(list.splice(0));
+}
+sums.push(await sum());
+check('it draws', new Set(sums.join(' ').split(' ')).size > 5); same('no faults besides the destroyed buffers', faults < 40, true);
+end(); globalThis.done.sums = sums;
+</script>

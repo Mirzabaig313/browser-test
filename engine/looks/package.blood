@@ -1,0 +1,9 @@
+Package {
+    name: "looks"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["owl_letters_*", "owl_pictures_*"]
+        common: Link { lib_dirs: ["letters/lib"], libs: ["owl_letters"] }
+    }
+}

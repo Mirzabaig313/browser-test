@@ -1,0 +1,871 @@
+/// `display: grid`, in the steps of the standard (css-grid-2, chapters 7, 8, 11 and 12).
+namespace looks.lay
+
+/// Kinds of the least and the most a track can be.
+const FIX: u8 = 0
+const BY_AUTO: u8 = 1
+const BY_MIN: u8 = 2
+const BY_MAX: u8 = 3
+const FR: u8 = 4
+
+/// A row or a column.
+@derive(Copy)
+priv struct Track {
+    min: u8 = BY_AUTO
+    max: u8 = BY_AUTO
+    low: looks.css.Len = looks.css.AUTO
+    high: looks.css.Len = looks.css.AUTO
+    fr: f32 = 0.0
+    /// `fit-content(..)`: `high` is its bound.
+    fit: bool = false
+    /// It comes from `auto-fit` and vanishes if nothing stands in it.
+    may_go: bool = false
+    gone: bool = false
+    base: f32 = 0.0
+    limit: f32 = 0.0
+    at: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Tile {
+    b: u32
+    s: Sides
+    /// Its rows and columns: the first, and how many. `OPEN_AT`: not placed yet.
+    r: i32, rn: i32, c: i32, cn: i32
+    /// What it asks for on the axis at hand: least by style, narrowest, widest.
+    least: f32 = 0.0
+    min: f32 = 0.0
+    max: f32 = 0.0
+    /// It stands on a common line, 9 with its first one, 11 with its last; how far that lies from its edge, and how far it is pushed.
+    lined: u8 = 0
+    line: f32 = 0.0
+    shift: f32 = 0.0
+}
+
+const OPEN_AT: i32 = -100000
+/// No grid has more rows or columns.
+const MOST_LINES: i32 = 5000
+const MOST_CELLS: u64 = 4_000_000
+
+/// What a grid gets from the grid around it. Counts: how many columns and rows, 0 for an axis of its own.
+struct Sub {
+    up: u32 = 0
+    columns: i32 = 0
+    rows: i32 = 0
+    gap_x: f32 = 0.0
+    gap_y: f32 = 0.0
+    names: [Vec<(u32, i32)>; 2] = [[], []]
+    /// Where each track begins, from the edge of its margin, and how large it is. Empty: not known yet.
+    x: Vec<(f32, f32)> = []
+    y: Vec<(f32, f32)> = []
+    /// What its items ask of the rows.
+    asks: Vec<Tile> = []
+}
+
+/// Does this list of tracks say `subgrid`?
+fn Page.is_sub(p: Page, list: u32) -> bool { list != 0 && p.s.kept.item(list, 0) == .Word(9) }
+
+/// One axis of a grid as it is written: its tracks and the names of its lines.
+struct Axis { tracks: Vec<Track> = [], names: Vec<(u32, i32)> = [], more: Vec<Track> = [] }
+
+fn Page.track_of(p: Page, v: looks.css.Val) -> Track {
+    match v {
+        .Num(x) => Track { max: FR, fr: x }
+        .Len(l) => { let k = kind_of_len(l); Track { min: k, max: k, low: l, high: l } }
+        .List(n) => {
+            if p.s.kept.item(n, 0) == .Word(1) { let l = match p.s.kept.item(n, 1) { .Len(l) => l, _ => looks.css.AUTO }; return Track { max: BY_MAX, high: l, fit: true } }
+            let (a, b) = (p.track_of(p.s.kept.item(n, 1)), p.track_of(p.s.kept.item(n, 2)))
+            Track { min: if a.max == FR { BY_AUTO } else { a.min }, low: a.low, max: b.max, high: b.high, fr: b.fr }
+        }
+        _ => Track {}
+    }
+}
+
+fn kind_of_len(l: looks.css.Len) -> u8 { if l.is_said() { FIX } else if l.unit == .MinContent { BY_MIN } else if l.unit == .MaxContent { BY_MAX } else { BY_AUTO } }
+
+/// Reads the tracks of an axis. `whole`: the inner size of the box if it is known, `least`: what repeated tracks fill at least.
+fn Page.axis(p: Page, list: u32, auto: u32, whole: f32, gap: f32) -> Axis {
+    let x = Axis {}
+    let fixed = 0.0f32
+    // First the size of everything that is not repeated by itself.
+    let count: u64 = 0
+    if p.is_sub(list) {
+        // Without a grid around it there are no tracks, only names.
+        for v in p.s.kept.get(list) { if v is .List(n) { p.names_of(n, mut x); x.tracks.push(Track {}) } }
+        x.tracks.clear()
+        x.more.push(Track {})
+        return x
+    }
+    for v in p.s.kept.get(list) {
+        if v is .List(n) { let w = p.s.kept.item(n, 0); if w == .Word(2) || w == .Word(3) && p.s.kept.item(n, 1) is .Word(_) { continue } }
+        fixed += p.definite(p.track_of(v), whole) + gap
+        count += 1
+    }
+    for v in p.s.kept.get(list) {
+        if v is .List(n) {
+            let w = p.s.kept.item(n, 0)
+            if w == .Word(2) { p.names_of(n, mut x); continue }
+            if w == .Word(3) {
+                let (times, goes) = (1u64, false)
+                match p.s.kept.item(n, 1) {
+                    .Num(t) => times = t.to_u64()
+                    .Word(t) => {
+                        goes = t == 1
+                        let (one, k) = (0.0f32, 0u64)
+                        for i in 2u64..p.s.kept.get(n).len { let v = p.s.kept.item(n, i); if v is .List(m) { if p.s.kept.item(m, 0) == .Word(2) { continue } }; one += p.definite(p.track_of(v), whole) + gap; k += 1 }
+                        if whole >= 0.0 && one > 0.0 && k > 0 { times = std.f32.clamp(std.f32.floor((whole + gap - fixed + 0.01) / one), 1.0, 1000.0).to_u64() }
+                    }
+                    _ => {}
+                }
+                for _ in 0u64..times {
+                    for i in 2u64..p.s.kept.get(n).len {
+                        let v = p.s.kept.item(n, i)
+                        if v is .List(m) { if p.s.kept.item(m, 0) == .Word(2) { p.names_of(m, mut x); continue } }
+                        if x.tracks.len() >= MOST_LINES.to_u64() { return x }
+                        let t = p.track_of(v)
+                        t.may_go = goes
+                        x.tracks.push(t)
+                    }
+                }
+                continue
+            }
+        }
+        if x.tracks.len() >= MOST_LINES.to_u64() { return x }
+        x.tracks.push(p.track_of(v))
+    }
+    for v in p.s.kept.get(auto) { x.more.push(p.track_of(v)) }
+    if x.more.len() == 0 { x.more.push(Track {}) }
+    x
+}
+
+fn Page.names_of(p: Page, n: u32, mut x: Axis) {
+    let at = x.tracks.len().to_i32()
+    for i in 1u64..p.s.kept.get(n).len { if p.s.kept.item(n, i) is .Text(a) { x.names.push((a, at)) } }
+}
+
+/// The size of a track for counting how often it fits.
+fn Page.definite(p: Page, t: Track, whole: f32) -> f32 {
+    let (a, b) = (if t.min == FIX { p.s.kept.steps(t.low, std.f32.max(whole, 0.0)) } else { 0.0 }, if t.max == FIX { p.s.kept.steps(t.high, std.f32.max(whole, 0.0)) } else { 0.0 })
+    if t.max == FIX { std.f32.max(a, b) } else { a }
+}
+
+/// Where a name stands in `grid-template-areas`: first and last line of both axes.
+fn Page.area(p: Page, list: u32, name: u32) -> Option<[i32; 4]> {
+    let .Num(w) = p.s.kept.item(list, 0) else { return .None }
+    let columns = w.to_u64()
+    let r: [i32; 4] = [100000, -1, 100000, -1]
+    let items = p.s.kept.get(list)
+    for i in 1u64..items.len {
+        if items[i] != .Text(name) { continue }
+        let (y, x) = (((i - 1) / columns).to_i32(), ((i - 1) % columns).to_i32())
+        r[0] = std.num.min(r[0], y); r[1] = std.num.max(r[1], y + 1); r[2] = std.num.min(r[2], x); r[3] = std.num.max(r[3], x + 1)
+    }
+    if r[1] < 0 { .None } else { .Some(r) }
+}
+
+/// The line that a value names; `side`: 0 rows, 2 columns, plus 1 for the end.
+fn Page.line_of(mut p: Page, v: looks.css.Val, x: Axis, areas: u32, side: u64, tracks: i32) -> Option<i32> {
+    if v is .Num(n) { let k = std.f32.clamp(n, -10000.0, 10000.0).to_i32(); return .Some(if k > 0 { k - 1 } else { tracks + 1 + k }) }
+    let .List(l) = v else { return .None }
+    if p.s.kept.item(l, 0) != .Word(0) { return .None }
+    let .Text(name) = p.s.kept.item(l, 2) else { return .None }
+    let n = match p.s.kept.item(l, 1) { .Num(n) => n.to_i32(), _ => 0 }
+    if n == 0 && areas != 0 { if p.area(areas, name) is .Some(a) { return .Some(a[side]) } }
+    let full = p.t.atoms.text(name).to_vec()
+    let whole = full.view_of()
+    if areas != 0 && n == 0 {
+        // `a-start` and `a-end` are the edges of the area `a`.
+        let (starts, ends) = (looks.atoms.ends(whole, "-start"), looks.atoms.ends(whole, "-end"))
+        if starts || ends { let a = p.t.atoms.add(whole[0..whole.len - (if starts { 6 } else { 4 })]); if p.area(areas, a) is .Some(r) { return .Some(r[side / 2 * 2 + (if starts { 0 } else { 1 })]) } }
+    }
+    let want = std.num.max(n, 1)
+    if n == 0 {
+        full.push_bytes(if side % 2 == 0 { "-start" } else { "-end" })
+        let a = p.t.atoms.add(full.view_of())
+        for x in x.names { if x.0 == a { return .Some(x.1) } }
+    }
+    if n < 0 { let i = x.names.len(); while i > 0 { i -= 1; if x.names[i].0 == name { n += 1; if n == 0 { return .Some(x.names[i].1) } } }; return .Some(-1) }
+    let seen = 0i32
+    for x in x.names { if x.0 == name { seen += 1; if seen == want { return .Some(x.1) } } }
+    .Some(tracks + want - seen)
+}
+
+/// The place of an item on one axis: its first line or `OPEN_AT`, and how many tracks it covers.
+fn Page.place_of(mut p: Page, o: u64, x: Axis, areas: u32, side: u64, tracks: i32) -> (i32, i32) {
+    let (a, z) = (p.s.owns[o].place[side], p.s.owns[o].place[side + 1])
+    let (from, to) = (p.line_of(a, x, areas, side, tracks), p.line_of(z, x, areas, side + 1, tracks))
+    let n = std.num.max(std.num.max(span_of(p, a), span_of(p, z)), 1)
+    match (from, to) {
+        (.Some(a), .Some(z)) => { let (a, z) = (held_line(std.num.min(a, z)), held_line(std.num.max(a, z))); (a, std.num.max(z - a, 1)) }
+        (.Some(a), .None) => (held_line(a), n)
+        (.None, .Some(z)) => (held_line(z - n), n)
+        _ => (OPEN_AT, n)
+    }
+}
+
+/// Which cells are taken. Rows are added as they are needed.
+struct Taken { cells: Vec<bool> = [], columns: u64 }
+
+fn Taken.is_free(t: Taken, r: i32, c: i32, rn: i32, cn: i32) -> bool {
+    for y in r..r + rn {
+        let at = y.to_u64() * t.columns
+        if at >= t.cells.len() { return true }
+        for x in c..c + cn { if t.cells[at + x.to_u64()] { return false } }
+    }
+    true
+}
+
+fn Taken.take(mut t: Taken, r: i32, c: i32, rn: i32, cn: i32) {
+    let need = std.num.min((r + rn).to_u64() * t.columns, MOST_CELLS)
+    while t.cells.len() < need { t.cells.push(false) }
+    for y in r..r + rn { for x in c..c + cn { let i = y.to_u64() * t.columns + x.to_u64(); if i < t.cells.len() { t.cells[i] = true } } }
+}
+
+/// Gives every item its cells. In the end rows and columns count from 0; `out`: how many tracks were added before the first.
+fn place_all(mut all: Vec<Tile>, flow: u8, mut rows: i32, mut columns: i32) -> (i32, i32) {
+    let by_column = flow & 1 != 0
+    // Rows are filled one after the other; for columns both axes change their names.
+    if by_column { for i in 0u64..all.len() { all[i] = turned(all[i]) } }
+    let (major, minor) = if by_column { (columns, rows) } else { (rows, columns) }
+    let (low_r, low_c) = (0i32, 0i32)
+    for x in all { if x.r != OPEN_AT { low_r = std.num.min(low_r, x.r) }; if x.c != OPEN_AT { low_c = std.num.min(low_c, x.c) } }
+    let wide = minor
+    for x in all { wide = std.num.max(wide, if x.c != OPEN_AT { x.c + x.cn } else { x.cn }) }
+    for i in 0u64..all.len() { if all[i].r != OPEN_AT { all[i].r -= low_r }; if all[i].c != OPEN_AT { all[i].c -= low_c } }
+    wide = std.num.min(std.num.max(wide - low_c, 1), 2 * MOST_LINES)
+    // Items with only a row of their own may stand behind the last column that is there.
+    let most = wide
+    for x in all { if x.r != OPEN_AT && x.c == OPEN_AT && most < 2 * MOST_LINES { most += x.cn } }
+    most = std.num.min(most, 2 * MOST_LINES)
+    let t = Taken { columns: most.to_u64() }
+    let last = 2 * MOST_LINES
+    for x in all { if x.r != OPEN_AT && x.c != OPEN_AT { t.take(x.r, x.c, x.rn, x.cn) } }
+    // Items with a row of their own.
+    let marks: std.Map<i32, i32> = std.Map.new()
+    for i in 0u64..all.len() {
+        let x = all[i]
+        if x.r == OPEN_AT || x.c != OPEN_AT { continue }
+        let c = if flow & 2 != 0 { 0 } else { marks.lookup(x.r) ?? 0 }
+        while c + x.cn <= most && !t.is_free(x.r, c, x.rn, x.cn) { c += 1 }
+        if c + x.cn > most { c = std.num.max(most - x.cn, 0) }
+        wide = std.num.max(wide, c + x.cn)
+        all[i].c = c
+        marks.insert(x.r, c + x.cn)
+        t.take(x.r, c, x.rn, x.cn)
+    }
+    let (r, c) = (0i32, 0i32)
+    for i in 0u64..all.len() {
+        let x = all[i]
+        if x.r != OPEN_AT { continue }
+        if flow & 2 != 0 { r = 0; c = 0 }
+        if x.c != OPEN_AT {
+            if x.c < c { r += 1 }
+            while r < last && !t.is_free(r, x.c, x.rn, x.cn) { r += 1 }
+            c = x.c
+        } else {
+            loop {
+                if c + x.cn > wide { c = 0; r += 1 }
+                if r >= last || t.is_free(r, c, x.rn, x.cn) { break }
+                c += 1
+            }
+        }
+        all[i].r = r
+        all[i].c = c
+        t.take(r, c, x.rn, x.cn)
+        if x.c == OPEN_AT { c += x.cn }
+    }
+    let high = major - low_r
+    for x in all { high = std.num.max(high, x.r + x.rn) }
+    if by_column { for i in 0u64..all.len() { all[i] = turned(all[i]) }; rows = wide; columns = high; return (low_c, low_r) }
+    rows = high
+    columns = wide
+    (low_r, low_c)
+}
+
+/// All tracks of an axis, those written and those that items need besides.
+fn full_axis(x: Axis, before: i32, count: i32) -> Vec<Track> {
+    let all: Vec<Track> = []
+    let n = x.more.len().to_i32()
+    for i in 0i32..-before { all.push(x.more[((((i + before) % n) + n) % n).to_u64()]) }
+    for t in x.tracks { all.push(t) }
+    let i = 0i32
+    while all.len() < count.to_u64() { all.push(x.more[(i % n).to_u64()]); i += 1 }
+    all
+}
+
+/// Whether a track grows for items over several tracks.
+fn takes(t: Track, round: u8, has_fr: bool) -> bool { !t.gone && if round == 0 { t.min != FIX && (!has_fr || t.max == FR) } else { t.max != FIX && t.max != FR } }
+
+/// Sizes the tracks for items whose wishes are known. `whole`: the room, or `OPEN`; `narrow`: as small as can be; `fills`: `auto` tracks take what is left.
+fn Page.size_tracks(p: Page, mut all: Vec<Track>, tiles: Vec<Tile>, columns: bool, whole: f32, gap: f32, narrow: bool, fills: bool) {
+    let n = all.len()
+    let huge = 1.0e30f32
+    for i in 0u64..n {
+        let t = all[i]
+        let share = std.f32.max(whole, 0.0)
+        all[i].base = 0.0
+        all[i].limit = huge
+        // Shares of an open size are as good as `auto`.
+        let low_open = t.min == FIX && whole < 0.0 && t.low.unit == .P
+        let high_open = t.max == FIX && whole < 0.0 && t.high.unit == .P
+        if low_open { all[i].min = BY_AUTO }
+        if high_open { all[i].max = BY_AUTO }
+        if t.min == FIX && !low_open { all[i].base = std.f32.max(p.s.kept.steps(t.low, share), 0.0) }
+        if t.max == FIX && !high_open { all[i].limit = std.f32.max(p.s.kept.steps(t.high, share), all[i].base) }
+        if t.max == FR { all[i].limit = all[i].base }
+        if t.gone { all[i] = Track { gone: true, min: FIX, max: FIX } }
+    }
+    let gaps = 0.0f32
+    { let k = 0u32; for t in all { if !t.gone { k += 1 } }; if k > 1 { gaps = gap * (k - 1).to_f32() } }
+    // Items over one track first, then wider ones; those over a track with `fr` at the end.
+    let order: Vec<(u32, u32)> = []
+    for i in 0u64..tiles.len() {
+        let (at, k) = if columns { (tiles[i].c, tiles[i].cn) } else { (tiles[i].r, tiles[i].rn) }
+        let fr = false
+        for j in at..at + k { if all[j.to_u64()].max == FR { fr = true } }
+        order.push((k.to_u32() + (if fr && k > 1 { 100000 } else { 0 }), i.to_u32()))
+    }
+    order.sort_unstable()
+    // Items that are equally wide are looked at together: what each of them asks for is planned, the most of it is given.
+    let plan: Vec<f32> = Vec.filled(n, 0.0)
+    let from: u64 = 0
+    while from < order.len() {
+        let key = order[from].0
+        let to = from
+        while to < order.len() && order[to].0 == key { to += 1 }
+        if key == 1 {
+            for z in from..to {
+                let x = tiles[order[z].1.to_u64()]
+                let at = if columns { x.c.to_u64() } else { x.r.to_u64() }
+                let t = all[at]
+                if t.gone { continue }
+                let bound = if t.fit && !(whole < 0.0 && t.high.unit == .P) { std.f32.max(p.s.kept.steps(t.high, std.f32.max(whole, 0.0)), 0.0) } else { huge }
+                if t.min == BY_AUTO { all[at].base = std.f32.max(t.base, if narrow { x.min } else { x.least }) } else if t.min == BY_MIN { all[at].base = std.f32.max(t.base, x.min) } else if t.min == BY_MAX { all[at].base = std.f32.max(t.base, x.max) }
+                let want = if t.max == BY_MIN { x.min } else if t.max == BY_MAX || t.max == BY_AUTO { std.f32.min(x.max, bound) } else { OPEN }
+                if want >= 0.0 { all[at].limit = if t.limit == huge { want } else { std.f32.max(t.limit, want) } }
+                if all[at].limit < all[at].base { all[at].limit = all[at].base }
+            }
+            from = to
+            continue
+        }
+        let has_fr = key >= 100000
+        // Round 0 raises the least sizes, round 1 the most.
+        for round in 0u8..2 {
+            if round == 1 && has_fr { break }
+            for z in from..to {
+                let x = tiles[order[z].1.to_u64()]
+                let (at, k) = if columns { (x.c.to_u64(), x.cn.to_u64()) } else { (x.r.to_u64(), x.rn.to_u64()) }
+                let (have, open, flex, want) = (gap * (k - 1).to_f32(), 0u32, 0.0f32, 0.0f32)
+                for i in at..at + k {
+                    let t = all[i]
+                    have += if round == 0 || t.limit == huge { t.base } else { t.limit }
+                    if takes(t, round, has_fr) { open += 1; flex += t.fr }
+                    want = std.f32.max(want, if round == 0 { if t.min == BY_MAX { x.max } else if t.min == BY_MIN || narrow { x.min } else { x.least } } else if t.max == BY_MIN { x.min } else { x.max })
+                }
+                let more = want - have
+                if open == 0 || more <= 0.0 { continue }
+                let given: Vec<f32> = Vec.filled(k, 0.0)
+                // First up to their most, then beyond.
+                if round == 0 && !has_fr {
+                    for _ in 0u8..20 {
+                        let count = 0u32
+                        for i in 0u64..k { let t = all[at + i]; if t.min != FIX && !t.gone && t.limit > t.base + given[i] + 0.001 { count += 1 } }
+                        if count == 0 || more < 0.001 { break }
+                        let part = more / count.to_f32()
+                        for i in 0u64..k { let t = all[at + i]; if t.min != FIX && !t.gone && t.limit > t.base + given[i] + 0.001 { let by = std.f32.min(part, t.limit - t.base - given[i]); given[i] += by; more -= by } }
+                    }
+                }
+                if more > 0.0 { for i in 0u64..k { let t = all[at + i]; if takes(t, round, has_fr) { given[i] += if has_fr && flex > 0.0 { more * t.fr / flex } else { more / open.to_f32() } } } }
+                for i in 0u64..k { plan[at + i] = std.f32.max(plan[at + i], given[i]) }
+            }
+            for z in from..to {
+                let x = tiles[order[z].1.to_u64()]
+                let (at, k) = if columns { (x.c.to_u64(), x.cn.to_u64()) } else { (x.r.to_u64(), x.rn.to_u64()) }
+                for i in at..at + k {
+                    if round == 0 { all[i].base += plan[i]; if all[i].limit < all[i].base { all[i].limit = all[i].base } } else { all[i].limit = (if all[i].limit == huge { all[i].base } else { all[i].limit }) + plan[i] }
+                    plan[i] = 0.0
+                }
+            }
+        }
+        from = to
+    }
+    for i in 0u64..n { if all[i].limit == huge { all[i].limit = all[i].base } }
+    if narrow { return }
+    let sum = gaps
+    for t in all { sum += t.base }
+    if whole < 0.0 { for i in 0u64..n { if all[i].max != FR { all[i].base = all[i].limit } } } else {
+        for _ in 0u64..n + 1 {
+            let free = whole - sum
+            let k = 0u32
+            for t in all { if t.max != FR && t.limit > t.base + 0.001 { k += 1 } }
+            if free < 0.01 || k == 0 { break }
+            let part = free / k.to_f32()
+            for i in 0u64..n { let t = all[i]; if t.max != FR && t.limit > t.base + 0.001 { let by = std.f32.min(part, t.limit - t.base); all[i].base += by; sum += by } }
+        }
+    }
+    // Tracks with `fr` share what is left, but none is smaller than what is in it.
+    let any = false
+    for t in all { any = any || (t.max == FR && t.fr > 0.0) }
+    if any {
+        let one = 0.0f32
+        if whole >= 0.0 {
+            let stuck: Vec<bool> = Vec.filled(n, false)
+            for _ in 0u64..n + 1 {
+                let (left, flex) = (whole - gaps, 0.0f32)
+                for i in 0u64..n { if all[i].max == FR && !stuck[i] { flex += all[i].fr } else { left -= all[i].base } }
+                one = std.f32.max(left, 0.0) / std.f32.max(flex, 1.0)
+                let again = false
+                for i in 0u64..n { if all[i].max == FR && !stuck[i] && all[i].fr * one < all[i].base - 0.001 { stuck[i] = true; again = true } }
+                if !again { break }
+            }
+        } else {
+            for t in all { if t.max == FR { one = std.f32.max(one, t.base / std.f32.max(t.fr, 1.0)) } }
+            for x in tiles {
+                let (at, k) = if columns { (x.c.to_u64(), x.cn.to_u64()) } else { (x.r.to_u64(), x.rn.to_u64()) }
+                let (flex, rest) = (0.0f32, x.max - gap * (k - 1).to_f32())
+                for i in at..at + k { if all[i].max == FR { flex += all[i].fr } else { rest -= all[i].base } }
+                if flex > 0.0 { one = std.f32.max(one, rest / std.f32.max(flex, 1.0)) }
+            }
+        }
+        // Counted in 64ths; what one loses the next one gets.
+        let rest = 0.0f32
+        for i in 0u64..n {
+            if all[i].max != FR { continue }
+            let v = all[i].fr * one + rest
+            let s = looks.css.step(v)
+            rest = v - s
+            all[i].base = std.f32.max(all[i].base, s)
+        }
+    }
+    if fills && whole >= 0.0 {
+        let (sum, k) = (gaps, 0u32)
+        for t in all { sum += t.base; if t.max == BY_AUTO && !t.gone { k += 1 } }
+        if k > 0 && whole > sum { let by = (whole - sum) / k.to_f32(); for i in 0u64..n { if all[i].max == BY_AUTO && !all[i].gone { all[i].base += by } } }
+    }
+}
+
+/// Puts the tracks one after the other. Gives where the last ends.
+fn set_tracks(mut all: Vec<Track>, whole: f32, gap: f32, word: u8) -> f32 {
+    let (sum, k) = (0.0f32, 0u32)
+    for t in all { sum += t.base; if !t.gone { k += 1 } }
+    if k > 1 { sum += gap * (k - 1).to_f32() }
+    let (at, more) = if whole >= 0.0 { spread(word, whole - sum, k, false) } else { (0.0f32, 0.0f32) }
+    let end = at
+    for i in 0u64..all.len() {
+        all[i].at = at
+        end = at + all[i].base
+        at = end + (if all[i].gone { 0.0 } else { gap + more })
+    }
+    end
+}
+
+fn area_size(all: Vec<Track>, at: i32, n: i32) -> (f32, f32) {
+    let (a, z) = (all[at.to_u64()], all[(at + n - 1).to_u64()])
+    (a.at, std.f32.max(z.at + z.base - a.at, 0.0))
+}
+
+/// Items of a row that stand on one line are pushed away from its edge, and ask for that much more room.
+fn line_up(mut x: Plan) {
+    for kind in [9u8, 11] {
+        let most: Vec<f32> = []
+        for t in x.tiles { if t.lined == kind { if most.len() == 0 { most = Vec.filled(x.rows.len(), -1.0e30) }; let r = line_row(t, kind); most[r] = std.f32.max(most[r], t.line) } }
+        if most.len() == 0 { continue }
+        for i in 0u64..x.tiles.len() {
+            let t = x.tiles[i]
+            if t.lined != kind { continue }
+            let by = most[line_row(t, kind)] - t.line
+            x.tiles[i].shift = by
+            x.tiles[i].min += by
+            x.tiles[i].max += by
+            x.tiles[i].least += by
+        }
+    }
+}
+
+/// The row whose line an item takes: its first, or its last.
+fn line_row(t: Tile, kind: u8) -> u64 { (if kind == 9 { t.r } else { t.r + t.rn - 1 }).to_u64() }
+
+/// The items with their cells, and the axes.
+struct Plan { tiles: Vec<Tile>, columns: Vec<Track>, rows: Vec<Track> }
+
+fn Page.plan(mut p: Page, b: u32, w: f32, h: f32, gap_x: f32, gap_y: f32) -> Plan {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    let areas = p.s.owns[o].areas
+    let columns = p.axis(p.s.owns[o].tracks_x, p.s.owns[o].auto_x, w, gap_x)
+    let rows = p.axis(p.s.owns[o].tracks_y, p.s.owns[o].auto_y, h, gap_y)
+    let (sub_x, sub_y) = p.taken_tracks(b, mut columns, mut rows)
+    let (nr, nc) = (rows.tracks.len().to_i32(), columns.tracks.len().to_i32())
+    if areas != 0 { if p.s.kept.item(areas, 0) is .Num(v) { let k = v.to_i32(); nc = std.num.max(nc, k); nr = std.num.max(nr, (p.s.kept.get(areas).len.to_i32() - 1) / std.num.max(k, 1)) } }
+    let tiles: Vec<Tile> = []
+    let c = p.boxes[b.to_u64()].first
+    while c != 0 {
+        let x = p.boxes[c.to_u64()]
+        if !x.is_out {
+            let e = p.s.looks[x.look.to_u64()].own.to_u64()
+            let (r, rn) = p.place_of(e, rows, areas, 0, nr)
+            let (k, kn) = p.place_of(e, columns, areas, 2, nc)
+            tiles.push(Tile { b: c, s: p.sides(x.look, 0.0), r, rn, c: k, cn: kn })
+        }
+        c = x.next
+    }
+    let flow = p.s.owns[o].grid_flow
+    // There are no other tracks than those of the grid around it.
+    if sub_x { for i in 0u64..tiles.len() { if tiles[i].c != OPEN_AT { tiles[i].c = std.num.clamp(tiles[i].c, 0, nc - 1) }; tiles[i].cn = std.num.min(tiles[i].cn, nc - std.num.max(tiles[i].c, 0)) } }
+    if sub_y { for i in 0u64..tiles.len() { if tiles[i].r != OPEN_AT { tiles[i].r = std.num.clamp(tiles[i].r, 0, nr - 1) }; tiles[i].rn = std.num.min(tiles[i].rn, nr - std.num.max(tiles[i].r, 0)) } }
+    let (most_r, most_c) = (nr, nc)
+    let (before_r, before_c) = place_all(mut tiles, flow, mut nr, mut nc)
+    if sub_x { nc = most_c; for i in 0u64..tiles.len() { tiles[i].c = std.num.min(tiles[i].c, nc - 1); tiles[i].cn = std.num.min(tiles[i].cn, nc - tiles[i].c) } }
+    if sub_y { nr = most_r; for i in 0u64..tiles.len() { tiles[i].r = std.num.min(tiles[i].r, nr - 1); tiles[i].rn = std.num.min(tiles[i].rn, nr - tiles[i].r) } }
+    for t in tiles { p.lend_tracks(b, t, columns.names, rows.names, (gap_x, gap_y), before_c, before_r) }
+    let all = Plan { tiles, columns: full_axis(columns, before_c, nc), rows: full_axis(rows, before_r, nr) }
+    for axis in 0u8..2 {
+        let n = if axis == 0 { all.columns.len() } else { all.rows.len() }
+        for i in 0u64..n {
+            if !(if axis == 0 { all.columns[i].may_go } else { all.rows[i].may_go }) { continue }
+            let used = false
+            for x in all.tiles { let (a, k) = if axis == 0 { (x.c, x.cn) } else { (x.r, x.rn) }; if i.to_i32() >= a && i.to_i32() < a + k { used = true; break } }
+            if !used { if axis == 0 { all.columns[i].gone = true } else { all.rows[i].gone = true } }
+        }
+    }
+    all
+}
+
+/// Puts in the tracks that this grid takes from the one around it. Gives on which axes.
+fn Page.taken_tracks(p: Page, b: u32, mut columns: Axis, mut rows: Axis) -> (bool, bool) {
+    let .Some(s) = p.subs.lookup(b) else { return (false, false) }
+    if s.up != p.boxes[b.to_u64()].up { return (false, false) }
+    if s.columns > 0 { for _ in 0i32..s.columns { columns.tracks.push(Track { min: FIX, max: FIX }) }; for n in s.names[0] { columns.names.push(n) } }
+    if s.rows > 0 { for _ in 0i32..s.rows { rows.tracks.push(Track {}) }; for n in s.names[1] { rows.names.push(n) } }
+    (s.columns > 0, s.rows > 0)
+}
+
+/// Notes what an item gets from this grid if it says `subgrid`.
+fn Page.lend_tracks(mut p: Page, b: u32, t: Tile, x_names: Vec<(u32, i32)>, y_names: Vec<(u32, i32)>, gaps: (f32, f32), before_c: i32, before_r: i32) {
+    let x = p.boxes[t.b.to_u64()]
+    if x.kind != .Grid { return }
+    let e = p.s.looks[x.look.to_u64()].own.to_u64()
+    let (sx, sy) = (p.is_sub(p.s.owns[e].tracks_x), p.is_sub(p.s.owns[e].tracks_y))
+    if !sx && !sy { return }
+    let s = p.subs.remove(t.b) ?? Sub {}
+    if s.up != b { s = Sub { up: b } }
+    s.columns = if sx { t.cn } else { 0 }
+    s.rows = if sy { t.rn } else { 0 }
+    s.gap_x = gaps.0
+    s.gap_y = gaps.1
+    let (xs, ys): (Vec<(u32, i32)>, Vec<(u32, i32)>) = ([], [])
+    if sx { for n in x_names { let at = n.1 - before_c - t.c; if at >= 0 && at <= t.cn { xs.push((n.0, at)) } } }
+    if sy { for n in y_names { let at = n.1 - before_r - t.r; if at >= 0 && at <= t.rn { ys.push((n.0, at)) } } }
+    s.names = [xs, ys]
+    p.subs.insert(t.b, s)
+}
+
+/// The gap of a grid. One that takes tracks from around it and says nothing has the gap from there.
+fn Page.gap_of(p: Page, b: u32, o: u64, columns: bool, whole: f32) -> f32 {
+    let l = if columns { p.s.owns[o].gap_x } else { p.s.owns[o].gap_y }
+    if l.unit == .Auto { if p.subs.lookup(b) is .Some(s) { if s.up == p.boxes[b.to_u64()].up { if columns && s.columns > 0 { return s.gap_x }; if !columns && s.rows > 0 { return s.gap_y } } } }
+    p.s.kept.steps(l, whole)
+}
+
+/// Sets the tracks that came from around: `from` counts from the edge of the margin, `edge` is what lies between, `own` and `far` the gaps here and there.
+fn take_tracks(mut all: Vec<Track>, from: Vec<(f32, f32)>, edge: f32, end: f32, own: f32, far: f32) {
+    let n = all.len()
+    if from.len() != n || n == 0 { return }
+    let half = (own - far) / 2.0
+    for i in 0u64..n {
+        let (a, z) = (from[i].0, from[i].0 + from[i].1)
+        a = if i == 0 { a + edge } else { a + half }
+        z = if i + 1 == n { z - end } else { z - half }
+        all[i].at = a - edge
+        all[i].base = std.f32.max(z - a, 0.0)
+    }
+}
+
+/// What an item asks for, seen from the grid around: at the edges margin, border and padding are added, inside half of what the gaps differ.
+fn asked_of(t: Tile, at: i32, first: bool, last: bool, before: f32, after: f32, half: f32) -> Tile {
+    let more = (if first { before } else { half }) + (if last { after } else { half })
+    let y = t
+    y.min += more
+    y.max += more
+    y.least += more
+    y.lined = 0
+    y
+}
+
+/// The items that decide on the columns: those of a grid inside that shares them, instead of this grid itself.
+fn Page.across_tiles(mut p: Page, x: Plan, gap: f32, depth: u32) -> Vec<Tile> needs { looks.letters.Letters } {
+    let all: Vec<Tile> = []
+    for t in x.tiles {
+        let n = match p.subs.lookup(t.b) { .Some(s) => s.columns, .None => 0 }
+        if n == 0 || depth > 8 { all.push(t); continue }
+        let (before, after) = (t.s.m[3] + t.s.b[3] + t.s.p[3], t.s.m[1] + t.s.b[1] + t.s.p[1])
+        let y = t
+        y.min = before + after
+        y.max = y.min
+        y.least = y.min
+        all.push(y)
+        let e = p.s.looks[p.boxes[t.b.to_u64()].look.to_u64()].own.to_u64()
+        let own = p.gap_of(t.b, e, true, 0.0)
+        let inner = p.plan(t.b, OPEN, OPEN, own, p.gap_of(t.b, e, false, 0.0))
+        p.tiles_across(mut inner)
+        for i in 0u64..inner.tiles.len() { inner.tiles[i].least = inner.tiles[i].min }
+        for z in p.across_tiles(inner, own, depth + 1) {
+            let y = asked_of(z, 0, z.c == 0, z.c + z.cn == n, before, after, (own - gap) / 2.0)
+            y.c += t.c
+            all.push(y)
+        }
+    }
+    all
+}
+
+/// Gives a grid inside the sizes of the tracks it shares. If they are others than before it is laid out again.
+fn Page.give_tracks(mut p: Page, t: Tile, all: Vec<Track>, columns: bool) {
+    let s = p.subs.remove(t.b) ?? Sub {}
+    let list: Vec<(f32, f32)> = []
+    let start = (if columns { t.c } else { t.r }).to_u64()
+    for i in start..start + (if columns { t.cn } else { t.rn }).to_u64() { list.push((all[i].at - all[start].at, all[i].base)) }
+    let same = if columns { equal_tracks(s.x, list) } else { equal_tracks(s.y, list) }
+    if columns { s.x = list } else { s.y = list }
+    p.subs.insert(t.b, s)
+    if !same { p.boxes[t.b.to_u64()].is_done = false; if columns { p.boxes[t.b.to_u64()].answer = -1.0 } }
+}
+
+fn equal_tracks(a: Vec<(f32, f32)>, b: Vec<(f32, f32)>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() { if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false } }
+    true
+}
+
+/// Notes the area of a grid that a box out of the flow asks for. `inner`: the tracks; `frame`: up to the border.
+fn Page.area_of(mut p: Page, x: Plan, b: u32, c: u32, o: u64, e: u64, w: f32, h: f32, inner: Hold, frame: Hold, rtl: bool) {
+    p.areas.remove(c)
+    let v = p.s.owns[e].place
+    if p.boxes[b.to_u64()].is_out || p.s.owns[o].position != looks.css.STATIC || p.holds_all(o) {} else { return }
+    if v == [looks.css.Val.Word(0), looks.css.Val.Word(0), looks.css.Val.Word(0), looks.css.Val.Word(0)] { return }
+    let areas = p.s.owns[o].areas
+    let at: [f32; 4] = [frame.y, frame.y + frame.h, frame.x, frame.x + frame.w]
+    for side in [0u64, 2] {
+        let axis = if side == 0 { p.axis(p.s.owns[o].tracks_y, p.s.owns[o].auto_y, h, 0.0) } else { p.axis(p.s.owns[o].tracks_x, p.s.owns[o].auto_x, w, 0.0) }
+        let n = if side == 0 { x.rows.len() } else { x.columns.len() }
+        let lines = [p.line_of(v[side], axis, areas, side, n.to_i32()), p.line_of(v[side + 1], axis, areas, side + 1, n.to_i32())]
+        // A number of tracks counts from the side that names a line.
+        if lines[0] is .Some(a) { if lines[1].is_none() && v[side + 1] is .List(_) { lines[1] = .Some(a + std.num.max(span_of(p, v[side + 1]), 1)) } }
+        else if lines[1] is .Some(z) { if v[side] is .List(_) { lines[0] = .Some(z - std.num.max(span_of(p, v[side]), 1)) } }
+        for k in 0u64..2 {
+            let .Some(l) = lines[k] else { continue }
+            if l < 0 || l > n.to_i32() || n == 0 { continue }
+            // A line at the beginning of an area lies behind the gap, one at its end before it.
+            let i = l.to_u64()
+            let y = if k == 0 && i < n || i == 0 { track_at(x, side, i).0 } else { let t = track_at(x, side, i - 1); t.0 + t.1 }
+            at[side + k] = y + (if side == 0 { inner.y } else { inner.x })
+        }
+        if at[side + 1] < at[side] { at[side + 1] = at[side] }
+    }
+    if rtl { let (a, z) = (at[2], at[3]); at[2] = frame.x + frame.x + frame.w - z; at[3] = frame.x + frame.x + frame.w - a }
+    p.areas.insert(c, Hold { x: at[2], y: at[0], w: at[3] - at[2], h: at[1] - at[0] })
+}
+
+fn track_at(x: Plan, side: u64, i: u64) -> (f32, f32) { let t = if side == 0 { x.rows[i] } else { x.columns[i] }; (t.at, t.base) }
+
+/// What the items ask for across.
+fn Page.tiles_across(mut p: Page, mut x: Plan) needs { looks.letters.Letters } {
+    for i in 0u64..x.tiles.len() {
+        let b = x.tiles[i].b
+        let e = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+        let w = p.outer_wants(b)
+        let m = x.tiles[i].s.m[1] + x.tiles[i].s.m[3]
+        x.tiles[i].min = w.0
+        x.tiles[i].max = w.1
+        let clips = p.s.owns[e].over_x != looks.css.VISIBLE && p.s.owns[e].over_x != looks.css.CLIP
+        // Over several tracks with one of `fr` there is no least size by content.
+        let (auto, fr) = (false, false)
+        for j in x.tiles[i].c..x.tiles[i].c + x.tiles[i].cn { let t = x.columns[j.to_u64()]; auto = auto || t.min == BY_AUTO; fr = fr || t.max == FR }
+        let none = clips || !auto || (fr && x.tiles[i].cn > 1)
+        x.tiles[i].least = if p.s.owns[e].min_w.unit == .Auto && none { m + across(x.tiles[i].s) } else { w.0 }
+    }
+}
+
+fn Page.grid_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    let gap = p.gap_of(b, o, true, 0.0)
+    let x = p.plan(b, OPEN, OPEN, gap, 0.0)
+    p.tiles_across(mut x)
+    let tiles = p.across_tiles(x, gap, 0)
+    p.size_tracks(mut x.columns, tiles, true, OPEN, gap, true, false)
+    let min = tracks_sum(x.columns, gap)
+    p.size_tracks(mut x.columns, tiles, true, OPEN, gap, false, false)
+    (min, tracks_sum(x.columns, gap))
+}
+
+fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
+    let k = b.to_u64()
+    let me = p.boxes[k]
+    let o = p.s.looks[me.look.to_u64()].own.to_u64()
+    let s = p.sides(me.look, q.whole_w)
+    let rtl = p.text_of(me.look).rtl
+    let (ex, ey) = (across(s), along(s))
+    let w = std.f32.max(q.w - ex, 0.0)
+    let h = if q.h >= 0.0 { std.f32.max(q.h - ey, 0.0) } else { OPEN }
+    let (gap_x, gap_y) = (p.gap_of(b, o, true, w), p.gap_of(b, o, false, std.f32.max(h, 0.0)))
+    let x = p.plan(b, w, h, gap_x, gap_y)
+    let (justify, align) = (plain_spread(p.s.owns[o].justify_content, rtl), plain_spread(p.s.owns[o].align_content, false))
+    // The tracks that come from the grid around it are sized there.
+    let (mine_x, mine_y) = match p.subs.lookup(b) { .Some(z) => if z.up == me.up { (z.columns == 0 || z.x.len() != x.columns.len(), z.rows == 0) } else { (true, true) }, .None => (true, true) }
+    let known_y = !mine_y && (match p.subs.lookup(b) { .Some(z) => z.y.len() == x.rows.len(), .None => false })
+    if mine_x {
+        p.tiles_across(mut x)
+        let tiles = p.across_tiles(x, gap_x, 0)
+        p.size_tracks(mut x.columns, tiles, true, w, gap_x, false, justify < 2)
+        let _ = set_tracks(mut x.columns, w, gap_x, justify)
+    } else if p.subs.lookup(b) is .Some(z) { take_tracks(mut x.columns, z.x, s.m[3] + s.b[3] + s.p[3], s.m[1] + s.b[1] + s.p[1], gap_x, z.gap_x) }
+    let (down, subs): (Vec<Tile>, Vec<u32>) = ([], [])
+    // Widths of the items, then how tall they are with them.
+    let widths: Vec<f32> = []
+    for i in 0u64..x.tiles.len() {
+        let t = x.tiles[i]
+        let c = t.b
+        let (_, aw) = area_size(x.columns, t.c, t.cn)
+        let look = p.boxes[c.to_u64()].look
+        let e = p.s.looks[look.to_u64()].own.to_u64()
+        let z = p.sides(look, aw)
+        x.tiles[i].s = z
+        let kind = p.boxes[c.to_u64()].kind
+        let room = std.f32.max(aw - z.m[1] - z.m[3], 0.0)
+        let word = p.side_word(o, e, true, rtl, p.text_of(look).rtl, 0.0)
+        let auto = p.s.owns[e].margin[1].unit == .Auto || p.s.owns[e].margin[3].unit == .Auto
+        let is_picture = kind == .Picture || kind == .Mark
+        let stretches = p.s.owns[e].open_w() && !auto && (word == 1 || word == 0 && (!is_picture || p.s.owns[e].soft & 1 != 0) && (p.s.owns[e].ratio == 0.0 || !p.s.owns[e].height.is_said()))
+        let v = if stretches { p.hold_w(c, room, aw, across(z)) } else { p.fit_width(c, aw, h, room) }
+        widths.push(v)
+        let (shares_x, shares_y) = match p.subs.lookup(c) { .Some(z) => (z.columns > 0, z.rows > 0), .None => (false, false) }
+        if shares_x { p.give_tracks(t, x.columns, true) }
+        if shares_y { if p.subs.remove(c) is .Some(s2) { if s2.y.len() > 0 { p.boxes[c.to_u64()].is_done = false }; s2.y.clear(); p.subs.insert(c, s2) } }
+        // Whether its height hangs on that of the rows: then it asks for nothing.
+        let r = Room { w: v, whole_w: aw, whole_h: OPEN }
+        let tall = if is_picture { p.picture_size(c, r, OPEN).1 } else { let said = p.tall(c, r); if said >= 0.0 { said } else { p.height_at(c, r) } }
+        let outer = std.f32.max(tall + z.m[0] + z.m[2], 0.0)
+        let clips = p.s.owns[e].over_y != looks.css.VISIBLE && p.s.owns[e].over_y != looks.css.CLIP
+        let fr = false
+        for j in t.r..t.r + t.rn { fr = fr || x.rows[j.to_u64()].max == FR }
+        // Items whose lines of text shall stand on one line: how far these lie from the edge.
+        let a = p.s.owns[e].margin
+        let line = p.side_word(o, e, false, false, false, 0.0)
+        if (line == 9 || line == 11) && a[0].unit != .Auto && a[2].unit != .Auto {
+            if is_picture { x.tiles[i].line = if line == 9 { z.m[0] + tall } else { z.m[2] } } else {
+                p.lay_alone(c, Room { w: v, h: tall, whole_w: aw, whole_h: OPEN })
+                let y = p.boxes[c.to_u64()]
+                x.tiles[i].line = if line == 9 { z.m[0] + (if y.line != NO_LINE { y.line } else { tall }) } else { z.m[2] + tall - (if y.last_line != NO_LINE { y.last_line } else if y.line != NO_LINE { y.line } else { tall }) }
+            }
+            x.tiles[i].lined = line
+        }
+        x.tiles[i].min = outer
+        x.tiles[i].max = outer
+        x.tiles[i].least = if p.s.owns[e].min_h.unit == .Auto && (clips || fr && t.rn > 1) && !p.s.owns[e].height.is_said() { z.m[0] + z.m[2] + along(z) } else { outer }
+        if shares_y {
+            // Its items ask instead of it.
+            let (before, after) = (z.m[0] + z.b[0] + z.p[0], z.m[2] + z.b[2] + z.p[2])
+            let own = p.gap_of(c, e, false, 0.0)
+            if p.subs.lookup(c) is .Some(s2) { for q2 in s2.asks { let y = asked_of(q2, 0, q2.r == 0, q2.r + q2.rn == t.rn, before, after, (own - gap_y) / 2.0); y.r += t.r; down.push(y) } }
+            x.tiles[i].min = before + after
+            x.tiles[i].max = before + after
+            x.tiles[i].least = before + after
+        }
+    }
+    line_up(mut x)
+    for t in x.tiles { down.push(t) }
+    p.size_tracks(mut x.rows, down, false, h, gap_y, false, align < 2)
+    let end = set_tracks(mut x.rows, h, gap_y, align)
+    if !mine_y {
+        if p.subs.remove(b) is .Some(z) {
+            if known_y {
+                take_tracks(mut x.rows, z.y, s.m[0] + s.b[0] + s.p[0], s.m[2] + s.b[2] + s.p[2], gap_y, z.gap_y)
+                let n = x.rows.len(); if n > 0 { end = x.rows[n - 1].at + x.rows[n - 1].base }
+            } else { z.asks = down.clone() }
+            p.subs.insert(b, z)
+        }
+    }
+    let ih = h
+    if ih < 0.0 {
+        ih = std.f32.max(p.hold_h(o, std.f32.max(end + ey, p.fills(b, q.whole_h, s)), q.whole_h, ey) - ey, 0.0)
+        if p.s.owns[o].ratio > 0.0 { ih = std.f32.max(ih, p.by_ratio_h(b, q.w, q.whole_w) - ey) }
+        // A least height gives the rows more room.
+        if ih > end + 0.01 && mine_y { p.size_tracks(mut x.rows, down, false, ih, gap_y, false, align < 2); let _ = set_tracks(mut x.rows, ih, gap_y, align) }
+    }
+    let (left, top) = (s.b[3] + s.p[3], s.b[0] + s.p[0])
+    let (line, last_line, far, low) = (NO_LINE, NO_LINE, 0.0f32, 0.0f32)
+    let first_row = 1000000i32
+    for t in x.tiles { first_row = std.num.min(first_row, t.r) }
+    for i in 0u64..x.tiles.len() {
+        let t = x.tiles[i]
+        let c = t.b.to_u64()
+        let look = p.boxes[c].look
+        let e = p.s.looks[look.to_u64()].own.to_u64()
+        let (ax, aw) = area_size(x.columns, t.c, t.cn)
+        let (ay, ah) = area_size(x.rows, t.r, t.rn)
+        if p.subs.lookup(t.b) is .Some(z) { if z.rows > 0 { p.give_tracks(t, x.rows, false) } }
+        let z = t.s
+        let is_picture = p.boxes[c].kind == .Picture || p.boxes[c].kind == .Mark
+        let m = p.s.owns[e].margin
+        let word = p.side_word(o, e, false, false, false, 0.0)
+        let r = Room { w: widths[i], whole_w: aw, whole_h: ah }
+        let auto = m[0].unit == .Auto || m[2].unit == .Auto
+        if p.s.owns[e].open_h() && !auto && (word == 1 || word == 0 && (!is_picture || p.s.owns[e].soft & 2 != 0)) { r.h = p.hold_h(e, std.f32.max(ah - z.m[0] - z.m[2], 0.0), ah, along(z)) }
+        if p.s.owns[e].ratio > 0.0 && !is_picture && word == 0 && r.h >= 0.0 {
+            // A width that fills its columns decides, and the height follows. Else the height of its rows does.
+            let wide = p.side_word(o, e, true, rtl, p.text_of(look).rtl, 0.0)
+            if p.s.owns[e].width.is_said() || p.s.owns[e].max_w.is_said() || wide < 2 { r.h = OPEN } else { r.w = p.by_ratio_w(t.b, r.h, aw) }
+        }
+        p.lay_alone(t.b, r)
+        let y = p.boxes[c]
+        let free = aw - y.w - z.m[1] - z.m[3]
+        let side = p.side_word(o, e, true, rtl, p.text_of(look).rtl, free)
+        let px = if m[3].unit == .Auto || m[1].unit == .Auto { p.across_at(look, z, free, rtl, 0) } else { z.m[3] + (match side { 3 | 11 => if rtl { 0.0 } else { free }, 8 => free / 2.0, _ => if rtl { free } else { 0.0 } }) }
+        let ax = if rtl { w - ax - aw } else { ax }
+        let free = ah - y.h - z.m[0] - z.m[2]
+        word = p.side_word(o, e, false, false, false, free)
+        let py = z.m[0] + (if auto { if m[0].unit == .Auto && m[2].unit == .Auto { std.f32.max(free, 0.0) / 2.0 } else if m[0].unit == .Auto { std.f32.max(free, 0.0) } else { 0.0 } } else { match word { 9 => t.shift, 11 => free - t.shift, 3 | 5 | 7 => free, 8 => free / 2.0, _ => 0.0 } })
+        let (dx, dy) = p.moved(look, aw, ah)
+        p.boxes[c].x = left + ax + px + dx
+        p.boxes[c].y = top + ay + py + dy
+        let shows = p.s.owns[e].over_x == looks.css.VISIBLE
+        far = std.f32.max(far, p.boxes[c].x + (if shows { std.f32.max(y.over_x, y.w) } else { y.w }))
+        low = std.f32.max(low, p.boxes[c].y + (if shows { std.f32.max(y.over_y, y.h) } else { y.h }))
+        if line == NO_LINE && t.r == first_row { line = p.boxes[c].y + (if y.line != NO_LINE { y.line } else { y.h }) }
+        last_line = p.boxes[c].y + (if y.last_line != NO_LINE { y.last_line } else if y.line != NO_LINE { y.line } else { y.h })
+    }
+    p.boxes[k].h = ih + ey
+    p.boxes[k].line = line
+    p.boxes[k].last_line = last_line
+    p.boxes[k].over_x = std.f32.max(far, q.w)
+    p.boxes[k].over_y = std.f32.max(low, ih + ey)
+    if me.has_out {
+        let c = me.first
+        while c != 0 {
+            let i = c.to_u64()
+            let y = p.boxes[i]
+            if y.is_out {
+                let e = p.s.looks[y.look.to_u64()].own.to_u64()
+                let (ax, ay) = (side_of(p.side_word(o, e, true, rtl, p.text_of(y.look).rtl, 0.0)), side_of(p.side_word(o, e, false, false, false, 0.0)))
+                if rtl { ax = 2 - ax }
+                p.area_of(x, b, c, o, e, w, h, Hold { x: left, y: top, w, h: ih }, Hold { x: s.b[3], y: s.b[0], w: q.w - s.b[1] - s.b[3], h: ih + s.p[0] + s.p[2] }, rtl)
+                // The place it would have had is counted from the edges of what holds it.
+                let on = p.s.owns[o].position != looks.css.STATIC
+                let at = if on { p.areas.lookup(c) ?? Hold { x: s.b[3], y: s.b[0], w: q.w - s.b[1] - s.b[3], h: ih + s.p[0] + s.p[2] } } else { Hold { x: left, y: top, w, h: ih } }
+                p.boxes[i].at_x = ax
+                p.boxes[i].at_y = ay
+                p.boxes[i].still_x = at.x + (match ax { 0 => 0.0, 1 => at.w / 2.0, _ => at.w })
+                p.boxes[i].still_y = at.y + (match ay { 0 => 0.0, 1 => at.h / 2.0, _ => at.h })
+            }
+            c = y.next
+        }
+    }
+}
+
+fn span_of(p: Page, v: looks.css.Val) -> i32 { if v is .List(l) { if p.s.kept.item(l, 0) == .Word(1) { if p.s.kept.item(l, 1) is .Num(n) { return std.f32.clamp(n, 1.0, 1000.0).to_i32() } } }; 0 }
+
+fn held_line(v: i32) -> i32 { std.num.clamp(v, -1000, MOST_LINES - 1001) }
+
+fn turned(x: Tile) -> Tile { let y = x; y.r = x.c; y.rn = x.cn; y.c = x.r; y.cn = x.rn; y }
+
+fn tracks_sum(all: Vec<Track>, gap: f32) -> f32 { let (s, k) = (0.0f32, 0u32); for t in all { s += t.base; if !t.gone { k += 1 } }; if k > 1 { s += gap * (k - 1).to_f32() }; s }
+
+fn side_of(v: u8) -> u8 { match v { 3 | 11 => 2, 8 => 1, _ => 0 } }

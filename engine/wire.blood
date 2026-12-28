@@ -1,0 +1,83 @@
+/// The way to the network: names, connections, TLS and HTTP are in Rust, in the folder `wire`.
+namespace owl.wire
+
+/// The functions of `wire/src/lib.rs`. A slice goes over as its address and its length. Rust copies what it
+/// gets before it returns, and never gives out an address: a request is a number.
+pub extern service Wire {
+    fn start(url: [u8], head: [u8], body: [u8], post: bool, refuse_local: bool, max_body: u64, first: u64, total: u64) -> u64 = "owl_wire_start"
+    fn wait(job: u64, ms: u64) -> i32 = "owl_wire_wait"
+    fn size(job: u64, part: u32) -> u64 = "owl_wire_size"
+    fn take(job: u64, part: u32, mut to: [u8]) -> u64 = "owl_wire_take"
+    fn end(job: u64) = "owl_wire_end"
+    fn watch(mb: u64) = "owl_wire_watch"
+}
+
+/// Why nothing came. The numbers are those of `Why` in `wire/src/fetch.rs`.
+@derive(Copy, Eq, Show)
+pub enum Why { Name, Local, Dead, Certificate, Tls, Late, Closed, Garbled, Large, Broken }
+
+pub struct Lost { pub why: Why, pub text: str }
+
+pub struct Request {
+    pub url: str
+    /// Lines `Name: value`, made with `Request.set`.
+    head: str = ""
+    pub post: Option<Vec<u8>> = .None
+    /// Refuse addresses of this computer and the local network.
+    pub refuse_local: bool
+    /// Bytes of the answer.
+    pub most: u64
+    /// Milliseconds until the headers, and until everything must be there.
+    pub first: u64
+    pub total: u64
+}
+
+/// `local`: it came from this computer or the local network.
+pub struct Reply { pub status: u16, head: Vec<(str, str)>, pub body: Vec<u8>, pub local: bool }
+
+/// Adds a header. False when the value has a line break or the like, which would make a header of its own.
+pub fn Request.set(mut r: Request, name: str, value: str) -> bool {
+    let bytes: [u8] = value
+    // A tab is no danger, and cookies may have one.
+    for b in bytes { if (b < ' ' && b != '\t') || b == 127 { return false } }
+    r.head.push("$name: $value\n")
+    true
+}
+
+/// All values of a header. `name` is in small letters.
+pub fn Reply.all(r: Reply, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in r.head { if h.0 == name { out.push(h.1.clone()) } }
+    out
+}
+
+pub fn Reply.first(r: Reply, name: str) -> Option<str> { r.all(name).get_cloned(0) }
+
+/// A part of the answer, moved over from Rust.
+priv fn part(job: u64, which: u32) -> Vec<u8> needs { Wire } {
+    let out: Vec<u8> = Vec.filled(Wire.size(job, which), 0)
+    if out.len() > 0 && Wire.take(job, which, mut out) != out.len() { return [] }
+    out
+}
+
+/// Sends a request and waits for the whole answer. Redirects are not followed.
+pub fn send(r: Request) -> Reply needs { Wire } fails { Lost } {
+    let body: Vec<u8> = if r.post is .Some(p) { p.clone() } else { [] }
+    let job = Wire.start(r.url, r.head, body, r.post is .Some(_), r.refuse_local, r.most, r.first, r.total)
+    if job == 0 { fail Lost { why: .Broken, text: "this request cannot be sent" } }
+    // Also stops it when it still runs.
+    defer Wire.end(job)
+    let code: i32 = 0
+    while code == 0 { code = Wire.wait(job, r.total + 1000) }
+    if code < 0 {
+        let whys: [Why; 10] = [.Name, .Local, .Dead, .Certificate, .Tls, .Late, .Closed, .Garbled, .Large, .Broken]
+        let at = (-(code + 1)).to_u64()
+        fail Lost { why: if at < whys.len() { whys[at] } else { .Broken }, text: std.text.from_utf8_lossy(part(job, 2)) }
+    }
+    let head: Vec<(str, str)> = []
+    for line in std.text.from_utf8_lossy(part(job, 0)).split("\n") {
+        let p = line.split_once(": ") catch { _ => continue }
+        head.push((p.before.clone(), p.after.trim().clone()))
+    }
+    Reply { status: code.to_u16(), head, body: part(job, 1), local: Wire.size(job, 3) > 0 }
+}

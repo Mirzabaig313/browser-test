@@ -1,0 +1,476 @@
+/// Tables: how wide columns are, how tall rows, and where each cell stands.
+namespace looks.lay
+
+const MOST_COLUMNS: u64 = 2000
+
+@derive(Copy)
+pub struct Cell { pub b: u32, row: u32, column: u32, rows: u32, columns: u32 }
+
+/// Rows that belong together, up to but without `to`.
+@derive(Copy)
+pub struct Group { pub from: u32, pub to: u32, pub look: u32, pub node: u32, pub y: f32 = 0.0, pub h: f32 = 0.0, pub x: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Row { pub look: u32, pub node: u32, pub y: f32 = 0.0, pub h: f32 = 0.0, pub x: f32 = 0.0 }
+
+pub struct Table {
+    pub cells: Vec<Cell> = []
+    pub rows: Vec<Row> = []
+    pub groups: Vec<Group> = []
+    /// The looks of `<col>`, one for each column.
+    columns: Vec<u32> = []
+    column_groups: Vec<Group> = []
+    pub captions: Vec<u32> = []
+    is_loose: bool = false
+    /// For each column, up to which row a cell from above reaches.
+    taken: Vec<u32> = []
+    /// The table without its captions: where it begins, and how tall it is.
+    pub top: f32 = 0.0
+    pub high: f32 = 0.0
+    /// Where the rows stand across.
+    pub left: f32 = 0.0
+    pub wide: f32 = 0.0
+    gap_x: f32 = 0.0
+    gap_y: f32 = 0.0
+    /// Neighbours share one line: those above and below of each row, and those beside each column, as they are seen from left to right.
+    pub collapse: bool = false
+    level: Vec<Seam> = []
+    upright: Vec<Seam> = []
+    /// Where the columns begin and how wide they are.
+    lefts: Vec<f32> = []
+    widths: Vec<f32> = []
+}
+
+/// A line between two cells. Of all that ask for one there the highest `rank` wins.
+@derive(Copy, Eq)
+priv struct Seam { w: f32 = 0.0, style: u8 = 0, ink: u32 = 0, rank: i32 = 0 }
+
+/// Wins over all, and is no line.
+const NO_SEAM: Seam = Seam { rank: 0x7FFFFFFF }
+/// Tables with more places for lines than this have none.
+const MOST_SEAMS: u64 = 2_000_000
+
+fn Table.start_row(mut x: Table, look: u32, node: u32) { x.is_loose = false; x.rows.push(Row { look, node }) }
+
+/// No cell reaches out of its group.
+fn Table.end_group(mut x: Table) { x.is_loose = false; let n = x.rows.len().to_u32(); for i in 0u64..x.taken.len() { x.taken[i] = std.num.min(x.taken[i], n) } }
+
+fn Table.add_columns(mut x: Table, n: u32, look: u32) { for _ in 0u32..n { if x.columns.len() < MOST_COLUMNS { x.columns.push(look) } } }
+
+fn Table.add_cell(mut x: Table, b: u32, columns: u32, rows: u32) {
+    let row = (std.num.max(x.rows.len(), 1) - 1).to_u32()
+    let c: u64 = 0
+    // Cells of this row that stand before it have marked their columns as taken.
+    while c < x.taken.len() && x.taken[c] > row { c += 1 }
+    c = std.num.min(c, MOST_COLUMNS - 1)
+    let columns = std.num.min(columns.to_u64(), MOST_COLUMNS - c)
+    while x.taken.len() < c + columns { x.taken.push(0) }
+    let end = if rows == 0 { 0xFFFFFFFFu32 } else { row + rows }
+    for i in c..c + columns { x.taken[i] = end }
+    x.cells.push(Cell { b, row, column: c.to_u32(), rows: end - row, columns: columns.to_u32() })
+}
+
+fn Table.settle(mut x: Table, p: Page, t: looks.css.Text) {
+    let n = x.rows.len().to_u32()
+    let g: u64 = 0
+    for i in 0u64..x.cells.len() {
+        let c = x.cells[i]
+        while g < x.groups.len() && x.groups[g].to <= c.row { g += 1 }
+        let end = if g < x.groups.len() && x.groups[g].from <= c.row { x.groups[g].to } else { n }
+        x.cells[i].rows = std.num.max(std.num.min(c.rows, end - c.row), 1)
+    }
+    x.collapse = t.collapse
+    x.gap_x = t.gap_x
+    x.gap_y = t.gap_y
+    if t.collapse { x.gap_x = 0.0; x.gap_y = 0.0 }
+    x.taken = []
+}
+
+/// The line that a part of a table asks for at one side. The wider wins, then the more striking kind.
+fn Page.seam(p: Page, look: u32, side: u64) -> Seam {
+    if look == 0 { return Seam {} }
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let style = p.s.owns[o].border_style[side]
+    if style == looks.css.HIDDEN_LINE { return NO_SEAM }
+    let w = std.f32.min(p.s.owns[o].border[side], 4000.0)
+    if style == 0 || w <= 0.0 { return Seam {} }
+    let order: [i32; 9] = [0, 7, 6, 5, 8, 2, 4, 1, 3]
+    Seam { w, style, ink: p.s.owns[o].border_ink[side].over(p.text_of(look).color), rank: (w * 16.0).to_i32() * 16 + order[style.to_u64()] }
+}
+
+/// Of equal ones the first stays.
+fn put_seam(mut v: Vec<Seam>, i: u64, s: Seam) { if s.rank > v[i].rank { v[i] = s } }
+
+/// Finds the lines of a table whose cells share them. Cells and the table itself then hold half of the lines around them.
+fn Page.share_lines(mut p: Page, mut x: Table, b: u32, look: u32) {
+    let rows = x.rows.len()
+    let n = x.columns.len()
+    for c in x.cells { n = std.num.max(n, (c.column + c.columns).to_u64()) }
+    let own = p.own_of(look)
+    own.padding = [looks.css.px(0.0), looks.css.px(0.0), looks.css.px(0.0), looks.css.px(0.0)]
+    if rows == 0 || n == 0 || (rows + 1) * (n + 1) > MOST_SEAMS { p.boxes[b.to_u64()].look = p.s.derive(look.to_u64() | 15 << 40, 0, p.text_of(look), own); return }
+    let rtl = p.text_of(look).rtl
+    let (level, upright): (Vec<Seam>, Vec<Seam>) = (Vec.filled((rows + 1) * n, Seam {}), Vec.filled(rows * (n + 1), Seam {}))
+    // Cells may lie over each other: all of them together get so many steps.
+    let left = 4 * MOST_SEAMS
+    for c in x.cells {
+        let l = p.boxes[c.b.to_u64()].look
+        let (r, z) = (c.row.to_u64(), std.num.min((c.row + c.rows).to_u64(), rows))
+        let (a, e) = if rtl { (n - (c.column + c.columns).to_u64(), n - c.column.to_u64()) } else { (c.column.to_u64(), (c.column + c.columns).to_u64()) }
+        let area = (z - r + 1) * (e - a + 1)
+        if area > left { break }
+        left -= area
+        let (up, down, west, east) = (p.seam(l, 0), p.seam(l, 2), p.seam(l, 3), p.seam(l, 1))
+        for j in a..e { put_seam(mut level, r * n + j, up); put_seam(mut level, z * n + j, down); for i in r + 1..z { level[i * n + j] = NO_SEAM } }
+        for i in r..z { put_seam(mut upright, i * (n + 1) + a, west); put_seam(mut upright, i * (n + 1) + e, east); for j in a + 1..e { upright[i * (n + 1) + j] = NO_SEAM } }
+    }
+    for i in 0u64..rows { p.ring(mut level, mut upright, x.rows[i].look, n, (i, i + 1), (0, n)) }
+    for g in x.groups { if g.to > g.from { p.ring(mut level, mut upright, g.look, n, (g.from.to_u64(), g.to.to_u64()), (0, n)) } }
+    for i in 0u64..x.columns.len() { let at = if rtl { n - 1 - i } else { i }; p.ring(mut level, mut upright, x.columns[i], n, (0, rows), (at, at + 1)) }
+    for g in x.column_groups { if g.to > g.from { let (a, z) = (g.from.to_u64(), g.to.to_u64()); p.ring(mut level, mut upright, g.look, n, (0, rows), if rtl { (n - z, n - a) } else { (a, z) }) } }
+    p.ring(mut level, mut upright, look, n, (0, rows), (0, n))
+    for c in x.cells {
+        let l = p.boxes[c.b.to_u64()].look
+        let (r, z) = (c.row.to_u64(), std.num.min((c.row + c.rows).to_u64(), rows))
+        let (a, e) = if rtl { (n - (c.column + c.columns).to_u64(), n - c.column.to_u64()) } else { (c.column.to_u64(), (c.column + c.columns).to_u64()) }
+        let w: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for j in a..e { w[0] = std.f32.max(w[0], level[r * n + j].w); w[2] = std.f32.max(w[2], level[z * n + j].w) }
+        for i in r..z { w[3] = std.f32.max(w[3], upright[i * (n + 1) + a].w); w[1] = std.f32.max(w[1], upright[i * (n + 1) + e].w) }
+        p.boxes[c.b.to_u64()].look = p.halved(l, p.own_of(l), w)
+    }
+    // Beside the table only its first row counts.
+    let w: [f32; 4] = [0.0, upright[n].w, 0.0, upright[0].w]
+    for j in 0u64..n { w[0] = std.f32.max(w[0], level[j].w); w[2] = std.f32.max(w[2], level[rows * n + j].w) }
+    p.boxes[b.to_u64()].look = p.halved(look, own, w)
+    x.level = level
+    x.upright = upright
+}
+
+/// The lines that a row, a column or a group of them asks for around itself.
+fn Page.ring(p: Page, mut level: Vec<Seam>, mut upright: Vec<Seam>, look: u32, n: u64, rows: (u64, u64), columns: (u64, u64)) {
+    if look == 0 { return }
+    let s = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].border_style
+    if s[0] | s[1] | s[2] | s[3] == 0 { return }
+    let (up, right, down, left) = (p.seam(look, 0), p.seam(look, 1), p.seam(look, 2), p.seam(look, 3))
+    for j in columns.0..columns.1 { put_seam(mut level, rows.0 * n + j, up); put_seam(mut level, rows.1 * n + j, down) }
+    for i in rows.0..rows.1 { put_seam(mut upright, i * (n + 1) + columns.0, left); put_seam(mut upright, i * (n + 1) + columns.1, right) }
+}
+
+/// The look of a box that holds half of the lines `w` around it. The table draws them.
+fn Page.halved(mut p: Page, look: u32, own: looks.css.Own, w: [f32; 4]) -> u32 {
+    let (o, more) = (own, 0u64)
+    for i in 0u64..4 {
+        let k = std.f32.round(w[i] * 4.0)
+        more = more << 16 | k.to_u64()
+        o.border[i] = k / 8.0
+        o.border_style[i] = 1
+        o.border_ink[i] = looks.css.CLEAR
+    }
+    p.s.derive(look.to_u64() | 14 << 40, more, p.text_of(look), o)
+}
+
+/// What each column asks for. `fixed` and `share`: `OPEN` if nothing is said.
+@derive(Copy)
+priv struct Column { min: f32 = 0.0, max: f32 = 0.0, fixed: f32 = OPEN, share: f32 = OPEN }
+
+fn Column.set(mut c: Column, l: looks.css.Len, sides: f32) {
+    if l.unit == .Px && l.v > 0.0 { c.fixed = std.f32.max(c.fixed, l.v + sides) }
+    if l.unit == .P && l.v > 0.0 { c.share = std.f32.max(c.share, l.v) }
+}
+
+fn Page.table_columns(mut p: Page, k: u64, is_fixed: bool) -> Vec<Column> needs { looks.letters.Letters } {
+    let n = p.tables[k].columns.len()
+    for c in p.tables[k].cells { n = std.num.max(n, (c.column + c.columns).to_u64()) }
+    let w: Vec<Column> = Vec.filled(n, Column {})
+    let gap = p.tables[k].gap_x
+    for i in 0u64..p.tables[k].columns.len() { w[i].set(p.s.owns[p.s.looks[p.tables[k].columns[i].to_u64()].own.to_u64()].width, 0.0) }
+    // Cells over several columns come later, the narrower ones first.
+    let wide: Vec<(u32, u32, f32, f32)> = []
+    for i in 0u64..p.tables[k].cells.len() {
+        let c = p.tables[k].cells[i]
+        if is_fixed && c.row > 0 { continue }
+        let look = p.boxes[c.b.to_u64()].look
+        let o = p.s.looks[look.to_u64()].own.to_u64()
+        let sides = if p.s.owns[o].border_box { 0.0 } else { across(p.sides(look, 0.0)) }
+        let l = p.s.owns[o].width
+        let (min, max) = if is_fixed { (0.0f32, 0.0f32) } else { p.wants(c.b) }
+        let limit = p.s.owns[o].max_w
+        if limit.unit == .Px { max = std.f32.max(std.f32.min(max, limit.v + sides), min) }
+        let least = p.s.owns[o].min_w
+        if least.unit == .Px { min = std.f32.max(min, least.v + sides); max = std.f32.max(max, min) }
+        let at = c.column.to_u64()
+        if c.columns == 1 {
+            w[at].min = std.f32.max(w[at].min, min)
+            w[at].max = std.f32.max(w[at].max, max)
+            w[at].set(l, sides)
+        } else {
+            if is_fixed && l.unit == .Px { for j in at..at + c.columns.to_u64() { w[j].set(looks.css.px(l.v / c.columns.to_f32()), 0.0) } }
+            wide.push((c.columns, i.to_u32(), min, if l.unit == .Px { std.f32.max(max, l.v + sides) } else { max }))
+        }
+    }
+    for i in 0u64..n { if w[i].fixed >= 0.0 { w[i].fixed = std.f32.max(w[i].fixed, w[i].min); w[i].max = w[i].fixed } }
+    wide.sort_by({ a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) })
+    for x in wide {
+        let c = p.tables[k].cells[x.1.to_u64()]
+        let (a, z) = (c.column.to_u64(), (c.column + c.columns).to_u64())
+        // Its least and its widest are shared out like the width of a whole table.
+        let part: Vec<Column> = []
+        for i in a..z { part.push(w[i]) }
+        let gaps = gap * (c.columns - 1).to_f32()
+        let (low, high) = (share_columns(part, x.2 - gaps, false), share_columns(part, x.3 - gaps, false))
+        for i in a..z { w[i].min = std.f32.max(w[i].min, low[i - a]); w[i].max = std.f32.max(w[i].max, high[i - a]) }
+        for i in a..z { w[i].max = std.f32.max(w[i].max, w[i].min) }
+    }
+    w
+}
+
+/// Shares the width of the table out to its columns.
+fn share_columns(w: Vec<Column>, room: f32, is_fixed: bool) -> Vec<f32> {
+    let n = w.len()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    if is_fixed {
+        let (known, open) = (0.0f32, 0u32)
+        for c in w { let v = said_width(c, room); if v >= 0.0 { known += v } else { open += 1 } }
+        let rest = std.f32.max(room - known, 0.0)
+        let stretch = if open == 0 && known > 0.0 { std.f32.max(room / known, 1.0) } else { 1.0 }
+        for c in w { let v = said_width(c, room); out.push(if v >= 0.0 { v * stretch } else { rest / open.to_f32() }) }
+        return out
+    }
+    let left = room
+    for c in w { out.push(c.min); left -= c.min }
+    // First columns with a share of the whole, then those with a width, then the rest up to their widest.
+    for step in 0u8..3 {
+        let sum = 0.0f32
+        for i in 0u64..n { sum += std.f32.max(goal_width(w[i], step, room) - out[i], 0.0) }
+        if sum <= 0.0 || left <= 0.0 { continue }
+        let k = std.f32.min(left / sum, 1.0)
+        for i in 0u64..n { out[i] += std.f32.max(goal_width(w[i], step, room) - out[i], 0.0) * k }
+        left -= sum * k
+    }
+    if left > 0.0 {
+        // What is left goes to those without a width, else to those without a share, else to all.
+        let kind = 2u8
+        for c in w { if c.share < 0.0 { kind = std.num.min(kind, if c.fixed < 0.0 { 0 } else { 1 }) } }
+        let total = 0.0f32
+        for c in w { if takes_rest(c, kind) { total += std.f32.max(c.max, 0.01) } }
+        for i in 0u64..n { if takes_rest(w[i], kind) { out[i] += left * std.f32.max(w[i].max, 0.01) / total } }
+    }
+    out
+}
+
+fn Page.is_fixed_table(p: Page, b: u32) -> bool {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    p.s.owns[o].fixed_table && p.s.owns[o].width.unit != .Auto && p.s.owns[o].width.unit != .MaxContent
+}
+
+fn Page.table_gaps(p: Page, k: u64, n: u64) -> f32 { if n == 0 { 0.0 } else { p.tables[k].gap_x * (n - 1).to_f32() + (if p.tables[k].collapse { 0.0 } else { 2.0 * p.tables[k].gap_x }) } }
+
+/// Without border and padding, which are added outside.
+fn Page.table_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters } {
+    let k = p.boxes[b.to_u64()].data.to_u64()
+    let w = p.table_columns(k, p.is_fixed_table(b))
+    let gaps = p.table_gaps(k, w.len())
+    let (min, max, by_share) = (gaps, gaps, 0.0f32)
+    // Columns with a share need the whole to be wide enough for the share to hold.
+    for c in w { min += c.min; max += c.max; if c.share > 0.0 { by_share = std.f32.max(by_share, c.max / c.share) } }
+    for i in 0u64..p.tables[k].captions.len() { let c = p.tables[k].captions[i]; min = std.f32.max(min, p.outer_wants(c).0) }
+    (min, std.f32.max(max, std.f32.min(by_share, 100000.0)))
+}
+
+/// Lays out a caption at `y`. Gives the next free height.
+fn Page.caption(mut p: Page, c: u32, y: f32, w: f32) -> f32 needs { looks.letters.Letters } {
+    let s = p.sides(p.boxes[c.to_u64()].look, w)
+    let room = std.f32.max(w - s.m[1] - s.m[3], 0.0)
+    p.lay_alone(c, Room { w: p.block_width(c, w, OPEN, room, across(s)), whole_w: w })
+    let (dx, dy) = p.moved(p.boxes[c.to_u64()].look, w, OPEN)
+    p.boxes[c.to_u64()].x = s.m[3] + dx
+    p.boxes[c.to_u64()].y = y + s.m[0] + dy
+    y + s.m[0] + p.boxes[c.to_u64()].h + s.m[2]
+}
+
+fn Page.lay_table(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
+    let me = p.boxes[b.to_u64()]
+    let k = me.data.to_u64()
+    let o = p.s.looks[me.look.to_u64()].own.to_u64()
+    let rtl = p.text_of(me.look).rtl
+    let s = p.sides(me.look, q.whole_w)
+    let is_fixed = p.is_fixed_table(b)
+    let (gap_x, gap_y, collapse) = (p.tables[k].gap_x, p.tables[k].gap_y, p.tables[k].collapse)
+    let (out_x, out_y) = if collapse { (0.0f32, 0.0f32) } else { (gap_x, gap_y) }
+    let w = p.table_columns(k, is_fixed)
+    let n = w.len()
+    let columns = share_columns(w, std.f32.max(q.w - across(s) - p.table_gaps(k, n), 0.0), is_fixed)
+    let left: Vec<f32> = Vec.with_capacity(n)
+    let x = s.b[3] + s.p[3] + out_x
+    for c in columns { left.push(x); x += c + gap_x }
+    if rtl { for i in 0u64..n { left[i] = q.w - left[i] - columns[i] } }
+
+    // Captions stand outside the frame.
+    let top = 0.0f32
+    for i in 0u64..p.tables[k].captions.len() { let c = p.tables[k].captions[i]; if !p.text_of(p.boxes[c.to_u64()].look).caption_below { top = p.caption(c, top, q.w) } }
+
+    // Rows are as tall as their tallest cell.
+    let rows = p.tables[k].rows.len()
+    let tall: Vec<f32> = Vec.with_capacity(rows)
+    for r in p.tables[k].rows { let l = p.s.owns[p.s.looks[r.look.to_u64()].own.to_u64()].height; tall.push(if r.look != 0 && l.unit == .Px { l.v } else { 0.0 }) }
+    let row_line: Vec<f32> = Vec.filled(rows, 0.0)
+    let count = p.tables[k].cells.len()
+    let need: Vec<(f32, f32, f32)> = Vec.with_capacity(count)
+    for i in 0u64..count {
+        let c = p.tables[k].cells[i]
+        let width = gap_x * (c.columns - 1).to_f32()
+        for j in c.column.to_u64()..(c.column + c.columns).to_u64() { width += columns[j] }
+        let width = std.f32.max(width, 0.0)
+        let e = p.s.looks[p.boxes[c.b.to_u64()].look.to_u64()].own.to_u64()
+        let room = Room { w: width, whole_w: width }
+        // A height that a cell says is its least.
+        let h = p.height_at_auto(c.b, room)
+        let said = p.tall(c.b, room)
+        // In old pages it is the height with the borders.
+        if p.s.quirks && said > 0.0 && !p.s.owns[e].border_box { said = std.f32.max(said - along(p.sides(p.boxes[c.b.to_u64()].look, width)), 0.0) }
+        let line = p.boxes[c.b.to_u64()].answer_line
+        if p.s.owns[e].valign > 2 && p.s.owns[e].valign < 6 || line == NO_LINE { line = OPEN } else { row_line[c.row.to_u64()] = std.f32.max(row_line[c.row.to_u64()], line) }
+        need.push((width, std.f32.max(h, said), line))
+    }
+    for i in 0u64..count {
+        let (c, z) = (p.tables[k].cells[i], need[i])
+        let r = c.row.to_u64()
+        if c.rows == 1 { tall[r] = std.f32.max(tall[r], z.1 + (if z.2 >= 0.0 { row_line[r] - z.2 } else { 0.0 })) }
+    }
+    for i in 0u64..count {
+        let (c, z) = (p.tables[k].cells[i], need[i])
+        if c.rows == 1 { continue }
+        let (from, to) = (c.row.to_u64(), (c.row + c.rows).to_u64())
+        let total = 0.0f32
+        for r in from..to { total += tall[r] }
+        let more = z.1 - total - gap_y * (c.rows - 1).to_f32()
+        if more > 0.0 { for r in from..to { tall[r] += if total > 0.0 { more * tall[r] / total } else { more / c.rows.to_f32() } } }
+    }
+    let frame = along(s)
+    let high = frame + (if rows == 0 { 0.0 } else { gap_y * (rows - 1).to_f32() + 2.0 * out_y })
+    let total = 0.0f32
+    for t in tall { total += t }
+    high += total
+    let want = if q.h >= 0.0 { q.h } else { p.hold_h(o, 0.0, q.whole_h, frame) }
+    if want > high {
+        let more = want - high
+        for r in 0u64..rows { tall[r] += if total > 0.0 { more * tall[r] / total } else { more / rows.to_f32() } }
+        high = want
+    }
+    let y = top + s.b[0] + s.p[0] + out_y
+    for r in 0u64..rows { p.tables[k].rows[r].y = y; p.tables[k].rows[r].x = 0.0; p.tables[k].rows[r].h = tall[r]; y += tall[r] + gap_y }
+
+    let (line, last_line) = (NO_LINE, NO_LINE)
+    for i in 0u64..count {
+        let (c, z) = (p.tables[k].cells[i], need[i])
+        let (first, last) = (p.tables[k].rows[c.row.to_u64()], p.tables[k].rows[(c.row + c.rows - 1).to_u64()])
+        let h = std.f32.max(last.y + last.h - first.y, 0.0)
+        let j = c.b.to_u64()
+        let natural = p.boxes[j].answer
+        let look = p.boxes[j].look
+        p.lay_alone(c.b, Room { w: z.0, h, whole_w: z.0, whole_h: h })
+        p.boxes[j].x = if rtl { left[(c.column + c.columns).to_u64() - 1] } else { left[c.column.to_u64()] }
+        p.boxes[j].y = first.y
+        // The content stands on the line of the row, or as `vertical-align` says.
+        let v = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].valign
+        let by = if v == 5 { (h - natural) / 2.0 } else if v == 4 { h - natural } else if z.2 >= 0.0 { row_line[c.row.to_u64()] - z.2 } else { 0.0 }
+        p.shift_inside(c.b, std.f32.max(by, 0.0))
+        if p.boxes[j].line != NO_LINE { let l = first.y + p.boxes[j].line; if line == NO_LINE && c.row == 0 { line = l }; last_line = l }
+    }
+    for i in 0u64..p.tables[k].groups.len() {
+        let g = p.tables[k].groups[i]
+        if g.to > g.from { let (a, z) = (p.tables[k].rows[g.from.to_u64()], p.tables[k].rows[g.to.to_u64() - 1]); p.tables[k].groups[i].y = a.y; p.tables[k].groups[i].h = z.y + z.h - a.y }
+    }
+    p.move_rows(k, std.f32.max(q.w - across(s), 0.0))
+    p.tables[k].lefts = left
+    p.tables[k].widths = columns
+    p.tables[k].top = top
+    p.tables[k].high = high
+    p.tables[k].left = s.b[3] + s.p[3] + out_x
+    p.tables[k].wide = std.f32.max(q.w - across(s) - 2.0 * out_x, 0.0)
+    let end = top + high
+    for i in 0u64..p.tables[k].captions.len() { let c = p.tables[k].captions[i]; if p.text_of(p.boxes[c.to_u64()].look).caption_below { end = p.caption(c, end, q.w) } }
+    let i = b.to_u64()
+    p.boxes[i].h = end
+    p.boxes[i].line = line
+    p.boxes[i].last_line = last_line
+    p.boxes[i].over_x = q.w
+    p.boxes[i].over_y = end
+    let c = me.first
+    while c != 0 { let x = p.boxes[c.to_u64()]; p.boxes[i].over_x = std.f32.max(p.boxes[i].over_x, x.x + x.over_x); p.boxes[i].over_y = std.f32.max(p.boxes[i].over_y, x.y + x.over_y); c = x.next }
+}
+
+/// `position: relative` on groups, rows and cells.
+fn Page.move_rows(mut p: Page, k: u64, w: f32) {
+    let any = false
+    for i in 0u64..p.tables[k].groups.len() {
+        let g = p.tables[k].groups[i]
+        p.tables[k].groups[i].x = 0.0
+        if g.look == 0 { continue }
+        let (dx, dy) = p.moved(g.look, w, OPEN)
+        if dx == 0.0 && dy == 0.0 { continue }
+        any = true
+        p.tables[k].groups[i].x = dx
+        p.tables[k].groups[i].y += dy
+        for r in g.from.to_u64()..g.to.to_u64() { p.tables[k].rows[r].x = dx; p.tables[k].rows[r].y += dy }
+    }
+    for r in 0u64..p.tables[k].rows.len() {
+        let l = p.tables[k].rows[r].look
+        if l == 0 { continue }
+        let (dx, dy) = p.moved(l, w, OPEN)
+        if dx != 0.0 || dy != 0.0 { any = true; p.tables[k].rows[r].x += dx; p.tables[k].rows[r].y += dy }
+    }
+    for i in 0u64..p.tables[k].cells.len() {
+        let c = p.tables[k].cells[i]
+        let j = c.b.to_u64()
+        let (dx, dy) = p.moved(p.boxes[j].look, w, OPEN)
+        if any { let r = p.tables[k].rows[c.row.to_u64()]; dx += r.x; dy += r.y - p.boxes[j].y }
+        p.boxes[j].x += dx
+        p.boxes[j].y += dy
+    }
+}
+
+/// The row or the group that boxes out of the flow in the cell `c` are placed in, seen from the table.
+fn Page.row_hold(p: Page, k: u64, c: u32) -> Option<Hold> {
+    for x in p.tables[k].cells {
+        if x.b != c { continue }
+        let r = p.tables[k].rows[x.row.to_u64()]
+        let (left, wide) = (p.tables[k].left, p.tables[k].wide)
+        if p.is_holder(r.look) { return .Some(Hold { x: left + r.x, y: r.y, w: wide, h: r.h }) }
+        for g in p.tables[k].groups { if g.from <= x.row && x.row < g.to && p.is_holder(g.look) { return .Some(Hold { x: left + g.x, y: g.y, w: wide, h: g.h }) } }
+        return .None
+    }
+    .None
+}
+fn Page.is_holder(p: Page, look: u32) -> bool { if look == 0 { return false }; let o = p.s.looks[look.to_u64()].own.to_u64(); p.s.owns[o].position != looks.css.STATIC || p.holds_all(o) }
+
+/// How tall a cell is by its content alone.
+fn Page.height_at_auto(mut p: Page, b: u32, q: Room) -> f32 needs { looks.letters.Letters } {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    if !p.s.owns[o].height.is_said() { return p.height_at(b, q) }
+    let i = b.to_u64()
+    let q = Room { w: q.w, whole_w: q.whole_w }
+    if p.boxes[i].answer >= 0.0 && p.boxes[i].asked == q { return p.boxes[i].answer }
+    let h = p.content_height(b, q)
+    p.boxes[i].asked = q
+    p.boxes[i].answer = h
+    p.boxes[i].answer_line = p.boxes[i].line
+    h
+}
+
+/// Moves everything in a cell down. A cell that is not laid out again keeps what was added before.
+fn Page.shift_inside(mut p: Page, b: u32, by: f32) {
+    let more = by - p.boxes[b.to_u64()].shift
+    p.boxes[b.to_u64()].shift = by
+    if std.f32.abs(more) < 0.001 { return }
+    let c = p.boxes[b.to_u64()].first
+    while c != 0 { p.boxes[c.to_u64()].y += more; p.boxes[c.to_u64()].still_y += more; c = p.boxes[c.to_u64()].next }
+    if p.boxes[b.to_u64()].line != NO_LINE { p.boxes[b.to_u64()].line += more; if p.boxes[b.to_u64()].last_line != NO_LINE { p.boxes[b.to_u64()].last_line += more } }
+    p.boxes[b.to_u64()].over_y = std.f32.max(p.boxes[b.to_u64()].over_y + more, p.boxes[b.to_u64()].h)
+}
+
+fn said_width(c: Column, room: f32) -> f32 { if c.fixed >= 0.0 { c.fixed } else if c.share >= 0.0 { c.share * room } else { OPEN } }
+
+fn goal_width(c: Column, step: u8, room: f32) -> f32 { if c.share >= 0.0 { if step == 0 { c.share * room } else { OPEN } } else if c.fixed >= 0.0 { if step == 1 { c.fixed } else { OPEN } } else if step == 2 { c.max } else { OPEN } }
+
+fn takes_rest(c: Column, kind: u8) -> bool { kind == 2 || c.share < 0.0 && (kind == 1 || c.fixed < 0.0) }

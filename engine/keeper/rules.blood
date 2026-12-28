@@ -1,0 +1,297 @@
+/// The rules between websites (CORS) and for headers. Everything here only decides, nothing goes to the network.
+namespace owl.keeper.rules
+
+/// A header. Names of answers are in small letters.
+@derive(Eq, Show)
+pub struct Line { pub name: str, pub value: str }
+
+pub fn same_word(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) { return false } }
+    true
+}
+
+pub fn first(head: Vec<Line>, name: str) -> Option<str> {
+    for h in head { if h.name == name { return .Some(h.value.clone()) } }
+    .None
+}
+pub fn all(head: Vec<Line>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in head { if h.name == name { out.push(h.value.clone()) } }
+    out
+}
+pub fn joined(head: Vec<Line>, name: str) -> str {
+    let out: Vec<str> = []
+    for h in head { if same_word(h.name, name) { out.push(h.value.clone()) } }
+    std.text.join(out, ", ")
+}
+
+/// The beginning of a text, by letters and not by bytes.
+pub fn cut(s: str, most: u64) -> str {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) & 0xC0 != 0x80 { if n == most { return s[0..i].clone() }; n += 1 }
+        i += 1
+    }
+    s.clone()
+}
+
+priv fn is_name_letter(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || match b { '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true, _ => false }
+}
+pub fn is_name(s: str) -> bool {
+    let b: [u8] = s
+    for x in b { if !is_name_letter(x) { return false } }
+    s.len() > 0
+}
+
+/// Lines of `name: value`. A byte becomes one letter, as the standard wants it for scripts, but where text is meant it is UTF-8.
+pub fn read_head(head: [u8]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let at: u64 = 0
+    while at < head.len() {
+        let end = std.bytes.find_byte(head, at, head.len(), '\n')
+        let colon = std.bytes.find_byte(head, at, end, ':')
+        if colon < end {
+            let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(head[at..colon]))
+            let raw = std.bytes.trim_ascii(head[colon + 1..end])
+            let is_text = match name { "location" | "set-cookie" | "content-security-policy" | "link" => true, _ => false }
+            let value = if is_text || std.bytes.find_non_ascii(raw, 0, raw.len()) == raw.len() { std.text.from_utf8_lossy(raw) } else {
+                let s = ""
+                for b in raw { std.text.push_scalar(mut s, b.to_u32()) }
+                s
+            }
+            out.push(Line { name, value })
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// The lines as they go out. A letter of a header stands for one byte, as scripts give them. What we make ourselves is UTF-8.
+pub fn head_bytes(head: Vec<Line>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for h in head {
+        let ours = match h.name { "Cookie" | "Referer" | "Origin" => true, _ => false }
+        out.push_str(h.name)
+        out.push_str(": ")
+        let b: [u8] = h.value
+        let i: u64 = 0
+        while i < b.len() {
+            if !ours && (b[i] == 0xC2 || b[i] == 0xC3) && i + 1 < b.len() { out.push_byte((b[i] & 3) << 6 | b[i + 1] & 0x3F); i += 2 }
+            else { out.push_byte(if b[i] == '\n' || b[i] == '\r' || b[i] == 0 { ' ' } else if !ours && b[i] >= 0x80 { '?' } else { b[i] }); i += 1 }
+        }
+        out.push_byte('\n')
+    }
+    out
+}
+
+/// Ends the header that a page gives: what is not sent for it.
+pub struct Refused { pub text: str }
+
+/// Looks through one header that a page gives. `.None`: it is ours and left out. What could become a header of its own ends the request.
+pub fn looked_through(name: str, value: str) -> bool fails { Refused } {
+    // More than this fits into no request.
+    if name.len() > 200 || value.len() > 65_536 { fail Refused { text: "a header is too long" } }
+    let low = std.text.ascii_lower_str(name)
+    match low {
+        "accept-charset" | "accept-encoding" | "access-control-request-headers" | "access-control-request-method" | "access-control-request-private-network" | "connection" | "content-length" | "cookie" | "cookie2"
+        | "date" | "dnt" | "expect" | "host" | "keep-alive" | "origin" | "referer" | "set-cookie" | "te" | "trailer" | "transfer-encoding" | "upgrade" | "via" | "user-agent" => return false
+        // Some servers take another method from these.
+        "x-http-method" | "x-http-method-override" | "x-method-override" => for m in value.split(",") { if is_bad_method(m.trim()) { return false } }
+        _ => ()
+    }
+    if low.starts_with("proxy-") || low.starts_with("sec-") { return false }
+    let bytes: [u8] = value
+    let fine = is_name(name)
+    // From 0xC4 on it is a letter that is no byte.
+    for b in bytes { if (b < ' ' && b != '\t') || b == 127 || b >= 0xC4 { fine = false } }
+    if !fine { fail Refused { text: "a header has letters that are not sent" } }
+    true
+}
+pub fn is_bad_method(m: str) -> bool { match std.text.ascii_lower_str(m) { "connect" | "trace" | "track" => true, _ => false } }
+
+priv fn is_odd(b: u8) -> bool {
+    (b < ' ' && b != '\t') || match b { '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | 127 => true, _ => false }
+}
+priv fn has_odd(s: str) -> bool { let b: [u8] = s; for x in b { if is_odd(x) { return true } }; false }
+
+priv fn is_digits(s: str) -> bool { let b: [u8] = s; for x in b { if !std.text.is_ascii_digit(x) { return false } }; true }
+
+/// Headers that a form or a picture could send, too. The others need the consent of another website.
+pub fn is_simple(name: str, value: str) -> bool {
+    if value.len() > 128 { return false }
+    match std.text.ascii_lower_str(name) {
+        "accept" => !has_odd(value)
+        "accept-language" | "content-language" => {
+            let b: [u8] = value
+            for x in b { if !std.text.is_ascii_alnum(x) && !(match x { ' ' | '*' | ',' | '-' | '.' | ';' | '=' => true, _ => false }) { return false } }
+            true
+        }
+        "content-type" => {
+            let kind = std.text.ascii_lower_str(value[0..value.find(";") ?? value.len()].trim())
+            !has_odd(value) && match kind { "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain" => true, _ => false }
+        }
+        "range" => {
+            if !value.starts_with("bytes=") { return false }
+            let p = value[6..value.len()].split_once("-") catch { _ => return false }
+            if p.before.len() == 0 || !is_digits(p.before) || !is_digits(p.after) { return false }
+            let from = std.num.parse_u64(p.before) catch { _ => return p.after.len() == 0 }
+            p.after.len() == 0 || from <= (std.num.parse_u64(p.after) catch { _ => return false })
+        }
+        _ => false
+    }
+}
+
+/// The names of those that are not simple, in the order that the standard wants.
+pub fn unusual(head: Vec<Line>) -> Vec<str> {
+    let simple: u64 = 0
+    for h in head { if is_simple(h.name, h.value) { simple += h.value.len() } }
+    let out: Vec<str> = []
+    for h in head { if simple > 1024 || !is_simple(h.name, h.value) { out.push(std.text.ascii_lower_str(h.name)) } }
+    out.sort()
+    out.dedup()
+    out
+}
+pub fn is_special(method: str, head: Vec<Line>) -> bool { !(method == "GET" || method == "HEAD" || method == "POST") || unusual(head).len() > 0 }
+
+/// Does the other website let this one read its answer?
+pub fn agrees(head: Vec<Line>, origin: str, include: bool) -> bool {
+    let who = all(head, "access-control-allow-origin")
+    if who.len() != 1 { return false }
+    if who[0] == "*" && !include { return true }
+    who[0] == origin && (!include || (first(head, "access-control-allow-credentials") ?? "") == "true")
+}
+
+/// What another website allows, from its answer to OPTIONS.
+pub struct Allowed { pub methods: str, pub headers: str, pub until: u64 }
+
+/// What of a request it does not allow, in words. `.None`: it may go.
+pub fn missing(a: Allowed, method: str, names: Vec<str>, include: bool) -> Option<str> {
+    // Methods are told apart by large and small letters, headers are not. A star does not count when cookies go along.
+    if !(method == "GET" || method == "HEAD" || method == "POST") {
+        let ok = false
+        for m in a.methods.split(",") { let m2 = m.trim(); if m2 == method || (m2 == "*" && !include) { ok = true } }
+        if !ok { return .Some(cut(method, 20)) }
+    }
+    for n in names {
+        let ok = false
+        for h in a.headers.split(",") { let h2 = h.trim(); if same_word(h2, n) || (h2 == "*" && !include && n != "authorization") { ok = true } }
+        if !ok { return .Some("the header ${cut(n, 60)}") }
+    }
+    .None
+}
+
+/// The names in a list of headers. One that is no name makes the whole list void.
+pub fn names(head: Vec<Line>, header: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in all(head, header) {
+        for n in line.split(",") {
+            let t = n.trim()
+            if t.len() == 0 { continue }
+            if !is_name(t) { return [] }
+            out.push(std.text.ascii_lower_str(t))
+        }
+    }
+    out
+}
+
+/// The last word in a `Referrer-Policy` that is known: https://w3c.github.io/webappsec-referrer-policy/
+pub fn policy_of(text: str) -> str {
+    let out = ""
+    for part in text.split(",") {
+        let p = std.text.ascii_lower_str(part.trim())
+        match p {
+            "no-referrer" | "no-referrer-when-downgrade" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" => out = p
+            _ => ()
+        }
+    }
+    out
+}
+
+/// What a request says about the page it comes from. A page can have less told than usual, but not more.
+pub fn refer(from: owl.keeper.place.Place, to: owl.keeper.place.Place, policy: str) -> str {
+    let p = policy_of(policy)
+    let same = from.origin == to.origin
+    if p == "no-referrer" || !from.is_web() || (from.is_safe() && to.u.scheme == "http") || (p == "same-origin" && !same) { return "" }
+    if same && p != "origin" && p != "strict-origin" { let all = from.whole(); if all.len() <= 4096 { return all } }
+    "${from.origin}/"
+}
+
+/// Is this something that a page process can show?
+pub fn is_page(head: Vec<Line>) -> bool {
+    let kind = std.text.ascii_lower_str(first(head, "content-type") ?? "")
+    kind.len() == 0 || kind.starts_with("text/") || kind.contains("json") || kind.contains("xml") || kind.contains("javascript")
+}
+
+/// Kinds that are made to come slowly.
+pub fn is_slow(head: Vec<Line>) -> bool {
+    let kind = std.text.ascii_lower_str(first(head, "content-type") ?? "")
+    kind.contains("text/event-stream") || kind.contains("ndjson") || kind.contains("stream+json") || kind.contains("jsonl")
+}
+
+/// Data as JSON, also several one after the other, as in files with one on each line.
+priv fn is_json(text: [u8]) -> bool {
+    let c = std.json.Cursor.new(text)
+    loop {
+        c.skip_value() catch { _ => return false }
+        if c.at_end() { return true }
+    }
+}
+
+/// What servers put before their data so that it does nothing as a script. A real script never begins with one of these.
+priv fn is_guarded(text: [u8]) -> bool {
+    let first: Vec<u8> = []
+    for b in text { if first.len() == 12 { break }; if b != ' ' && b != '\t' { first.push_byte(b) } }
+    for g in [")]}", "for(;;);", "while(1);", "while(true);", "{}&&", "throw1;"] { let x: [u8] = g; if std.bytes.starts_with(first, x) { return true } }
+    false
+}
+
+/// Is this data of another website that a page only pretends to take for a script? It would lie in the memory of the page. Says what it is.
+pub fn is_no_script(head: Vec<Line>, body: [u8], same: bool) -> Option<str> {
+    let line = first(head, "content-type") ?? ""
+    let kind = std.text.ascii_lower_str(line[0..line.find(";") ?? line.len()].trim())
+    if kind.contains("javascript") || kind.contains("ecmascript") { return .None }
+    let sure = same_word((first(head, "x-content-type-options") ?? "").trim(), "nosniff")
+    let word = if kind.len() == 0 { "data" } else { cut(kind, 60) }
+    // These are never scripts, from no website.
+    if kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind == "text/csv" || (sure && kind.len() > 0) { return .Some(word) }
+    if same { return .None }
+    for k in ["text/html", "json", "xml", "font/", "text/css", "application/pdf", "application/zip"] { if kind.contains(k) { return .Some(word) } }
+    let t = std.bytes.trim_ascii(body)
+    let looks = std.bytes.starts_with(t, b"<!") || std.bytes.starts_with(t, b"<html") || std.bytes.starts_with(t, b"<?xml") || is_guarded(t) || (t.len() > 0 && (t[0] == '{' || t[0] == '[') && (t.len() > 1_048_576 || is_json(t)))
+    if looks { .Some(word) } else { .None }
+}
+
+/// A number of four bytes, the highest first. 0: they are not there.
+pub fn big(b: [u8], at: u64) -> u64 { if b.len < 4 || at > b.len - 4 { 0 } else { b[at].to_u64() << 24 | b[at + 1].to_u64() << 16 | b[at + 2].to_u64() << 8 | b[at + 3].to_u64() } }
+/// Is it a picture that can be drawn? A page, or data of another website, must not get into the process that draws only because it was named as one.
+pub fn is_image(head: Vec<Line>, body: [u8]) -> bool {
+    let b = body
+    if std.bytes.starts_with(b, b"\x89PNG\r\n\x1a\n") || std.bytes.starts_with(b, b"\xff\xd8\xff") || std.bytes.starts_with(b, b"GIF8") { return true }
+    if b.len > 12 && std.bytes.starts_with(b, b"RIFF") && std.bytes.starts_with(b[8..b.len], b"WEBP") { return true }
+    let line = first(head, "content-type") ?? ""
+    if !same_word(line[0..line.find(";") ?? line.len()].trim(), "image/svg+xml") { return false }
+    let n = std.num.min(b.len, 4096)
+    std.bytes.find(b, 0, n, "<svg") < n || std.bytes.find(b, 0, n, "<?xml") < n || std.bytes.find(b, 0, n, "<!DOCTYPE svg") < n
+}
+/// Is it a sheet? The website of the page itself may leave the type out, but not say another one.
+pub fn is_style(head: Vec<Line>, same: bool) -> bool {
+    let line = first(head, "content-type") ?? ""
+    let kind = line[0..line.find(";") ?? line.len()].trim()
+    same_word(kind, "text/css") || (same && kind.len() == 0)
+}
+
+/// Takes the `%41` out of a part of an address.
+pub fn plain(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && std.text.is_ascii_hexdigit(b[i + 1]) && std.text.is_ascii_hexdigit(b[i + 2]) { out.push_byte(digit(b[i + 1]) * 16 + digit(b[i + 2])); i += 3 }
+        else { out.push_byte(b[i]); i += 1 }
+    }
+    out
+}
+priv fn digit(b: u8) -> u8 { if b <= '9' { b - '0' } else { std.text.ascii_lower(b) - 'a' + 10 } }

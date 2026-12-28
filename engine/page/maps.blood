@@ -1,0 +1,81 @@
+/// What a page says about the names of modules: https://html.spec.whatwg.org/multipage/webappapis.html#import-maps
+namespace owl.world.maps
+
+@derive(std.Json)
+struct Entry { name: str, to: Option<str> }
+@derive(std.Json)
+struct Scope { at: str, table: Vec<Entry> }
+@derive(std.Json)
+pub struct ImportMap { imports: Vec<Entry> = [], scopes: Vec<Scope> = [] }
+pub struct Unknown { pub why: str }
+
+fn as_address(s: str, base: str) -> Option<str> needs { owl.world.url.Names } {
+    owl.world.url.join(s, if s.starts_with("/") || s.starts_with("./") || s.starts_with("../") { base } else { "" })
+}
+/// No table: no entries.
+fn table(from: std.json.Cursor, base: str) -> Vec<Entry> needs { owl.world.url.Names } fails { std.json.Bad } {
+    let out: Vec<Entry> = []
+    let j = from
+    if j.kind()? != .Object { return out }
+    while j.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        if k.is_empty() { continue }
+        let to: Option<str> = .None
+        if f.value.kind()? == .Str { to = as_address(f.value.as_str()?, base) }
+        if k.ends_with("/") && to is .Some(t) && !t.ends_with("/") { to = .None }
+        out.push(Entry { name: as_address(k, base) ?? k.clone(), to })
+    }
+    out
+}
+/// The longest name counts first.
+fn order(a: str, b: str) -> std.Ordering { std.bytes.cmp(b, a) }
+
+/// Adds a map to those that are there. What is there already stays, as the standard says for several maps.
+pub fn ImportMap.add(mut m: ImportMap, text: str, base: str) needs { owl.world.url.Names } fails { Unknown } {
+    try { m.add_in(std.json.Cursor.new(text), base)? } catch { std.json.Bad { .. } => fail Unknown { why: "the import map cannot be read" } }
+    m.imports.sort_by { a, b => order(a.name, b.name) }
+    m.scopes.sort_by { a, b => order(a.at, b.at) }
+    for s in mut m.scopes { s.table.sort_by { a, b => order(a.name, b.name) } }
+}
+fn ImportMap.add_in(mut m: ImportMap, j: std.json.Cursor, base: str) needs { owl.world.url.Names } fails { std.json.Bad } {
+    // Reads it once to the end, so that a broken map changes nothing.
+    let whole = j
+    whole.skip_value()?
+    if !whole.at_end() || j.kind()? != .Object { fail std.json.Bad { at: 0, expected: "an object", found: .Other } }
+    if j.get_field("imports")? is .Some(t) {
+        for e in move table(t, base)? {
+            let there = false
+            for x in m.imports { if x.name == e.name { there = true } }
+            if !there { m.imports.push(e) }
+        }
+    }
+    if j.get_field("scopes")? is .Some(all) && all.kind()? == .Object {
+        let t = all
+        while t.next_field()? is .Some(f) { if owl.world.url.join(f.key_str()?, base) is .Some(at) { m.scopes.push(Scope { at, table: table(f.value, base)? }) } }
+    }
+}
+
+fn blocked(name: str) -> Unknown { Unknown { why: "the import map gives no address for \"$name\"" } }
+fn look(t: Vec<Entry>, name: str, key: str) -> Option<str> needs { owl.world.url.Names } fails { Unknown } {
+    for e in t {
+        if e.name == key {
+            if e.to is .Some(a) { return .Some(a.clone()) }
+            fail blocked(name)
+        }
+        if e.name.ends_with("/") && key.starts_with(e.name) {
+            if e.to is .Some(to) && owl.world.url.join(key[e.name.len()..key.len()], to) is .Some(a) && a.starts_with(to) { return .Some(a) }
+            fail blocked(name)
+        }
+    }
+    .None
+}
+pub fn ImportMap.resolve(m: ImportMap, name: str, base: str) -> str needs { owl.world.url.Names } fails { Unknown } {
+    let whole = as_address(name, base)
+    let key = if whole is .Some(w) { w.clone() } else { name.clone() }
+    for s in m.scopes {
+        if s.at == base || (s.at.ends_with("/") && base.starts_with(s.at)) { if look(s.table, name, key)? is .Some(a) { return a } }
+    }
+    if look(m.imports, name, key)? is .Some(a) { return a }
+    if whole is .Some(w) { return owl.world.url.tidy(w) }
+    fail Unknown { why: "Module name \"$name\" does not lead anywhere: it needs an address or an entry in an import map" }
+}

@@ -1,0 +1,325 @@
+/// The C functions of JavaScriptCore. Only this file and `modules.blood` touch raw addresses.
+///
+/// The garbage collector looks for values on the stack and in the registers, not in the heap of Blood. So a `Val` is a local, a parameter
+/// or in an array of fixed size, never in a `Vec` or a struct that is kept. The one value that is kept is protected.
+namespace owl.world.jsc
+
+@derive(Copy) @repr(transparent) pub struct Ctx { priv raw: u64 }
+/// A value of a script. An object is a value, too.
+@derive(Copy) @repr(transparent) pub struct Val { priv raw: u64 }
+/// A text of JavaScriptCore, which counts its owners.
+@derive(Copy) @repr(transparent) pub struct Str { priv raw: u64 }
+@derive(Copy) @repr(transparent) pub struct Class { priv raw: u64 }
+@derive(Copy) @repr(transparent) pub struct CfText { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+pub struct ClassDefinition {
+    version: i32
+    attributes: u32
+    name: u64
+    others: [u64; 5]
+    /// has, get, set, delete, names
+    hooks: [u64; 5]
+    /// The function itself, `this`, how many arguments, where they are, where an error goes.
+    call: std.ffi.CFn<fn(Ctx, Val, u64, u64, u64, u64) -> Val>
+    rest: [u64; 3]
+}
+
+pub extern service Js {
+    fn text_of_cf(s: CfText) -> Str = "JSStringCreateWithCFString"
+    fn text_of_wide(@ptr s: [u16], n: u64) -> Str = "JSStringCreateWithCharacters"
+    fn text_free(s: Str) = "JSStringRelease"
+    fn text_len(s: Str) -> u64 = "JSStringGetLength"
+    fn text_letters(s: Str) -> std.ffi.Ptr<u16> = "JSStringGetCharactersPtr"
+    fn text_utf8(s: Str, @ptr mut to: [u8], n: u64) -> u64 = "JSStringGetUTF8CString"
+    fn evaluate(c: Ctx, s: Str, this: Option<Val>, url: Str, line: i32, mut e: Option<Val>) -> Option<Val> = "JSEvaluateScript"
+    fn global(c: Ctx) -> Val = "JSContextGetGlobalObject"
+    fn group(c: Ctx) -> u64 = "JSContextGetGroup"
+    fn object(c: Ctx, class: Option<Class>, data: u64) -> Val = "JSObjectMake"
+    fn class(d: ClassDefinition) -> Class = "JSClassCreate"
+    fn data(o: Val) -> u64 = "JSObjectGetPrivate"
+    fn no_parent(c: Ctx, o: Val, null: Val) = "JSObjectSetPrototype"
+    fn set(c: Ctx, o: Val, name: Str, v: Val, attributes: u32, e: u64) = "JSObjectSetProperty"
+    fn get(c: Ctx, o: Val, name: Str, mut e: Option<Val>) -> Option<Val> = "JSObjectGetProperty"
+    fn call(c: Ctx, f: Val, this: Option<Val>, n: u64, @ptr a: [Val], mut e: Option<Val>) -> Option<Val> = "JSObjectCallAsFunction"
+    fn error(c: Ctx, n: u64, @ptr a: [Val], e: u64) -> Option<Val> = "JSObjectMakeError"
+    fn array(c: Ctx, n: u64, @ptr a: [Val], e: u64) -> Option<Val> = "JSObjectMakeArray"
+    fn buffer(c: Ctx, p: u64, n: u64, free: std.ffi.CFn<fn(u64, u64) -> ()>, data: u64, e: u64) -> Option<Val> = "JSObjectMakeArrayBufferWithBytesNoCopy"
+    fn typed(c: Ctx, kind: i32, p: u64, n: u64, free: std.ffi.CFn<fn(u64, u64) -> ()>, data: u64, e: u64) -> Option<Val> = "JSObjectMakeTypedArrayWithBytesNoCopy"
+    fn set_at(c: Ctx, o: Val, i: u32, v: Val, e: u64) = "JSObjectSetPropertyAtIndex"
+    fn buffer_at(c: Ctx, o: Val, e: u64) -> u64 = "JSObjectGetArrayBufferBytesPtr"
+    fn buffer_len(c: Ctx, o: Val, e: u64) -> u64 = "JSObjectGetArrayBufferByteLength"
+    fn typed_at(c: Ctx, o: Val, e: u64) -> u64 = "JSObjectGetTypedArrayBytesPtr"
+    fn typed_len(c: Ctx, o: Val, e: u64) -> u64 = "JSObjectGetTypedArrayByteLength"
+    fn typed_from(c: Ctx, o: Val, e: u64) -> u64 = "JSObjectGetTypedArrayByteOffset"
+    fn typed_kind(c: Ctx, v: Val, e: u64) -> i32 = "JSValueGetTypedArrayType"
+    fn number(c: Ctx, n: f64) -> Val = "JSValueMakeNumber"
+    fn undefined(c: Ctx) -> Val = "JSValueMakeUndefined"
+    fn null(c: Ctx) -> Val = "JSValueMakeNull"
+    fn flag(c: Ctx, b: bool) -> Val = "JSValueMakeBoolean"
+    fn text(c: Ctx, s: Str) -> Val = "JSValueMakeString"
+    fn protect(c: Ctx, v: Val) = "JSValueProtect"
+    fn unprotect(c: Ctx, v: Val) = "JSValueUnprotect"
+    fn is_true(c: Ctx, v: Val) -> bool = "JSValueToBoolean"
+    fn is_text(c: Ctx, v: Val) -> bool = "JSValueIsString"
+    fn is_object(c: Ctx, v: Val) -> bool = "JSValueIsObject"
+    fn is_null(c: Ctx, v: Val) -> bool = "JSValueIsNull"
+    fn is_undefined(c: Ctx, v: Val) -> bool = "JSValueIsUndefined"
+    fn to_number(c: Ctx, v: Val, e: u64) -> f64 = "JSValueToNumber"
+    fn to_text(c: Ctx, v: Val, e: u64) -> Option<Str> = "JSValueToStringCopy"
+    // Not documented by Apple:
+    fn limit(group: u64, seconds: f64, f: std.ffi.CFn<fn(Ctx, u64) -> bool>, data: u64) = "JSContextGroupSetExecutionTimeLimit"
+    fn on_rejection(c: Ctx, f: Val, e: u64) = "JSGlobalContextSetUnhandledRejectionCallback"
+    fn evaluates(c: Ctx, yes: bool, why: Str) = "JSGlobalContextSetEvalEnabled"
+    fn collect(c: Ctx) = "JSSynchronousGarbageCollectForDebugging"
+    fn place(c: Ctx, most: u32) -> Option<Str> = "JSContextCreateBacktrace"
+
+    fn cf_text(allocator: u64, bytes: [u8], encoding: u32, external: u8, free: u64) -> Option<CfText> = "CFStringCreateWithBytesNoCopy"
+    fn cf_free(s: CfText) = "CFRelease"
+    @c_symbol("kCFAllocatorNull") fn cf_keep() -> std.ffi.Ptr<u64>
+    @c_symbol("owl_world_free") fn free_code() -> std.ffi.CFn<fn(u64, u64) -> ()>
+
+    fn malloc(n: u64) -> u64 = "malloc"
+    fn free(p: u64) = "free"
+    fn fill(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
+    fn fill_numbers(to: u64, @ptr from: [i32], n: u64) -> u64 = "memcpy"
+    fn take_wide(@ptr mut to: [u16], from: u64, n: u64) -> u64 = "memcpy"
+    fn take(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+}
+
+// ---- Texts
+
+/// ISO 8859-1, one byte for each letter. Only through this function does JavaScriptCore take such a text without making it wide first.
+pub fn narrow(b: [u8]) -> Str needs { Js, std.Unsafe } {
+    let keep = Js.cf_keep().read()
+    if Js.cf_text(0, b, 0x0201, 0, keep) is .Some(f) {
+        let s = Js.text_of_cf(f)
+        Js.cf_free(f)
+        return s
+    }
+    let w: Vec<u16> = []
+    for c in b { w.push(c.to_u16()) }
+    wide(w)
+}
+pub fn wide(w: [u16]) -> Str needs { Js } { Js.text_of_wide(w, w.len) }
+
+/// JavaScriptCore keeps one byte for each letter when none is above 255.
+pub fn new(s: [u8]) -> Str needs { Js, std.Unsafe } {
+    let first = std.bytes.find_non_ascii(s, 0, s.len)
+    if first == s.len { return narrow(s) }
+    // The lead bytes C2 and C3 are those of the letters 80 to FF.
+    let small = true
+    for i in first..s.len { if s[i] > 0xC3 { small = false; break } }
+    if small {
+        let b: Vec<u8> = Vec.with_capacity<u8>(s.len)
+        b.push_bytes(s[0..first])
+        let i = first
+        while i < s.len {
+            let c = s[i]
+            if c < 0x80 { b.push(c); i += 1 } else { b.push((c & 3) << 6 | (s[i + 1] & 0x3F)); i += 2 }
+        }
+        return narrow(b)
+    }
+    let w: Vec<u16> = Vec.with_capacity<u16>(s.len)
+    marrow.push_wide(mut w, s)
+    wide(w)
+}
+
+/// The text as UTF-8. Half a character becomes the sign for what cannot be read.
+pub fn Str.utf8(s: Str) -> Vec<u8> needs { Js, std.Unsafe } {
+    let n = Js.text_len(s)
+    if n == 0 { return [] }
+    // Only ASCII needs no more than this, and nearly every text is that.
+    let out = Vec.zeroed_u8(n + 1)
+    if Js.text_utf8(s, mut out, n + 1) == n + 1 && std.bytes.find_non_ascii(out, 0, n) == n {
+        out.truncate(n)
+        return out
+    }
+    out = []
+    let w = Vec.filled(n, 0u16)
+    s.letters_to(mut w)
+    std.bytes.of_str(std.utf16.utf16_to_utf8_lossy(w))
+}
+/// Fills `w` with the letters of the text. It must be as long as the text.
+pub fn Str.letters_to(s: Str, mut w: Vec<u16>) needs { Js } {
+    let n = w.len()
+    let from = Js.text_letters(s).raw()
+    // JavaScriptCore gives no address when it has no memory for the wide form.
+    assert from != 0 && Js.text_len(s) == n
+    let _ = Js.take_wide(mut w, from, n * 2)
+}
+pub fn push_letter(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push(c.to_u8())
+    } else if c < 0x800 {
+        out.push((0xC0 | c >> 6).to_u8())
+        out.push((0x80 | c & 0x3F).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xE0 | c >> 12).to_u8())
+        out.push((0x80 | c >> 6 & 0x3F).to_u8())
+        out.push((0x80 | c & 0x3F).to_u8())
+    } else {
+        out.push((0xF0 | c >> 18).to_u8())
+        out.push((0x80 | c >> 12 & 0x3F).to_u8())
+        out.push((0x80 | c >> 6 & 0x3F).to_u8())
+        out.push((0x80 | c & 0x3F).to_u8())
+    }
+}
+
+pub fn text(c: Ctx, v: Val) -> Vec<u8> needs { Js, std.Unsafe } {
+    let .Some(s) = Js.to_text(c, v, 0) else { return std.bytes.of_str("(no text)") }
+    let out = s.utf8()
+    Js.text_free(s)
+    out
+}
+pub fn as_str(move b: Vec<u8>) -> str { b.into_str() catch { _ => "" } }
+
+// ---- Values
+
+pub fn make_str(c: Ctx, s: Str) -> Val needs { Js } {
+    let v = Js.text(c, s)
+    Js.text_free(s)
+    v
+}
+pub fn make_text(c: Ctx, s: [u8]) -> Val needs { Js, std.Unsafe } { make_str(c, new(s)) }
+pub fn error(c: Ctx, s: [u8]) -> Val needs { Js, std.Unsafe } {
+    let a = [make_text(c, s)]
+    Js.error(c, 1, a, 0) ?? a[0]
+}
+pub fn make_array(c: Ctx, a: [Val]) -> Val needs { Js } { Js.array(c, a.len, a, 0) ?? Js.undefined(c) }
+pub fn number(c: Ctx, v: Val) -> f64 needs { Js } {
+    let n = Js.to_number(c, v, 0)
+    if n == n { n } else { 0.0 }
+}
+/// Neither `undefined` nor `null`.
+pub fn is_something(c: Ctx, v: Val) -> bool needs { Js } { !Js.is_undefined(c, v) && !Js.is_null(c, v) }
+
+@c_fn("owl_world_free")
+pub fn free_bytes(p: u64, data: u64) { provide { Js } { Js.free(p) } }
+
+/// Gives JavaScript bytes that came from `malloc`. It frees them.
+pub fn give(c: Ctx, p: u64, n: u64) -> Val needs { Js } { Js.buffer(c, p, n, Js.free_code(), 0, 0) ?? Js.undefined(c) }
+pub fn make_buffer(c: Ctx, b: [u8]) -> Val needs { Js } {
+    let p = Js.malloc(std.num.max(b.len, 1u64))
+    if p == 0 { return Js.undefined(c) }
+    let _ = Js.fill(p, b, b.len)
+    give(c, p, b.len)
+}
+
+/// Where the bytes of an ArrayBuffer or of a view of one lie. Right until a script runs again.
+@repr(C) @derive(Copy)
+pub struct Room { pub at: u64, pub len: u64 }
+pub fn room(c: Ctx, v: Val) -> Option<Room> needs { Js } {
+    if !Js.is_object(c, v) { return .None }
+    let kind = Js.typed_kind(c, v, 0)
+    if kind == 10 { return .None }
+    let r = if kind == 9 { Room { at: Js.buffer_at(c, v, 0), len: Js.buffer_len(c, v, 0) } } else {
+        let at = Js.typed_at(c, v, 0)
+        Room { at: if at == 0 { 0 } else { at + Js.typed_from(c, v, 0) }, len: Js.typed_len(c, v, 0) }
+    }
+    .Some(if r.at == 0 { Room { at: 0, len: 0 } } else { r })
+}
+/// A copy of a part.
+pub fn Room.part(r: Room, from: u64, to: u64) -> Vec<u8> needs { Js } {
+    let end = std.num.min(to, r.len)
+    if from >= end { return [] }
+    let b = Vec.zeroed_u8(end - from)
+    let _ = Js.take(mut b, r.at + from, end - from)
+    b
+}
+
+pub fn get(c: Ctx, o: Val, name: str) -> Val needs { Js, std.Unsafe } {
+    if !Js.is_object(c, o) { return Js.undefined(c) }
+    let s = new(name)
+    let e: Option<Val> = .None
+    let v = Js.get(c, o, s, mut e)
+    Js.text_free(s)
+    if e.is_some() { Js.undefined(c) } else { v ?? Js.undefined(c) }
+}
+pub fn set(c: Ctx, o: Val, name: str, v: Val) needs { Js, std.Unsafe } {
+    let s = new(name)
+    Js.set(c, o, s, v, 0, 0)
+    Js.text_free(s)
+}
+/// An object that inherits nothing, and that lives until the end.
+pub fn table(c: Ctx) -> Val needs { Js } {
+    let o = Js.object(c, .None, 0)
+    Js.no_parent(c, o, Js.null(c))
+    Js.protect(c, o)
+    o
+}
+/// An error of a script with its place.
+pub fn describe(c: Ctx, e: Val) -> str needs { Js, std.Unsafe } {
+    let what = as_str(text(c, e))
+    if !Js.is_object(c, e) { return what }
+    let stack = get(c, e, "stack")
+    let line = as_str(text(c, get(c, e, "line")))
+    let url = as_str(text(c, get(c, e, "sourceURL")))
+    let s = if Js.is_undefined(c, stack) { "" } else { as_str(text(c, stack)) }
+    "$what ($url:$line)\n$s"
+}
+
+pub enum Ran { Good(Val), Bad(Val) }
+/// Runs a script. What it throws comes back as it is, so that the page can be told.
+pub fn run(c: Ctx, code: Str, url: [u8], line: i32) -> Ran needs { Js, std.Unsafe } {
+    let u = new(url)
+    let e: Option<Val> = .None
+    let v = Js.evaluate(c, code, .None, u, std.num.max(line, 1), mut e)
+    Js.text_free(u)
+    if e is .Some(x) { .Bad(x) } else { .Good(v ?? Js.undefined(c)) }
+}
+pub fn call(c: Ctx, f: Val, a: [Val]) -> Ran needs { Js } {
+    let e: Option<Val> = .None
+    let v = Js.call(c, f, .None, a.len, a, mut e)
+    if e is .Some(x) { .Bad(x) } else { .Good(v ?? Js.undefined(c)) }
+}
+/// Where the script is now.
+pub fn place(c: Ctx) -> str needs { Js, std.Unsafe } {
+    let .Some(s) = Js.place(c, 12) else { return "" }
+    let out = as_str(s.utf8())
+    Js.text_free(s)
+    out
+}
+/// A function for scripts. `data` is what `Js.data` of the function gives.
+pub fn function(c: Ctx, o: Val, name: str, code: std.ffi.CFn<fn(Ctx, Val, u64, u64, u64, u64) -> Val>, data: u64) needs { Js, std.Unsafe } {
+    set(c, o, name, make_function(c, code, data))
+}
+pub fn make_function(c: Ctx, code: std.ffi.CFn<fn(Ctx, Val, u64, u64, u64, u64) -> Val>, data: u64) -> Val needs { Js, std.Unsafe } {
+    let d = ClassDefinition { version: 0, attributes: 2, name: 0, others: [0; 5], hooks: [0; 5], call: code, rest: [0; 3] }
+    Js.object(c, .Some(Js.class(d)), data)
+}
+
+// ---- Inside of a function that a script called
+
+@derive(Copy)
+pub struct Asked { pub c: Ctx, n: u64, a: u64, e: u64 }
+pub fn asked(c: Ctx, n: u64, a: u64, e: u64) -> Asked { Asked { c, n, a, e } }
+
+pub fn Asked.at(q: Asked, i: u64) -> Option<Val> needs { std.Unsafe } {
+    if i >= q.n || q.a == 0 { return .None }
+    .Some(std.ffi.Ptr.from_raw<Val>(q.a).read_at(i))
+}
+pub fn Asked.number(q: Asked, i: u64) -> f64 needs { Js, std.Unsafe } { if q.at(i) is .Some(v) { number(q.c, v) } else { 0.0 } }
+pub fn Asked.text(q: Asked, i: u64) -> Vec<u8> needs { Js, std.Unsafe } { if q.at(i) is .Some(v) { text(q.c, v) } else { [] } }
+pub fn Asked.str(q: Asked, i: u64) -> str needs { Js, std.Unsafe } { as_str(q.text(i)) }
+pub fn Asked.flag(q: Asked, i: u64) -> bool needs { Js, std.Unsafe } { if q.at(i) is .Some(v) { Js.is_true(q.c, v) } else { false } }
+pub fn Asked.has(q: Asked, i: u64) -> bool needs { Js, std.Unsafe } { if q.at(i) is .Some(v) { is_something(q.c, v) } else { false } }
+pub fn Asked.room(q: Asked, i: u64) -> Room needs { Js, std.Unsafe } fails { Refused } {
+    if q.at(i) is .Some(v) && room(q.c, v) is .Some(r) { return r }
+    fail Refused { why: "bytes are needed here" }
+}
+/// Becomes an exception of the script.
+pub struct Refused { pub why: str }
+pub fn Asked.throw(q: Asked, v: Val) -> Val needs { Js, std.Unsafe } {
+    if q.e != 0 { std.ffi.MutPtr.from_raw<Val>(q.e).write(v) }
+    Js.undefined(q.c)
+}
+pub fn Asked.refuse(q: Asked, why: str) -> Val needs { Js, std.Unsafe } { q.throw(error(q.c, why)) }
+
+// ---- For the way through `far.blood`, where a value is a number
+
+pub fn Ctx.raw_of(c: Ctx) -> u64 { c.raw }
+pub fn ctx_of(raw: u64) -> Ctx { Ctx { raw } }
+pub fn Val.raw_of(v: Val) -> u64 { v.raw }
+pub fn val_of(raw: u64) -> Val { Val { raw } }

@@ -1,0 +1,1202 @@
+/// Selectors: read once, then asked for each element, from right to left. After "Selectors Level 4".
+namespace looks.css
+
+/// One simple test. `Way` stands between two groups of tests; `Stop` ends a selector.
+@derive(Copy, Eq, Show)
+priv enum Test {
+    Stop, Way, Tag, Id, Class, Has, Same, Word, Begins, Ends, Holds, Dash
+    Any, Not, Around, Anchor, Root, Empty, Nth, NthLast, NthType, NthLastType, Never, Always, Defined
+    State, HostSelf, HostIn, PartName, Scope, Link, Checked, Disabled, Enabled, Required, Optional, ReadOnly, ReadWrite, Hinted, Open, Lang, Dir, HtmlTag, Within
+}
+
+@derive(Copy)
+priv struct Part {
+    kind: Test
+    /// For attributes: capitals do not count.
+    loose: bool = false
+    /// The atom that is looked for; for `Way` one of the four signs. For a list of selectors where it lies in `Selectors.lists`.
+    name: u32 = 0
+    /// The value of an attribute, or how long the list is. For `Nth` the place in `lists` of `a`, `b` and of a list of its own, all plus `ZERO`.
+    value: u32 = 0
+}
+
+/// What nothing is in `lists`, where numbers below nothing do not fit.
+const ZERO: i32 = 1_000_000_000
+
+/// A list of selectors that a test holds.
+@inline
+fn Part.list(p: Part) -> std.Range { p.name.to_u64()..(p.name + p.value).to_u64() }
+
+const DOWN: u32 = 0
+const CHILD: u32 = 1
+const NEXT: u32 = 2
+const LATER: u32 = 3
+/// From what stands in a slot to the slot, and from a part to the element with the shadow root.
+const SLOT_WAY: u32 = 4
+const PART_WAY: u32 = 5
+
+/// Which part of an element is meant.
+pub const ITSELF: u8 = 0
+pub const BEFORE: u8 = 1
+pub const AFTER: u8 = 2
+pub const MARKER: u8 = 3
+pub const HINT: u8 = 4
+/// Parts that are not drawn.
+pub const LETTER: u8 = 5
+pub const FIRST_LINE: u8 = 6
+pub const OTHER: u8 = 7
+
+/// One selector with what is needed to find it fast.
+@derive(Copy)
+pub struct Selector {
+    at: u32
+    pub weight: u32 = 0
+    pub pseudo: u8 = 0
+    /// Two names of which each must belong to some element above, or 0; the rarest kind first.
+    need: [u32; 2] = [0, 0]
+}
+
+/// `@scope`: the selectors of its roots and of the limits below them, as ranges of `lists`.
+@derive(Copy)
+priv struct Bounds {
+    root: (u32, u32), limit: (u32, u32)
+    /// The limits speak of `:scope`: another root may have others.
+    by_root: bool = false
+}
+
+pub struct Selectors {
+    parts: Vec<Part> = []
+    bounds: Vec<Bounds> = []
+    /// The `@scope` around the rules that are read now, counted from 1.
+    within: u32 = 0
+    pub all: Vec<Selector> = []
+    /// Numbers of selectors inside of `:is()` and the like.
+    lists: Vec<u32> = []
+    /// For each atom: what may look different when an element gets or loses it. Bits as below.
+    pub touches: Vec<u8> = []
+    /// For each class how many selectors name it. A class that many rules name stands on many elements.
+    common: Vec<u16> = []
+    /// Some selector counts brothers or looks at them.
+    pub looks_beside: bool = false
+    pub looks_empty: bool = false
+    pub looks_inside: bool = false
+    /// What each `:has()` asks for and where it stands, and the names for that.
+    pub insides: Vec<Inside> = []
+    inside_names: Vec<u32> = []
+    /// For old pages: capitals in classes and ids do not count.
+    pub loose: bool = false
+    /// For each bit of `Tree.state` what hangs on it, as in `touches`.
+    pub state_touches: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// The same for attributes that tests such as `:checked`, `:disabled` and `:open` look at.
+    pub fact_touches: u8 = 0
+    /// The selectors of a script: those that it wrote, without the ones inside of them.
+    written: Vec<u32> = []
+}
+
+/// The element itself, those below it, those behind it with the same parent, those around it.
+pub const ON_SELF: u8 = 1
+pub const ON_BELOW: u8 = 2
+pub const ON_BESIDE: u8 = 4
+pub const ON_AROUND: u8 = 8
+
+/// One `:has()`: when does a change matter for it, and whose looks hang on it?
+@derive(Copy)
+pub struct Inside {
+    /// Names of which the element with the `:has()` has one, as a range of `inside_names`; none: it may be any element.
+    at: (u32, u32)
+    /// Every name inside of the brackets: whoever gets or loses one of them may change the answer.
+    names: (u32, u32)
+    /// One name for each element in the brackets: whoever comes or goes without all of these does not matter.
+    keys: (u32, u32)
+    /// Some element in the brackets has no name; it is told by its state alone; some state is asked for at all.
+    pub any: bool = false
+    pub by_state: bool = false
+    pub states: bool = false
+    /// It looks at brothers; something behind the element with the `:has()` hangs on it.
+    pub order: bool = false
+    pub beside: bool = false
+}
+
+/// What is remembered from one element to the next while a page is styled.
+pub struct Search {
+    /// Steps that are left for this element: a page can not make one last for ever.
+    work: u32 = 0
+    counted: [u32; 2] = [0, 0]
+    count: [i32; 2] = [0, 0]
+    /// For each `@scope` and element that was asked the nearest root, or 0.
+    near: std.Map<u64, u32> = std.Map.new()
+    /// What `:scope` means; 0: the root.
+    scope: u32 = 0
+    /// The host of the shadow root in which the rules stand, or 0.
+    host: u32 = 0
+    /// For rules of other trees the scopes these count in: see `Sheets.look_over`.
+    over: [u64; 3] = [0, 0, 0]
+    /// A question took too many steps: its answer is worth nothing.
+    pub is_over: bool = false
+}
+
+const MOST_WORK: u32 = 2_000_000
+/// No element may stand deeper in `:is(:not(..` than this.
+const MOST_NEST: u32 = 12
+
+pub fn Selectors.weigh(s: Selectors) -> u64 { s.parts.cap() * std.mem.size_of<Part>() + s.all.cap() * std.mem.size_of<Selector>() + s.lists.cap() * 4 + s.touches.cap() }
+
+fn Selectors.trim(mut s: Selectors) { trim(mut s.parts); trim(mut s.all); trim(mut s.lists) }
+
+pub fn Selectors.parts(s: Selectors) -> str { "${s.parts.len()}/${s.parts.cap()} of ${std.mem.size_of<Part>()} + ${s.all.len()}/${s.all.cap()} of ${std.mem.size_of<Selector>()} + ${s.lists.cap() * 4} + ${s.touches.cap()}" }
+
+// Reading.
+
+/// The atom of a class or an id as it is compared.
+fn Selectors.name_of(s: Selectors, mut a: looks.atoms.Atoms, text: [u8]) -> u32 { if s.loose { a.add_small(text) } else { a.add(text) } }
+
+/// The same for a name that an element has.
+@inline
+fn Selectors.low(s: Selectors, t: looks.tree.Tree, name: u32) -> u32 { if s.loose { small_name(t.atoms, name) } else { name } }
+
+fn small_name(a: looks.atoms.Atoms, name: u32) -> u32 {
+    if !looks.atoms.has_capitals(a.text(name)) { return name }
+    let small = looks.atoms.small(a.text(name))
+    // Nobody asks for a name that is not known.
+    a.find(small.view_of()) ?? name
+}
+
+fn count_of(a: u32, b: u32) -> u32 {
+    // Three counts of ten bits: ids, classes, tags.
+    let r: u32 = 0
+    for i in 0u32..3 { r |= std.num.min((a >> (i * 10) & 1023) + (b >> (i * 10) & 1023), if i == 2 { 255 } else { 1023 }) << (i * 10) }
+    r
+}
+
+const PSEUDO_ELEMENTS: str = "before after marker placeholder -webkit-input-placeholder selection first-line first-letter backdrop file-selector-button cue details-content target-text spelling-error grammar-error highlight view-transition view-transition-group view-transition-old view-transition-new view-transition-image-pair -moz-selection"
+const NEVER_NOW: str = "visited target-within autofill -webkit-autofill fullscreen -webkit-full-screen playing paused picture-in-picture current past future blank local-link state active-view-transition muted seeking buffering stalled"
+/// Words that ask for bits of `Tree.state`, in the order of `STATES`.
+const STATE_WORDS: str = "hover active focus focus-visible focus-within target indeterminate default invalid valid in-range out-of-range user-invalid user-valid modal popover-open"
+/// The bits that must be there, those that must not, and whether it fits as long as nobody has said the state.
+const STATES: [(u32, u32, bool); 16] = [
+    (looks.tree.HOVER, 0, false), (looks.tree.ACTIVE, 0, false), (looks.tree.FOCUS, 0, false), (looks.tree.FOCUS_SEEN, 0, false), (looks.tree.FOCUS_IN, 0, false), (looks.tree.TARGET, 0, false), (looks.tree.HALF, 0, false), (looks.tree.DEFAULT, 0, false)
+    (looks.tree.INVALID, 0, false), (looks.tree.VALIDATED, looks.tree.INVALID, true), (looks.tree.HAS_RANGE, looks.tree.OUT_OF_RANGE, true), (looks.tree.OUT_OF_RANGE, 0, false), (looks.tree.CHANGED | looks.tree.INVALID, 0, false), (looks.tree.CHANGED | looks.tree.VALIDATED, looks.tree.INVALID, false)
+    (looks.tree.MODAL, 0, false), (looks.tree.POPOVER, 0, false)
+]
+
+/// Reads a list of selectors up to `{`, `)` or the end. Their numbers go to `found`. `up`: the selectors around a nested rule, in `lists`.
+/// `relative`: they may begin with `>`, `+` or `~`, and hang on the element that is asked (`:has`). `kind`: 1 leaves out what it does not know.
+fn Selectors.read(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms, mut found: Vec<u32>, up: Option<(u32, u32)>, relative: bool, forgiving: bool, nest: u32) fails { Wrong } {
+    loop {
+        let parts = s.parts.len()
+        let ok = (try s.one(mut r, mut a, mut found, up, relative, nest)).ok().is_some() && (r.is_sign(',') || r.is_end() || r.tok.kind == .Close || (r.tok.kind == .Open && r.tok.c == '{'))
+        if ok && nest == 0 && found.len() > 0 { s.note_inside(s.all[found[found.len() - 1].to_u64()].at.to_u64(), false, 0) }
+        if ok && s.within != 0 && nest == 0 { if found.try_pop() is .Some(k) { found.push(s.wrap(k)) } }
+        if !ok {
+            if !forgiving { fail Wrong {} }
+            s.parts.truncate(parts)
+            while !r.is_sign(',') && !r.is_done() { r.skip() }
+        }
+        if !r.sign(',') { break }
+        if found.len() > 5000 { fail Wrong {} }
+    }
+}
+
+/// A selector that counts only inside of the `@scope` that is read now. The list holds the selector and the number of its bounds.
+fn Selectors.wrap(mut s: Selectors, k: u32) -> u32 {
+    let old = s.all[k.to_u64()]
+    let new = Selector { at: s.parts.len().to_u32(), weight: old.weight, pseudo: old.pseudo }
+    s.parts.push(Part { kind: .Within, name: s.lists.len().to_u32(), value: 1, loose: s.names_scope(k, 0) })
+    s.parts.push(Part { kind: .Stop })
+    s.lists.push(k)
+    s.lists.push(s.within)
+    s.note_needs(mut new)
+    s.all.push(new)
+    (s.all.len() - 1).to_u32()
+}
+
+/// Does it matter for this selector which element `:scope` is?
+fn Selectors.names_scope(s: Selectors, sel: u32, nest: u32) -> bool {
+    if nest > MOST_NEST { return true }
+    let i = s.all[sel.to_u64()].at.to_u64()
+    while s.parts[i].kind != .Stop {
+        let p = s.parts[i]
+        i += 1
+        match p.kind {
+            .Scope => return true
+            .Any | .Not | .Around | .HostSelf | .HostIn => for k in p.list() { if s.names_scope(s.lists[k], nest + 1) { return true } }
+            .Nth | .NthLast => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Reads `(roots) to (limits)` and goes into that scope. Gives the one around, to be put back.
+fn Selectors.enter_scope(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms) -> u32 fails { Wrong } {
+    let old = s.within
+    let b = Bounds { root: (0, 0), limit: (0, 0) }
+    if r.tok.c != '(' || s.bounds.len() > 5000 { fail Wrong {} }
+    r.next()
+    let found: Vec<u32> = []
+    s.read(mut r, mut a, mut found, .None, false, true, 0)?
+    if !r.close() { fail Wrong {} }
+    b.root = s.keep(found.view_of())
+    if r.word("to") {
+        if r.tok.c != '(' { fail Wrong {} }
+        r.next()
+        found.clear()
+        // `:scope` means the root there.
+        s.within = 0
+        let ok = (try s.read(mut r, mut a, mut found, .None, false, true, 0)).ok().is_some()
+        s.within = old
+        if !ok || !r.close() { fail Wrong {} }
+        b.limit = s.keep(found.view_of())
+        for k in b.limit.0..b.limit.0 + b.limit.1 { b.by_root = b.by_root || s.names_scope(s.lists[k.to_u64()], 0) }
+    }
+    for l in [b.root, b.limit] { for k in l.0..l.0 + l.1 { s.touch_all(s.lists[k.to_u64()], ON_SELF | ON_BELOW) } }
+    s.bounds.push(b)
+    s.within = s.bounds.len().to_u32()
+    old
+}
+
+/// The nearest root of a `@scope` from `from` upwards, if no limit stands between it and `n`; else 0.
+fn Selectors.root_of(s: Selectors, b: Bounds, t: looks.tree.Tree, n: u32, from: u32, mut q: Search) -> u32 {
+    let (old, root) = (q.scope, from)
+    while root != 0 && t.is_element(root) && q.work > 0 {
+        q.work -= 1
+        if s.any(b.root.0, b.root.1, t, root, 0, mut q) {
+            q.scope = root
+            let at = if b.limit.1 > 0 { n } else { 0 }
+            let cut = false
+            while at != 0 && !cut { cut = s.any(b.limit.0, b.limit.1, t, at, 0, mut q); if at == root { break }; at = t.parent[at.to_u64()] }
+            q.scope = old
+            if !cut { return root }
+        }
+        root = t.parent[root.to_u64()]
+    }
+    0
+}
+
+/// The nearest root of a `@scope` for an element: what is known of the element above helps.
+fn Selectors.near_root(s: Selectors, k: u32, t: looks.tree.Tree, n: u32, mut q: Search) -> u32 {
+    if n == 0 || !t.is_element(n) || q.work == 0 { return 0 }
+    let key = k.to_u64() << 32 | n.to_u64()
+    if q.near.lookup(key) is .Some(r) { return r }
+    q.work -= 1
+    let b = s.bounds[k.to_u64()]
+    let r = if s.any(b.root.0, b.root.1, t, n, 0, mut q) { n } else { s.near_root(k, t, t.parent[n.to_u64()], mut q) }
+    if r != 0 && b.limit.1 > 0 {
+        let old = q.scope
+        q.scope = r
+        let cut = s.any(b.limit.0, b.limit.1, t, n, 0, mut q)
+        q.scope = old
+        // The same limit stands below every root further up.
+        if cut { r = if !b.by_root { 0 } else { s.root_of(b, t, n, t.parent[r.to_u64()], mut q) } }
+    }
+    if q.near.len() < 1_000_000 { q.near.insert(key, r) }
+    r
+}
+
+/// Does a selector of a `@scope` fit? The nearest root is asked first.
+fn Selectors.fits_within(s: Selectors, sel: u32, bounds: u32, by_root: bool, t: looks.tree.Tree, n: u32, anchor: u32, mut q: Search) -> bool {
+    let k = bounds - 1
+    let (old, root, good) = (q.scope, s.near_root(k, t, n, mut q), false)
+    while root != 0 {
+        q.scope = root
+        good = s.run(s.all[sel.to_u64()].at.to_u64(), t, n, anchor, mut q) == 1
+        q.scope = old
+        if good || !by_root || q.work == 0 { break }
+        root = s.root_of(s.bounds[k.to_u64()], t, n, t.parent[root.to_u64()], mut q)
+    }
+    good
+}
+
+/// The tests of one group, without a way to the next.
+priv struct Group2 { parts: Vec<Part>, way: u32 }
+
+fn Selectors.one(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms, mut found: Vec<u32>, up: Option<(u32, u32)>, relative: bool, nest: u32) fails { Wrong } {
+    if nest > MOST_NEST { fail Wrong {} }
+    // From left to right; each knows how it hangs on the one before.
+    let groups: Vec<Group2> = []
+    let (weight, pseudo, way, has_up) = (0u32, 0u8, DOWN, false)
+    if r.is_sign('>') { way = CHILD; r.next() } else if r.is_sign('+') { way = NEXT; r.next() } else if r.is_sign('~') { way = LATER; r.next() }
+    if way != DOWN && !relative && up.is_none() && s.within == 0 { fail Wrong {} }
+    let leads = way
+    loop {
+        // Nothing stands below a piece like `::first-line`.
+        if pseudo != 0 { fail Wrong {} }
+        let g = Group2 { parts: [], way }
+        let first = true
+        loop {
+            // White space ends a group, but not before its first test.
+            if !first && r.tok.spaced { break }
+            let place = r.place()
+            match r.tok.kind {
+                .Ident => {
+                    if !first { fail Wrong {} }
+                    if looks.atoms.has_capitals(r.text()) {
+                        // In HTML the small name counts, in SVG the one as written.
+                        let (exact, low) = (a.add(r.text()), a.add_small(r.text()))
+                        g.parts.push(Part { kind: .HtmlTag, name: low, value: exact })
+                    } else { let name = a.add(r.text()); g.parts.push(Part { kind: .Tag, name }) }
+                    weight = count_of(weight, 1)
+                    r.next()
+                    // `svg|a`: the space of names is not looked at.
+                    if r.is_sign('|') && !r.tok.spaced {
+                        let _ = g.parts.try_pop()
+                        r.next()
+                        if r.tok.kind == .Ident { let name = a.add(r.text()); g.parts.push(Part { kind: .Tag, name }); r.next() } else if !r.sign('*') { fail Wrong {} }
+                    }
+                }
+                .Sign if r.tok.c == '*' => {
+                    if !first { fail Wrong {} }
+                    r.next()
+                    if r.is_sign('|') && !r.tok.spaced { r.next(); if r.tok.kind == .Ident { let name = a.add(r.text()); g.parts.push(Part { kind: .Tag, name }); weight = count_of(weight, 1); r.next() } else if !r.sign('*') { fail Wrong {} } }
+                }
+                .Sign if r.tok.c == '|' => { if !first { fail Wrong {} }; r.next(); continue }
+                .Sign if r.tok.c == '&' => {
+                    r.next()
+                    has_up = true
+                    if up is .Some(l) {
+                        g.parts.push(Part { kind: .Any, name: l.0, value: l.1 })
+                        weight = count_of(weight, s.heaviest(l.0, l.1))
+                    } else if s.within != 0 { g.parts.push(Part { kind: .Scope }) } else { g.parts.push(Part { kind: .Root }); weight = count_of(weight, 1024) }
+                }
+                .Hash => { let name = s.name_of(mut a, r.text()); g.parts.push(Part { kind: .Id, name }); weight = count_of(weight, 1048576); r.next() }
+                .Sign if r.tok.c == '.' => {
+                    r.next()
+                    if r.tok.kind != .Ident || r.tok.spaced { fail Wrong {} }
+                    let name = s.name_of(mut a, r.text())
+                    g.parts.push(Part { kind: .Class, name })
+                    weight = count_of(weight, 1024)
+                    r.next()
+                }
+                .Open if r.tok.c == '[' => { r.next(); let p = attribute(mut r, mut a)?; g.parts.push(p); weight = count_of(weight, 1024) }
+                .Sign if r.tok.c == ':' => {
+                    r.next()
+                    let twice = r.is_sign(':')
+                    if twice { r.next() }
+                    if r.tok.spaced || (r.tok.kind != .Ident && r.tok.kind != .Func) { fail Wrong {} }
+                    let old = looks.atoms.pick("before after first-line first-letter", r.text()).is_some()
+                    if twice || old {
+                        if pseudo != 0 { fail Wrong {} }
+                        if r.is_func("slotted") || r.is_func("part") {
+                            // What stands before it speaks of the slot, or of the element with the shadow root.
+                            let is_part = r.is_func("part")
+                            r.next()
+                            let inside: Vec<Part> = []
+                            if is_part {
+                                if r.tok.kind != .Ident { fail Wrong {} }
+                                while r.tok.kind == .Ident { inside.push(Part { kind: .PartName, value: a.add(r.text()) }); r.next() }
+                                if !r.close() { fail Wrong {} }
+                            } else {
+                                let l = s.inner(mut r, mut a, up, false, false, nest)?
+                                inside.push(Part { kind: .Any, name: l.0, value: l.1 })
+                                weight = count_of(weight, s.heaviest(l.0, l.1))
+                                if !r.close() { fail Wrong {} }
+                            }
+                            weight = count_of(weight, 1)
+                            groups.push(g)
+                            g = Group2 { parts: inside, way: if is_part { PART_WAY } else { SLOT_WAY } }
+                            first = false
+                            continue
+                        }
+                        pseudo = match looks.atoms.pick(PSEUDO_ELEMENTS, r.text()) {
+                            .Some(n) => if n < 3 { n + 1 } else if n < 5 { HINT } else if n == 6 { FIRST_LINE } else if n == 7 { LETTER } else { OTHER }
+                            .None => if r.text().len > 8 && looks.atoms.alike(r.text()[0..8], "-webkit-") { OTHER } else { fail Wrong {} }
+                        }
+                        weight = count_of(weight, 1)
+                        r.skip()
+                    } else {
+                        weight = count_of(weight, s.pseudo_class(mut r, mut a, mut g.parts, up, nest)?)
+                    }
+                }
+                _ => if first { r.back(place); fail Wrong {} } else { break }
+            }
+            first = false
+        }
+        groups.push(g)
+        if groups.len() > 60 { fail Wrong {} }
+        if r.is_sign('>') { way = CHILD; r.next() } else if r.is_sign('+') { way = NEXT; r.next() } else if r.is_sign('~') { way = LATER; r.next() } else if r.tok.spaced && !r.is_done() && !r.is_sign(',') && r.tok.kind != .Open { way = DOWN } else if r.tok.spaced && r.tok.kind == .Open && r.tok.c == '[' { way = DOWN } else { break }
+    }
+    if relative || (up.is_some() && nest == 0 && (!has_up || leads != DOWN)) || (up.is_none() && leads != DOWN) {
+        // It hangs on the element that is asked, or on the rule around it.
+        let head = if relative { Part { kind: .Anchor } } else if up is .Some(l) { weight = count_of(weight, s.heaviest(l.0, l.1)); Part { kind: .Any, name: l.0, value: l.1 } } else if s.within != 0 { Part { kind: .Scope } } else { Part { kind: .Never } }
+        groups.insert(0, Group2 { parts: [head], way: DOWN }) catch { _ => {} }
+    }
+    // Written from right to left.
+    let sel = Selector { at: s.parts.len().to_u32(), weight, pseudo }
+    let k = groups.len()
+    while k > 0 {
+        k -= 1
+        for p in groups[k].parts { s.parts.push(p) }
+        if k > 0 { s.parts.push(Part { kind: .Way, name: groups[k].way }) }
+    }
+    s.parts.push(Part { kind: .Stop })
+    if s.parts.len() > 4_000_000 { fail Wrong {} }
+    s.note_needs(mut sel)
+    s.all.push(sel)
+    found.push((s.all.len() - 1).to_u32())
+}
+
+fn Selectors.heaviest(s: Selectors, at: u32, len: u32) -> u32 {
+    let w: u32 = 0
+    for i in at.to_u64()..(at + len).to_u64() { w = std.num.max(w, s.all[s.lists[i].to_u64()].weight) }
+    w
+}
+
+fn attribute(mut r: Reader, mut a: looks.atoms.Atoms) -> Part fails { Wrong } {
+    while r.is_sign('*') || r.is_sign('|') { r.next() }
+    if r.tok.kind != .Ident { fail Wrong {} }
+    let p = Part { kind: .Has, name: a.add_small(r.text()) }
+    p.loose = looks.atoms.pick("type lang dir align valign method rel media charset checked disabled selected readonly", r.text()).is_some()
+    r.next()
+    if r.is_sign('|') { r.next(); if r.tok.kind == .Ident { p.name = a.add_small(r.text()); r.next() } else { p.kind = .Dash } }
+    if r.tok.kind == .Sign {
+        p.kind = match r.tok.c { '=' => if p.kind == .Dash { .Dash } else { .Same }, '~' => .Word, '|' => .Dash, '^' => .Begins, '$' => .Ends, '*' => .Holds, _ => fail Wrong {} }
+        if r.tok.c != '=' { r.next() }
+        if !r.sign('=') { fail Wrong {} }
+        if r.tok.kind == .Ident || r.tok.kind == .Text { p.value = a.add(r.text()) } else { fail Wrong {} }
+        r.next()
+        if r.word("i") { p.loose = true } else if r.word("s") { p.loose = false }
+    }
+    if r.tok.kind != .Close && !r.is_end() { fail Wrong {} }
+    r.next()
+    p
+}
+
+/// A list of selectors in brackets, as a place in `lists`.
+fn Selectors.inner(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms, up: Option<(u32, u32)>, relative: bool, forgiving: bool, nest: u32) -> (u32, u32) fails { Wrong } {
+    let found: Vec<u32> = []
+    s.read(mut r, mut a, mut found, up, relative, forgiving, nest + 1)?
+    let at = s.lists.len().to_u32()
+    for n in found { if s.all[n.to_u64()].pseudo == 0 { s.lists.push(n) } }
+    (at, s.lists.len().to_u32() - at)
+}
+
+/// Keeps a list of selectors, for the rules inside of one.
+pub fn Selectors.keep(mut s: Selectors, all: [u32]) -> (u32, u32) {
+    let at = s.lists.len().to_u32()
+    for n in all { if s.all[n.to_u64()].pseudo == 0 { s.lists.push(n) } }
+    (at, s.lists.len().to_u32() - at)
+}
+
+/// Adds the tests of one word behind `:` and says how much it weighs.
+fn Selectors.pseudo_class(mut s: Selectors, mut r: Reader, mut a: looks.atoms.Atoms, mut out: Vec<Part>, up: Option<(u32, u32)>, nest: u32) -> u32 fails { Wrong } {
+    let one: u32 = 1024
+    if r.tok.kind == .Ident {
+        if looks.atoms.pick(STATE_WORDS, r.text()) is .Some(k) {
+            let w = STATES[k.to_u64()]
+            r.next()
+            out.push(Part { kind: .State, name: w.0, value: w.1, loose: w.2 })
+            return one
+        }
+        let known = looks.atoms.pick("link any-link -webkit-any-link checked disabled enabled required optional read-only read-write placeholder-shown -ms-input-placeholder open focus focus-visible focus-within root scope empty first-child last-child only-child first-of-type last-of-type only-of-type defined valid in-range -moz-placeholder-shown host", r.text())
+        let what: Test = match known {
+            .Some(n) => match n {
+                0 | 1 | 2 => .Link, 3 => .Checked, 4 => .Disabled, 5 => .Enabled, 6 => .Required, 7 => .Optional, 8 => .ReadOnly, 9 => .ReadWrite, 10 | 11 | 28 => .Hinted, 12 => .Open
+                16 => .Root, 17 => .Scope, 29 => .HostSelf, 18 => .Empty, 25 => .Defined, _ => .Nth
+            }
+            .None => if looks.atoms.pick(NEVER_NOW, r.text()).is_some() { .Never } else { fail Wrong {} }
+        }
+        r.next()
+        if what != .Nth { out.push(Part { kind: what }); return one }
+        match known ?? 0 {
+            19 => s.nth(.Nth, (0, 1), (0, 0), mut out)
+            20 => s.nth(.NthLast, (0, 1), (0, 0), mut out)
+            21 => { s.nth(.Nth, (0, 1), (0, 0), mut out); s.nth(.NthLast, (0, 1), (0, 0), mut out) }
+            22 => s.nth(.NthType, (0, 1), (0, 0), mut out)
+            23 => s.nth(.NthLastType, (0, 1), (0, 0), mut out)
+            _ => { s.nth(.NthType, (0, 1), (0, 0), mut out); s.nth(.NthLastType, (0, 1), (0, 0), mut out) }
+        }
+        return one
+    }
+    let n = looks.atoms.pick("is where matches -webkit-any -moz-any not has nth-child nth-last-child nth-of-type nth-last-of-type lang dir host host-context", r.text())
+    let .Some(n) = n else {
+        if looks.atoms.pick(NEVER_NOW, r.text()).is_none() { fail Wrong {} }
+        r.skip()
+        out.push(Part { kind: .Never })
+        return one
+    }
+    r.next()
+    let weight: u32 = one
+    match n {
+        13 | 14 => {
+            let l = s.inner(mut r, mut a, up, false, false, nest)?
+            out.push(Part { kind: if n == 13 { .HostSelf } else { .HostIn }, loose: true, name: l.0, value: l.1 })
+            weight = count_of(weight, s.heaviest(l.0, l.1))
+        }
+        0 | 1 | 2 | 3 | 4 | 5 | 6 => {
+            let l = s.inner(mut r, mut a, up, n == 6, n < 5, nest)?
+            out.push(Part { kind: if n == 5 { .Not } else if n == 6 { .Around } else { .Any }, name: l.0, value: l.1 })
+            weight = if n == 1 { 0 } else { s.heaviest(l.0, l.1) }
+        }
+        7 | 8 | 9 | 10 => {
+            let k = steps(mut r)?
+            let of: (u32, u32) = (0, 0)
+            if n < 9 && r.word("of") {
+                let l = s.inner(mut r, mut a, up, false, false, nest)?
+                of = l
+                weight = count_of(weight, s.heaviest(l.0, l.1))
+                out.push(Part { kind: .Any, name: l.0, value: l.1 })
+            }
+            s.nth(match n { 7 => .Nth, 8 => .NthLast, 9 => .NthType, _ => .NthLastType }, k, of, mut out)
+        }
+        11 => {
+            // Each language is a test of its own in a list of names.
+            let first = s.lists.len().to_u32()
+            loop {
+                if r.tok.kind != .Ident && r.tok.kind != .Text { fail Wrong {} }
+                s.lists.push(a.add_small(r.text()))
+                r.next()
+                if !r.sign(',') { break }
+            }
+            out.push(Part { kind: .Lang, name: first, value: s.lists.len().to_u32() - first })
+        }
+        _ => { if r.tok.kind != .Ident { fail Wrong {} }; out.push(Part { kind: .Dir, name: if r.is_word("rtl") { 1 } else { 0 } }); r.next() }
+    }
+    if !r.close() { fail Wrong {} }
+    weight
+}
+
+/// A test for a place among brothers. `of`: only those count that fit one of these selectors.
+fn Selectors.nth(mut s: Selectors, kind: Test, k: (i32, i32), of: (u32, u32), mut out: Vec<Part>) {
+    out.push(Part { kind, value: s.lists.len().to_u32() })
+    for v in [(k.0 + ZERO).to_u32(), (k.1 + ZERO).to_u32(), of.0, of.1] { s.lists.push(v) }
+}
+
+fn whole(v: f32) -> i32 { std.f32.clamp(v, -1.0e6, 1.0e6).to_i32() }
+
+/// `odd`, `even`, `3` or `2n + 1`.
+fn steps(mut r: Reader) -> (i32, i32) fails { Wrong } {
+    if r.word("odd") { return (2, 1) }
+    if r.word("even") { return (2, 0) }
+    if r.tok.kind == .Num && r.tok.whole { let v = whole(r.tok.num); r.next(); return (0, v) }
+    // The text of a piece such as `n`, `-n`, `n-3` or, as a unit, that of `2n-3`.
+    let a: i32 = 1
+    if r.tok.kind == .Dim && r.tok.whole { a = whole(r.tok.num) } else if r.is_sign('+') { r.next(); if r.tok.kind != .Ident { fail Wrong {} } } else if r.tok.kind != .Ident { fail Wrong {} }
+    let text = r.text()
+    let i: u64 = 0
+    if r.tok.kind == .Ident && text.len > 0 && text[0] == '-' { a = -1; i = 1 }
+    if i >= text.len || (text[i] | 32) != 'n' { fail Wrong {} }
+    i += 1
+    let (minus, b, digits) = (false, 0i32, false)
+    if i < text.len {
+        if text[i] != '-' { fail Wrong {} }
+        minus = true
+        i += 1
+        while i < text.len { if text[i] < '0' || text[i] > '9' { fail Wrong {} }; if b < 1_000_000 { b = b * 10 + (text[i] - '0').to_i32() }; digits = true; i += 1 }
+    }
+    r.next()
+    if digits { return (a, -b) }
+    if !minus {
+        if r.tok.kind == .Num && r.tok.signed && r.tok.whole { let v = whole(r.tok.num); r.next(); return (a, v) }
+        if r.is_sign('-') { minus = true; r.next() } else if !r.sign('+') { return (a, 0) }
+    }
+    if r.tok.kind != .Num || !r.tok.whole || r.tok.signed { fail Wrong {} }
+    let v = whole(r.tok.num)
+    r.next()
+    (a, if minus { -v } else { v })
+}
+
+// What is known beforehand.
+
+/// The names of the elements that stand above the one that is styled, and the rules that count only below them.
+///
+/// Most rules that every element would have to be asked for hang on a class further up that few pages have.
+pub struct Above {
+    /// For each atom how many elements above have it.
+    count: Vec<u16> = []
+    /// Entries of `Sheets` that count here.
+    active: Vec<u32> = []
+    lens: Vec<u32> = []
+}
+
+@inline
+fn Above.has(x: Above, name: u32) -> bool { name == 0 || (name.to_u64() < x.count.len() && x.count[name.to_u64()] != 0) }
+
+/// Goes into an element. Each `enter` has its `leave`, and the names of the element stay the same between them.
+pub fn Above.enter(mut x: Above, s: Sheets, t: looks.tree.Tree, n: u32) {
+    x.lens.push(x.active.len().to_u32())
+    let e = t.nodes[n.to_u64()]
+    x.add(s, e.name)
+    if e.id != 0 { x.add(s, s.sels.low(t, e.id)) }
+    for c in t.classes_of(n) { x.add(s, s.sels.low(t, c)) }
+}
+
+fn Above.add(mut x: Above, s: Sheets, name: u32) {
+    let k = name.to_u64()
+    while x.count.len() <= k { x.count.push(0) }
+    x.count[k] += 1
+    if x.count[k] > 1 || k >= s.under.len() { return }
+    let i = s.under[k]
+    while i != 0 { x.active.push(i); i = s.entries[i.to_u64()].next }
+}
+
+pub fn Above.leave(mut x: Above, s: Sheets, t: looks.tree.Tree, n: u32) {
+    let e = t.nodes[n.to_u64()]
+    x.count[e.name.to_u64()] -= 1
+    if e.id != 0 { x.count[s.sels.low(t, e.id).to_u64()] -= 1 }
+    for c in t.classes_of(n) { x.count[s.sels.low(t, c).to_u64()] -= 1 }
+    x.active.truncate((x.lens.try_pop() ?? 0).to_u64())
+}
+
+fn Selectors.touch(mut s: Selectors, name: u32, how: u8) {
+    if s.touches.len() <= name.to_u64() { let n = name.to_u64() + 1; s.touches.resize_u8(n + n / 2 + 64, 0) }
+    s.touches[name.to_u64()] = s.touches[name.to_u64()] | how
+}
+
+fn Selectors.name_again(mut s: Selectors, name: u32) {
+    let i = name.to_u64()
+    if s.common.len() <= i { let n = i + i / 2 + 64; for _ in s.common.len()..n { s.common.push(0) } }
+    if s.common[i] < 65000 { s.common[i] += 1 }
+}
+
+fn Selectors.how_common(s: Selectors, name: u32) -> u16 { if name.to_u64() < s.common.len() { s.common[name.to_u64()] } else { 0 } }
+
+/// Finds what the elements above must have, and notes for each name what hangs on it.
+fn Selectors.note_needs(mut s: Selectors, mut sel: Selector) {
+    s.find_needs(sel.at, false, mut sel.need, 0)
+    let (i, above, how) = (sel.at.to_u64(), false, ON_SELF)
+    while s.parts[i].kind != .Stop {
+        let p = s.parts[i]
+        i += 1
+        match p.kind {
+            .Way => {
+                above = p.name == DOWN || p.name == CHILD
+                if above || p.name >= SLOT_WAY { how = ON_BELOW | (how & ON_BESIDE) } else { how |= ON_BESIDE; s.looks_beside = true }
+            }
+            .Tag | .Class | .Id => {
+                if p.kind != .Tag { s.touch(p.name, how) }
+                if p.kind == .Class { s.name_again(p.name) }
+            }
+            .Has | .Same | .Word | .Begins | .Ends | .Holds | .Dash => s.touch(p.name, how)
+            .State => for b in 0u32..32 { if (p.name | p.value) >> b & 1 != 0 { s.state_touches[b.to_u64()] |= how } }
+            .Any | .Within | .Not | .Around | .HostSelf | .HostIn => {
+                // What is inside hangs on the element here in the same way, and by its own ways besides.
+                let add = if p.kind == .Around { ON_AROUND | how } else { how }
+                if p.kind == .Around { s.looks_inside = true }
+                for k in p.list() { s.touch_all(s.lists[k], add) }
+            }
+            .Nth | .NthLast | .NthType | .NthLastType => s.looks_beside = true
+            .Empty => s.looks_empty = true
+            .Checked | .Defined | .Hinted => {
+                for b in [looks.tree.CHECKED, looks.tree.CHOSEN, looks.tree.NOT_DEFINED, looks.tree.EMPTY] { s.state_touches[std.u32.trailing_zeros(b).to_u64()] |= how }
+                s.fact_touches |= how
+            }
+            .Link | .Disabled | .Enabled | .Required | .Optional | .ReadOnly | .ReadWrite | .Open | .Lang | .Dir => s.fact_touches |= how
+            _ => {}
+        }
+    }
+}
+
+/// Names that elements above must have. `above`: the selector itself speaks of such an element.
+fn Selectors.find_needs(s: Selectors, at: u32, above: bool, mut need: [u32; 2], nest: u32) {
+    let (i, above) = (at.to_u64(), above)
+    while s.parts[i].kind != .Stop {
+        let p = s.parts[i]
+        i += 1
+        match p.kind {
+            .Way => { if p.name >= SLOT_WAY { return }; above = p.name == DOWN || p.name == CHILD }
+            .Tag | .Class | .Id => if above && p.name != need[0] && p.name != need[1] {
+                if need[0] == 0 || (p.kind != .Tag && !s.is_strong(need[0])) { need[1] = need[0]; need[0] = p.name } else if need[1] == 0 { need[1] = p.name }
+            }
+            .Any | .Within => if p.value == 1 && nest < 4 { s.find_needs(s.all[s.lists[p.name.to_u64()].to_u64()].at, above, mut need, nest + 1) }
+            _ => {}
+        }
+    }
+}
+
+/// Is it the name of a class or an id in some selector?
+fn Selectors.is_strong(s: Selectors, name: u32) -> bool { name.to_u64() < s.touches.len() && s.touches[name.to_u64()] != 0 }
+
+/// The name under which a rule waits until an element with that name is entered; 0: it does not wait.
+fn Selectors.waits(s: Selectors, sel: u32) -> u32 { s.all[sel.to_u64()].need[0] }
+
+/// Finds each `:has()` of a selector. `at`: the part to begin with. `after`: a way to a brother lies before it.
+fn Selectors.note_inside(mut s: Selectors, at: u64, after: bool, nest: u32) {
+    let (i, start, beside) = (at, at, after)
+    while s.parts[i].kind != .Stop {
+        let p = s.parts[i]
+        i += 1
+        if p.kind == .Way { beside = p.name == NEXT || p.name == LATER || beside; start = i; continue }
+        let first = s.insides.len()
+        s.has_inside(p, nest)
+        if s.insides.len() == first { continue }
+        let names: Vec<u32> = []
+        if !s.keys_at(start, false, mut names) { names.clear(); let _ = s.attrs_at(start, mut names) }
+        let list = s.list_names(names)
+        for k in first..s.insides.len() { if s.insides[k].at.1 == OPEN_AT { s.insides[k].at = list; s.insides[k].beside = beside } }
+    }
+}
+
+/// The element with this `:has()` is not known yet.
+const OPEN_AT: u32 = 0xFFFFFFFF
+
+fn Selectors.list_names(mut s: Selectors, names: Vec<u32>) -> (u32, u32) {
+    let at = s.inside_names.len().to_u32()
+    for k in names { s.inside_names.push(k) }
+    (at, names.len().to_u32())
+}
+
+/// An attribute that an element must have, for one without a better name.
+fn Selectors.attrs_at(s: Selectors, at: u64, mut out: Vec<u32>) -> bool {
+    let i = at
+    while s.parts[i].kind != .Stop && s.parts[i].kind != .Way {
+        match s.parts[i].kind {
+            .Has | .Same | .Word | .Begins | .Ends | .Holds | .Dash => { out.push(s.parts[i].name); return true }
+            _ => {}
+        }
+        i += 1
+    }
+    false
+}
+
+/// Notes each `:has()` in this part.
+fn Selectors.has_inside(mut s: Selectors, p: Part, nest: u32) {
+    match p.kind {
+        .Around => for k in p.list() {
+            let x = Inside { at: (0, OPEN_AT), names: (0, 0), keys: (0, 0) }
+            let (names, keys): (Vec<u32>, Vec<u32>) = ([], [])
+            s.note_asked(s.lists[k], nest, true, mut x, mut names, mut keys)
+            x.names = s.list_names(names)
+            x.keys = s.list_names(keys)
+            s.insides.push(x)
+        }
+        .Any | .Not | .HostSelf | .HostIn => for k in p.list() {
+            let i = s.all[s.lists[k].to_u64()].at.to_u64()
+            // Too deep to be looked at: it may be anything anywhere.
+            if nest > MOST_NEST { s.insides.push(Inside { at: (0, 0), names: (0, 0), keys: (0, 0), any: true, states: true, order: true, beside: true }); return }
+            while s.parts[i].kind != .Stop {
+                // Behind a way the element is another one.
+                if s.parts[i].kind == .Way { s.note_inside(i + 1, s.parts[i].name == NEXT || s.parts[i].name == LATER, nest + 1); break }
+                s.has_inside(s.parts[i], nest + 1)
+                i += 1
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Notes what a selector inside of `:has()` asks for. `must`: an element has to fit, so it needs a key.
+fn Selectors.note_asked(mut s: Selectors, sel: u32, nest: u32, must: bool, mut x: Inside, mut names: Vec<u32>, mut keys: Vec<u32>) {
+    if nest > MOST_NEST { x.any = true; x.states = true; return }
+    let i = s.all[sel.to_u64()].at.to_u64()
+    let (start, itself, state) = (i, false, false)
+    loop {
+        let p = s.parts[i]
+        i += 1
+        match p.kind {
+            .Stop | .Way => {
+                if must && !itself { if !s.keys_at(start, false, mut keys) && !s.attrs_at(start, mut keys) { if state { x.by_state = true } else { x.any = true } } }
+                if p.kind == .Stop { return }
+                if p.name >= SLOT_WAY { x.any = true }
+                if p.name == NEXT || p.name == LATER { x.order = true }
+                start = i
+                itself = false
+                state = false
+            }
+            .Anchor => itself = true
+            .Tag | .Class | .Id | .Has | .Same | .Word | .Begins | .Ends | .Holds | .Dash => names.push(p.name)
+            .State => { state = true; x.states = true }
+            .Any | .Not | .HostSelf | .HostIn => for k in p.list() { s.note_asked(s.lists[k], nest + 1, false, mut x, mut names, mut keys) }
+            // These hang on who stands beside it or in it, and that is seen by its own names.
+            .Nth | .NthLast | .NthType | .NthLastType | .Empty => x.order = true
+            .Around => { x.any = true; x.states = true }
+            _ => x.states = true
+        }
+    }
+}
+
+/// Is one of the names of a list in the set? `marks`: for each atom, is it in there?
+fn Selectors.meets(s: Selectors, list: (u32, u32), marks: Vec<bool>) -> bool {
+    for i in list.0..list.0 + list.1 { let k = s.inside_names[i.to_u64()].to_u64(); if k < marks.len() && marks[k] { return true } }
+    false
+}
+
+/// Has the element one of the names of a list?
+fn Selectors.is_named(s: Selectors, list: (u32, u32), t: looks.tree.Tree, n: u32) -> bool {
+    let x = t.nodes[n.to_u64()]
+    for i in list.0..list.0 + list.1 {
+        let k = s.inside_names[i.to_u64()]
+        if x.name == k || (x.id != 0 && s.low(t, x.id) == k) || t.has(n, k) { return true }
+        for c in t.classes_of(n) { if s.low(t, c) == k { return true } }
+    }
+    false
+}
+
+/// May this element have the `:has()` with that number?
+pub fn Selectors.may_have(s: Selectors, i: u64, t: looks.tree.Tree, n: u32) -> bool { s.insides[i].at.1 == 0 || s.is_named(s.insides[i].at, t, n) }
+
+/// Does a name that somebody gets or loses matter for it?
+pub fn Selectors.asks_name(s: Selectors, i: u64, name: u32) -> bool {
+    let l = s.insides[i].names
+    for k in l.0..l.0 + l.1 { if s.inside_names[k.to_u64()] == name { return true } }
+    false
+}
+
+/// May one of those whose names are in the set fit something that it asks for?
+pub fn Selectors.asks_for(s: Selectors, i: u64, marks: Vec<bool>) -> bool { s.meets(s.insides[i].keys, marks) }
+
+/// Puts all names of an element into a set.
+pub fn Selectors.add_names(s: Selectors, t: looks.tree.Tree, n: u32, mut marks: Vec<bool>) {
+    let x = t.nodes[n.to_u64()]
+    while marks.len() < t.atoms.len() { marks.push(false) }
+    marks[x.name.to_u64()] = true
+    if x.id != 0 { marks[s.low(t, x.id).to_u64()] = true }
+    for c in t.classes_of(n) { marks[s.low(t, c).to_u64()] = true }
+    for i in 0u64..t.attr_count(n) { marks[t.attr_at(n, i).0.to_u64()] = true }
+}
+
+fn Selectors.touch_all(mut s: Selectors, sel: u32, add: u8) {
+    let i = s.all[sel.to_u64()].at.to_u64()
+    while s.parts[i].kind != .Stop {
+        let p = s.parts[i]
+        i += 1
+        match p.kind {
+            .Class | .Id | .Has | .Same | .Word | .Begins | .Ends | .Holds | .Dash => { let old = if p.name.to_u64() < s.touches.len() { s.touches[p.name.to_u64()] } else { 0 }; s.touch(p.name, old | add | (if add & ON_AROUND != 0 { ON_AROUND } else { 0 })) }
+            .State => for b in 0u32..32 { if (p.name | p.value) >> b & 1 != 0 { s.state_touches[b.to_u64()] |= add } }
+            .Checked | .Defined | .Hinted | .Link | .Disabled | .Enabled | .Required | .Optional | .ReadOnly | .ReadWrite | .Open | .Lang | .Dir => { s.fact_touches |= add; for b in 0u64..32 { s.state_touches[b] |= add } }
+            _ => {}
+        }
+    }
+}
+
+/// The atoms under which a selector is looked up: an element that fits has at least one of them. None: every element is asked.
+/// `strong`: only ids and classes will do.
+pub fn Selectors.keys(s: Selectors, sel: u32, strong: bool, mut out: Vec<u32>) -> bool { s.keys_at(s.all[sel.to_u64()].at.to_u64(), strong, mut out) }
+
+fn Selectors.keys_at(s: Selectors, at: u64, strong: bool, mut out: Vec<u32>) -> bool {
+    let i = at
+    let (best, rank, lists) = (0u32, 0u32, (0u64, 0u64))
+    while s.parts[i].kind != .Stop && s.parts[i].kind != .Way {
+        let p = s.parts[i]
+        i += 1
+        let r: u32 = match p.kind { .Id => 3, .Class => 2, .Tag => if strong { 0 } else { 1 }, _ => 0 }
+        if r > rank || (r == 2 && rank == 2 && s.how_common(p.name) < s.how_common(best)) { rank = r; best = p.name }
+        if (p.kind == .Any || p.kind == .Within) && p.value > 0 && lists.1 == 0 { lists = (p.name.to_u64(), (p.name + p.value).to_u64()) }
+    }
+    if rank > 0 { out.push(best); return true }
+    let before = out.len()
+    for k in lists.0..lists.1 { if !s.keys(s.lists[k], strong, mut out) { out.truncate(before); return false } }
+    lists.1 > lists.0
+}
+
+// Asking.
+
+/// Does the selector fit?
+pub fn Selectors.fits(s: Selectors, sel: u32, t: looks.tree.Tree, n: u32, above: Above, mut q: Search) -> bool {
+    let x = s.all[sel.to_u64()]
+    if !above.has(x.need[0]) || !above.has(x.need[1]) { return false }
+    q.work = MOST_WORK
+    s.run(x.at.to_u64(), t, n, 0, mut q) == 1
+}
+
+/// The selectors of a script, read once for each text. `loose`: the document is an old page. An unknown word is an error here, as scripts expect it.
+pub fn Selectors.of_script(text: [u8], loose: bool, mut a: looks.atoms.Atoms) -> Selectors fails { Wrong } {
+    let s = Selectors { loose }
+    let r = Reader.of(text.to_vec())
+    let found: Vec<u32> = []
+    s.read(mut r, mut a, mut found, .None, false, false, 0)?
+    if !r.is_end() || found.len() == 0 { fail Wrong {} }
+    s.written = found
+    s
+}
+
+/// How many selectors a script wrote with commas between them.
+pub fn Selectors.count(s: Selectors) -> u64 { s.written.len() }
+
+/// Does one of the selectors of a script fit? `scope`: what `:scope` means, or 0 for the root. Afterwards `q.is_over` says whether the answer is worth anything.
+pub fn Selectors.fits_alone(s: Selectors, t: looks.tree.Tree, n: u32, scope: u32, mut q: Search) -> bool {
+    q.work = MOST_WORK
+    q.is_over = false
+    q.scope = scope
+    q.host = 0
+    let any = false
+    for sel in s.written {
+        let x = s.all[sel.to_u64()]
+        // Parts such as `::before` are no elements.
+        if x.pseudo == 0 && s.special(sel) == 0 { if s.run(x.at.to_u64(), t, n, 0, mut q) == 1 { any = true; break } }
+        if q.is_over { break }
+    }
+    q.scope = 0
+    any && !q.is_over
+}
+
+/// Atoms of ids, classes and tags of which a fitting element must have one. False: any element may fit.
+pub fn Selectors.keys_alone(s: Selectors, mut out: Vec<u32>) -> bool {
+    for sel in s.written { if !s.keys(sel, false, mut out) { out.clear(); return false } }
+    true
+}
+
+fn Selectors.any(s: Selectors, at: u32, len: u32, t: looks.tree.Tree, n: u32, anchor: u32, mut q: Search) -> bool {
+    for k in at.to_u64()..(at + len).to_u64() { if s.run(s.all[s.lists[k].to_u64()].at.to_u64(), t, n, anchor, mut q) == 1 { return true } }
+    false
+}
+
+/// Do the tests of the group from `i` on speak of the host?
+fn Selectors.names_host(s: Selectors, i: u64) -> bool {
+    let k = i
+    while s.parts[k].kind != .Stop && s.parts[k].kind != .Way { if s.parts[k].kind == .HostSelf || s.parts[k].kind == .HostIn { return true }; k += 1 }
+    false
+}
+
+/// Whom a selector speaks of: 1 the host of the tree in which it stands, 2 what stands in a slot, 3 a part, 0 any element of its tree.
+fn Selectors.special(s: Selectors, sel: u32) -> u8 {
+    let i = s.all[sel.to_u64()].at.to_u64()
+    if s.names_host(i) { return 1 }
+    while s.parts[i].kind != .Stop { if s.parts[i].kind == .Way { if s.parts[i].name == SLOT_WAY { return 2 }; if s.parts[i].name == PART_WAY { return 3 } }; i += 1 }
+    0
+}
+
+/// 1: the tests from `i` on fit. 0: they do not. 2: and no element further up can change that.
+fn Selectors.run(s: Selectors, i: u64, t: looks.tree.Tree, n: u32, anchor: u32, mut q: Search) -> u8 {
+    let k = i
+    // Rules inside of a shadow tree see its host only by `:host`.
+    if q.host != 0 && n == q.host && !s.names_host(i) { return 0 }
+    loop {
+        if q.work == 0 { q.is_over = true; return 2 }
+        q.work -= 1
+        let p = s.parts[k]
+        k += 1
+        if p.kind == .Stop { return 1 }
+        if p.kind == .Way { break }
+        if !s.holds(p, t, n, anchor, mut q) { return 0 }
+    }
+    let way = s.parts[k - 1].name
+    let at = n
+    if way == SLOT_WAY || way == PART_WAY {
+        at = if way == SLOT_WAY { t.slot(at) } else { t.host(t.top_of(at)) }
+        return if at == 0 { 2 } else { s.run(k, t, at, anchor, mut q) }
+    }
+    if way == DOWN || way == CHILD {
+        loop {
+            at = t.parent[at.to_u64()]
+            if at != 0 && q.host != 0 && t.nodes[at.to_u64()].kind == .Shadow { at = if t.nodes[at.to_u64()].at == q.host { q.host } else { 0 } }
+            if at == 0 || !t.is_element(at) { return 2 }
+            let r = s.run(k, t, at, anchor, mut q)
+            if r != 0 || way == CHILD { return r }
+        }
+    }
+    loop {
+        at = before(t, at)
+        if at == 0 { return 0 }
+        let r = s.run(k, t, at, anchor, mut q)
+        if r == 1 || way == NEXT { return r }
+        if q.work == 0 { return 2 }
+    }
+    0
+}
+
+/// The element before or behind this one, of the same parent.
+fn before(t: looks.tree.Tree, n: u32) -> u32 { let at = t.prev[n.to_u64()]; let left = t.steps(); while at != 0 && !t.is_element(at) { left -= 1; at = t.prev[at.to_u64()] }; at }
+fn behind(t: looks.tree.Tree, n: u32) -> u32 { let at = t.next[n.to_u64()]; let left = t.steps(); while at != 0 && !t.is_element(at) { left -= 1; at = t.next[at.to_u64()] }; at }
+
+fn same(a: [u8], b: [u8], loose: bool) -> bool { if loose { looks.atoms.alike(a, b) } else { looks.atoms.equal(a, b) } }
+
+fn Selectors.holds(s: Selectors, p: Part, t: looks.tree.Tree, n: u32, anchor: u32, mut q: Search) -> bool {
+    let e = t.nodes[n.to_u64()]
+    match p.kind {
+        .Tag => e.name == p.name
+        .HtmlTag => e.name == (if e.space == .Html { p.name } else { p.value })
+        .Id => e.id == p.name || (s.loose && e.id != 0 && small_name(t.atoms, e.id) == p.name)
+        .Class => {
+            for c in t.classes_of(n) { if c == p.name { return true } }
+            if s.loose { for c in t.classes_of(n) { if small_name(t.atoms, c) == p.name { return true } } }
+            false
+        }
+        .Has => t.has(n, p.name)
+        .Same | .Word | .Begins | .Ends | .Holds | .Dash => {
+            let .Some(v) = t.attr(n, p.name) else { return false }
+            let w = t.atoms.text(p.value)
+            match p.kind {
+                .Same => same(v, w, p.loose)
+                .Dash => v.len >= w.len && same(v[0..w.len], w, p.loose) && (v.len == w.len || v[w.len] == '-')
+                .Begins => w.len > 0 && v.len >= w.len && same(v[0..w.len], w, p.loose)
+                .Ends => w.len > 0 && v.len >= w.len && same(v[v.len - w.len..v.len], w, p.loose)
+                .Holds => {
+                    if w.len == 0 { return false }
+                    let i: u64 = 0
+                    while i + w.len <= v.len { if same(v[i..i + w.len], w, p.loose) { return true }; i += 1 }
+                    false
+                }
+                _ => {
+                    let i: u64 = 0
+                    while i < v.len {
+                        while i < v.len && looks.tree.is_space(v[i]) { i += 1 }
+                        let from = i
+                        while i < v.len && !looks.tree.is_space(v[i]) { i += 1 }
+                        if i > from && same(v[from..i], w, p.loose) { return true }
+                    }
+                    false
+                }
+            }
+        }
+        .Any => s.any(p.name, p.value, t, n, anchor, mut q)
+        .Within => s.fits_within(s.lists[p.name.to_u64()], s.lists[p.name.to_u64() + 1], p.loose, t, n, anchor, mut q)
+        .Not => !s.any(p.name, p.value, t, n, anchor, mut q)
+        .Around => s.around(p, t, n, mut q)
+        .Anchor => n == anchor
+        .Root => t.nodes[t.parent[n.to_u64()].to_u64()].kind == .Page
+        .Empty => {
+            let c = t.first[n.to_u64()]
+            let left = t.steps()
+            while c != 0 { left -= 1; let k = t.node(c).kind; if k == .Element || (k == .Text && t.node(c).len > 0) { return false }; c = t.node(c).next }
+            true
+        }
+        .Nth | .NthLast | .NthType | .NthLastType => {
+            let k = p.value.to_u64()
+            let (a, b) = (s.lists[k].to_i32() - ZERO, s.lists[k + 1].to_i32() - ZERO)
+            let c = s.place_of(p.kind, (s.lists[k + 2], s.lists[k + 3]), t, n, mut q)
+            if a == 0 { c == b } else { let d = c - b; d % a == 0 && d / a >= 0 }
+        }
+        .Never => false
+        .Always => true
+        // Elements with names of their own are defined by scripts only.
+        .Defined => if t.is_said(n) { t.state(n) & looks.tree.NOT_DEFINED == 0 } else { !(e.space == .Html && t.tag(n) == 0 && has_line(t.atoms.text(e.name))) }
+        .Link => { let g = t.tag(n); (g == looks.word.A || g == looks.word.AREA) && t.said(n, looks.word.HREF) || (e.space == .Svg && t.svg_tag(n) == looks.word.A && (t.said(n, looks.word.HREF) || t.said(n, looks.word.XLINK_HREF))) }
+        .Checked => if t.is_said(n) { t.state(n) & (looks.tree.CHECKED | looks.tree.CHOSEN) != 0 } else { let g = t.tag(n); (g == looks.word.INPUT && t.said(n, looks.word.CHECKED)) || (g == looks.word.OPTION && t.said(n, looks.word.SELECTED)) }
+        .Disabled => is_field(t, n) && is_off(t, n)
+        .Enabled => is_field(t, n) && !is_off(t, n)
+        .Required => is_field(t, n) && t.said(n, looks.word.REQUIRED)
+        .Optional => is_field(t, n) && !t.said(n, looks.word.REQUIRED)
+        .ReadWrite => is_written(t, n) && !t.said(n, looks.word.READONLY) && !is_off(t, n)
+        .ReadOnly => !is_written(t, n) || t.said(n, looks.word.READONLY) || is_off(t, n)
+        .Hinted => if t.is_said(n) { t.state(n) & looks.tree.EMPTY != 0 && t.said(n, looks.word.PLACEHOLDER) } else { is_written(t, n) && t.said(n, looks.word.PLACEHOLDER) && (t.value(n, looks.word.VALUE) ?? e_text(t, n)).len == 0 }
+        .Open => { let g = t.tag(n); (g == looks.word.DETAILS || g == looks.word.DIALOG) && t.said(n, looks.word.OPEN) }
+        .Lang => {
+            let at = n
+            let left = t.steps()
+            while at != 0 {
+                left -= 1
+                if t.lang(at) is .Some(v) {
+                    for k in p.list() { let w = t.atoms.text(s.lists[k]); if v.len >= w.len && looks.atoms.alike(v[0..w.len], w) && (v.len == w.len || v[w.len] == '-') { return true } }
+                    return false
+                }
+                at = t.parent[at.to_u64()]
+            }
+            false
+        }
+        .Dir => {
+            let at = n
+            let left = t.steps()
+            while at != 0 { left -= 1; if t.value(at, looks.word.DIR) is .Some(v) { return looks.atoms.alike(v, "rtl") == (p.name == 1) }; at = t.parent[at.to_u64()] }
+            p.name == 0
+        }
+        .State => if t.is_said(n) { let x = t.state(n); x & p.name == p.name && x & p.value == 0 } else { p.loose }
+        .Scope => if q.scope == 0 { t.nodes[t.parent[n.to_u64()].to_u64()].kind == .Page } else { n == q.scope }
+        .HostSelf | .HostIn => {
+            if n != q.host || q.host == 0 { return false }
+            if !p.loose { return true }
+            // Inside of the brackets the host is an element like others.
+            let (host, at) = (q.host, n)
+            q.host = 0
+            let fits = s.any(p.name, p.value, t, at, anchor, mut q)
+            if p.kind == .HostIn { let left = t.steps(); while !fits && at != 0 && q.work > 0 { left -= 1; at = t.shown_up(at); fits = at != 0 && t.is_element(at) && s.any(p.name, p.value, t, at, anchor, mut q) } }
+            q.host = host
+            fits
+        }
+        .PartName => { if t.attr(n, t.names[looks.word.PART.to_u64()]) is .Some(v) { for w in words(v) { if looks.atoms.equal(v[w.0..w.1], t.atoms.text(p.value)) { return true } } }; false }
+        .Stop | .Way => true
+    }
+}
+
+/// What stands in a text field.
+fn e_text(t: looks.tree.Tree, n: u32) -> [u8] { let c = t.node(n).first; if t.tag(n) == looks.word.TEXTAREA && c != 0 { t.letters(c) } else { t.letters(0) } }
+
+fn is_field(t: looks.tree.Tree, n: u32) -> bool {
+    match t.tag(n) { looks.word.INPUT | looks.word.TEXTAREA | looks.word.SELECT | looks.word.BUTTON | looks.word.OPTION | looks.word.FIELDSET | looks.word.OPTGROUP => true, _ => false }
+}
+
+fn is_off(t: looks.tree.Tree, n: u32) -> bool {
+    let at = n
+    let left = t.steps()
+    while at != 0 { left -= 1; if t.said(at, looks.word.DISABLED) && (at == n || t.tag(at) == looks.word.FIELDSET) { return true }; at = t.parent[at.to_u64()] }
+    false
+}
+
+/// Can somebody write in it?
+fn is_written(t: looks.tree.Tree, n: u32) -> bool {
+    let g = t.tag(n)
+    if g == looks.word.TEXTAREA { return true }
+    if g != looks.word.INPUT { return t.said(n, looks.word.CONTENTEDITABLE) }
+    let .Some(kind) = t.value(n, looks.word.TYPE) else { return true }
+    looks.atoms.pick("checkbox radio button submit reset hidden range file image color", kind).is_none()
+}
+
+/// `:has()`: is there somebody below or behind for whom it fits?
+fn Selectors.around(s: Selectors, p: Part, t: looks.tree.Tree, n: u32, mut q: Search) -> bool {
+    for k in p.list() {
+        let at = s.all[s.lists[k].to_u64()].at.to_u64()
+        // How the first group hangs on `n` is said last.
+        let (i, way, ways) = (at, DOWN, 0u32)
+        while s.parts[i].kind != .Stop { if s.parts[i].kind == .Way { way = s.parts[i].name; ways += 1 }; i += 1 }
+        if way == DOWN || way == CHILD {
+            let c = t.after(n, n)
+            let left = t.steps()
+            while c != 0 {
+                left -= 1
+                if t.is_element(c) && s.run(at, t, c, n, mut q) == 1 { return true }
+                if q.work == 0 { return false }
+                c = if ways == 1 && way == CHILD { t.after_all(c, n) } else { t.after(c, n) }
+            }
+        } else {
+            let b = behind(t, n)
+            while b != 0 {
+                let c = b
+                let left = t.steps()
+                while c != 0 {
+                    left -= 1
+                    if t.is_element(c) && s.run(at, t, c, n, mut q) == 1 { return true }
+                    if q.work == 0 { return false }
+                    c = if ways == 1 { 0 } else { t.after(c, b) }
+                }
+                b = if ways == 1 && way == NEXT { 0 } else { behind(t, b) }
+            }
+        }
+    }
+    false
+}
+
+/// The place of an element among its brothers, from 1 on.
+fn Selectors.place_of(s: Selectors, kind: Test, of: (u32, u32), t: looks.tree.Tree, n: u32, mut q: Search) -> i32 {
+    let last = kind == .NthLast || kind == .NthLastType
+    let typed = kind == .NthType || kind == .NthLastType
+    let e = t.nodes[n.to_u64()]
+    let c: i32 = 1
+    let at = if last { behind(t, n) } else { before(t, n) }
+    // Elements are asked one after the other, so the last answer is mostly that of a neighbour.
+    let slot: u64 = if last { 1 } else { 0 }
+    let plain = !typed && of.1 == 0
+    if plain {
+        if q.counted[slot] == n { return q.count[slot] }
+        if !last && at != 0 && q.counted[0] == at { q.counted[0] = n; q.count[0] += 1; return q.count[0] }
+        let b = before(t, n)
+        if last && b != 0 && q.counted[1] == b && q.count[1] > 1 { q.counted[1] = n; q.count[1] -= 1; return q.count[1] }
+    }
+    let left = t.steps()
+    while at != 0 {
+        left -= 1
+        let counts = if typed { t.nodes[at.to_u64()].name == e.name && t.nodes[at.to_u64()].space == e.space } else if of.1 != 0 { s.any(of.0, of.1, t, at, 0, mut q) } else { true }
+        if counts { c += 1 }
+        if q.work == 0 { return 0 }
+        q.work -= 1
+        at = if last { behind(t, at) } else { before(t, at) }
+    }
+    if plain { q.counted[slot] = n; q.count[slot] = c }
+    c
+}
+
+/// Where the words of a text begin and end.
+fn words(v: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < v.len {
+        while i < v.len && looks.tree.is_space(v[i]) { i += 1 }
+        let from = i
+        while i < v.len && !looks.tree.is_space(v[i]) { i += 1 }
+        if i > from { out.push((from, i)) }
+    }
+    out
+}
+
+fn has_line(name: [u8]) -> bool { for c in name { if c == '-' { return true } }; false }
+
+/// Forgets what was counted: call it when the tree has changed.
+pub fn Search.reset(mut q: Search) { q.counted = [0, 0]; q.near.clear() }

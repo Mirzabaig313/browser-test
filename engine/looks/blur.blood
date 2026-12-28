@@ -1,0 +1,159 @@
+/// Softening, by the bell curve or, when it is wide, by three plain means that come close to it.
+namespace looks.blur
+
+/// No blur is wider.
+pub const MOST_SIGMA: f32 = 300.0
+
+/// How many points beyond a shape its soft edge reaches.
+pub fn reach(sigma: f32) -> i32 { if sigma > 0.0 { std.f32.ceil(std.f32.min(sigma, MOST_SIGMA) * 3.0).to_i32() } else { 0 } }
+
+/// Four lines at once, one in each lane: neighbours of a grey picture, or the parts of a coloured one.
+priv struct Lines { now: Vec<simd<f32, 4>> = [], next: Vec<simd<f32, 4>> = [], bell: Vec<f32> = [], sides: [(u64, u64); 3] }
+
+/// Softens the `n` points that begin at `room` in `l.now`; `room` empty ones lie on both sides.
+priv fn soften(mut l: Lines, n: u64, room: u64, sigma: f32) {
+    if sigma < 2.0 {
+        l.next.clear()
+        for i in room..room + n {
+            let s = std.simd.f32x4.mul(l.now[i], std.simd.f32x4.splat(l.bell[0]))
+            for d in 1..l.bell.len() { s = std.simd.f32x4.fma(std.simd.f32x4.add(l.now[i - d], l.now[i + d]), std.simd.f32x4.splat(l.bell[d]), s) }
+            l.next.push(s)
+        }
+        for i in 0..n { l.now[room + i] = l.next[i] }
+        return
+    }
+    for s in l.sides {
+        let (left, right) = s
+        l.next.clear()
+        let k = std.simd.f32x4.splat(1.0 / (left + right + 1).to_f32())
+        let sum = std.simd.f32x4.splat(0.0)
+        let all = l.now.len()
+        for i in 0..std.num.min(right, all) { sum = std.simd.f32x4.add(sum, l.now[i]) }
+        for i in 0..all {
+            if i + right < all { sum = std.simd.f32x4.add(sum, l.now[i + right]) }
+            if i > left { sum = std.simd.f32x4.sub(sum, l.now[i - left - 1]) }
+            l.next.push(std.simd.f32x4.mul(sum, k))
+        }
+        std.mem.swap(mut l.now, mut l.next)
+    }
+}
+
+/// How many points one of the three means takes, as the rules for SVG describe it.
+priv fn wide(sigma: f32) -> u64 { std.num.max((sigma * 1.8799712 + 0.5).to_u64(), 1) }
+
+/// The three means as points to the left and right of each. An even mean lies half a point aside: once to the left, once to the right.
+priv fn means(sigma: f32) -> [(u64, u64); 3] {
+    let d = wide(sigma)
+    let half = d / 2
+    if d % 2 == 1 { [(half, half), (half, half), (half, half)] } else { [(half, half - 1), (half - 1, half), (half, half)] }
+}
+
+/// How far these means spread, as the square of a sigma.
+priv fn spread(sides: [(u64, u64); 3]) -> f32 {
+    let sum: f32 = 0.0
+    for s in sides { let d = (s.0 + s.1 + 1).to_f32(); sum += (d * d - 1.0) / 12.0 }
+    sum
+}
+
+/// The same softness in a copy that is `k` times smaller: means that spread as those of the large one do.
+priv fn small_means(sigma: f32, k: f32) -> [(u64, u64); 3] {
+    // Making it smaller and larger again spreads by a quarter of a point too.
+    let goal = spread(means(sigma)) / (k * k) - 0.25
+    let (best, off) = ([(1u64, 1u64), (1, 1), (1, 1)], 1.0e30f32)
+    let from = std.num.max(wide(sigma / k) / 2, 2) - 1
+    for half in from..from + 3 {
+        for way in 0u64..5 {
+            let one = match way {
+                0 => [(half, half), (half, half), (half, half)]
+                1 => [(half, half), (half, half), (half + 1, half + 1)]
+                2 => [(half, half), (half + 1, half + 1), (half + 1, half + 1)]
+                3 => [(half, half - 1), (half - 1, half), (half, half)]
+                _ => [(half, half - 1), (half - 1, half), (half - 1, half - 1)]
+            }
+            let d = std.f32.abs(spread(one) - goal)
+            if d < off { off = d; best = one }
+        }
+    }
+    best
+}
+
+/// Empty points needed on both sides.
+priv fn room(sigma: f32) -> u64 { if sigma < 2.0 { reach(sigma).to_u64() } else { 3 * (wide(sigma) / 2 + 3) } }
+
+priv fn start(mut l: Lines, n: u64, sigma: f32) {
+    looks.pixels.sized(mut l.now, n + 2 * room(sigma), std.simd.f32x4.splat(0.0))
+    if sigma < 2.0 && l.bell.is_empty() {
+        let sum: f32 = 0.0
+        for i in 0..reach(sigma).to_u64() + 1 {
+            let x = i.to_f32()
+            let v = std.f32.exp(-(x * x) / (2.0 * sigma * sigma))
+            sum += if i == 0 { v } else { 2.0 * v }
+            l.bell.push(v)
+        }
+        for i in 0..l.bell.len() { l.bell[i] /= sum }
+    }
+}
+
+@inline
+priv fn byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0, 255.0) + 0.5).to_u8() }
+
+/// Softens grey points, `w` in a row. What lies outside counts as empty.
+pub fn grey(mut data: [u8], w: u64, h: u64, wanted: f32) {
+    let sigma = std.f32.min(wanted, MOST_SIGMA)
+    if !(sigma > 0.05) || w == 0 || h == 0 || data.len() / w < h { return }
+    let l = Lines { sides: means(sigma) }
+    let r = room(sigma)
+    for way in 0u64..2 {
+        // First along the rows, then along the columns.
+        let (lines, n, step, next) = if way == 0 { (h, w, 1u64, w) } else { (w, h, w, 1u64) }
+        let at: u64 = 0
+        while at < lines {
+            let four = std.num.min(lines - at, 4)
+            start(mut l, n, sigma)
+            for i in 0..n {
+                let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+                for k in 0..four { v[k] = data[(at + k) * next + i * step].to_f32() }
+                l.now[r + i] = std.simd.f32x4.from_array(v)
+            }
+            soften(mut l, n, r, sigma)
+            for i in 0..n {
+                let v = std.simd.f32x4.to_array(l.now[r + i])
+                for k in 0..four { data[(at + k) * next + i * step] = byte(v[k]) }
+            }
+            at += four
+        }
+    }
+}
+
+/// Softens coloured points.
+pub fn colors(mut data: [u32], w: u64, h: u64, wanted: f32) { colored(mut data, w, h, wanted, 1) }
+
+/// The same for a copy that is `k` times smaller than what is wanted.
+pub fn small_colors(mut data: [u32], w: u64, h: u64, wanted: f32, k: u64) { colored(mut data, w, h, wanted, k) }
+
+priv fn colored(mut data: [u32], w: u64, h: u64, wanted: f32, k: u64) {
+    let whole = std.f32.min(wanted, MOST_SIGMA)
+    let sigma = whole / k.to_f32()
+    if !(sigma > 0.05) || w == 0 || h == 0 || data.len() / w < h { return }
+    let l = Lines { sides: if k > 1 { small_means(whole, k.to_f32()) } else { means(sigma) } }
+    let r = room(sigma)
+    for way in 0u64..2 {
+        let (lines, n, step, next) = if way == 0 { (h, w, 1u64, w) } else { (w, h, w, 1u64) }
+        for at in 0..lines {
+            let any: u32 = 0
+            for i in 0..n { any |= data[at * next + i * step] }
+            if any == 0 { continue }
+            start(mut l, n, sigma)
+            for i in 0..n {
+                let p = data[at * next + i * step]
+                l.now[r + i] = std.simd.f32x4.from_array([(p & 255).to_f32(), ((p >> 8) & 255).to_f32(), ((p >> 16) & 255).to_f32(), (p >> 24).to_f32()])
+            }
+            soften(mut l, n, r, sigma)
+            for i in 0..n {
+                let v = std.simd.f32x4.to_array(l.now[r + i])
+                let a = byte(v[3])
+                data[at * next + i * step] = std.num.min(byte(v[0]), a).to_u32() | std.num.min(byte(v[1]), a).to_u32() << 8 | std.num.min(byte(v[2]), a).to_u32() << 16 | a.to_u32() << 24
+            }
+        }
+    }
+}

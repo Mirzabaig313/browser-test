@@ -1,0 +1,608 @@
+/// Draws a list into points, one narrow band of the picture after the other: what a band needs besides its
+/// own points stays small, however large the picture is.
+namespace looks.band
+
+/// Rows of a band.
+pub const ROWS: u64 = 64
+/// Points of all layers that exist at the same time.
+const MOST_HELD: u64 = 67108864
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The points given are not as many as the picture has.
+    Size
+    /// The marks would take too long to draw, or too much memory.
+    TooMuch
+}
+
+/// What is seen: a box and, for round cuts, how much of each point: the place of its mask.
+@derive(Copy)
+priv struct Cut { bounds: looks.geom.IRect, mask: Option<u64> = .None, is_own: bool = false }
+
+/// Bytes for the points of an area.
+priv struct Sheet { area: looks.geom.IRect, data: Vec<u8> }
+
+/// The finished points of a group whose effects need all of them at once.
+priv struct Kept { layer: u32, area: looks.geom.IRect, data: Vec<u32>, small: u64 = 1 }
+
+/// What the painter needs while it works; it can be used again for the next picture.
+pub struct Brush {
+    /// Points that all marks of one picture may touch together, before it is given up; those of blends and effects count more, by their time. About a nanosecond each.
+    pub most_work: u64 = 2000000000
+    /// The part of it for blurs and other effects. Behind it they are left out, and the page is drawn without them.
+    pub most_effects: u64 = 500000000
+    effects: u64 = 0
+    cover: looks.cover.Cover = looks.cover.Cover {}
+    row: Vec<u8> = []
+    both: Vec<u8> = []
+    soft: Vec<u8> = []
+    colors: Vec<u32> = []
+    masks: Vec<Sheet> = []
+    /// Memory of finished cuts and layers.
+    old_masks: Vec<Vec<u8>> = []
+    old_layers: Vec<Vec<u32>> = []
+    kept: Vec<Kept> = []
+    work: u64 = 0
+    held: u64 = 0
+    is_over: bool = false
+}
+
+/// Before the first band of a picture.
+pub fn Brush.start(mut b: Brush) {
+    b.kept.clear()
+    b.masks.clear()
+    b.work = 0
+    b.effects = 0
+    b.held = 0
+    b.is_over = false
+}
+
+/// Draws all bands into `out`, first filled with `ground`.
+pub fn Brush.draw(mut b: Brush, mut l: looks.list.List, mut out: [u32], ground: looks.pixels.Color) -> Result<(), Error> {
+    if out.len() != l.w * l.h { return .Err(.Size) }
+    l.finish()
+    b.start()
+    let y: u64 = 0
+    while y < l.h && l.w > 0 {
+        let end = std.num.min(y + ROWS, l.h)
+        b.band(l, y, mut out[y * l.w..end * l.w], ground)?
+        y = end
+    }
+    .Ok(())
+}
+
+/// Draws the rows from `y` on, as many as `out` holds. The list must be finished, and bands come in order.
+pub fn Brush.band(mut b: Brush, l: looks.list.List, y: u64, mut out: [u32], ground: looks.pixels.Color) -> Result<(), Error> {
+    if l.w == 0 || out.len() % l.w != 0 || y > l.h || out.len() / l.w > l.h - y { return .Err(.Size) }
+    std.slice.fill(mut out, ground.point())
+    let area = looks.geom.IRect { x0: 0, y0: y.to_i32(), x1: l.w.to_i32(), y1: (y + out.len() / l.w).to_i32() }
+    run(mut b, l, 0, l.ops.len(), area, mut out)
+    if b.is_over { .Err(.TooMuch) } else { .Ok(()) }
+}
+
+/// Whether there is still time for so many points.
+priv fn may(mut b: Brush, area: looks.geom.IRect) -> bool {
+    b.work += area.w() * area.h() + 16
+    if b.work > b.most_work { b.is_over = true }
+    !b.is_over
+}
+
+/// Room for a layer of this area, empty; none if there is too much already.
+priv fn layer(mut b: Brush, area: looks.geom.IRect) -> Option<Vec<u32>> {
+    let n = area.w() * area.h()
+    if n > MOST_HELD - std.num.min(b.held, MOST_HELD) { b.is_over = true; return .None }
+    b.held += n
+    let data = b.old_layers.pop() ?? Vec.with_capacity<u32>(n)
+    looks.pixels.sized(mut data, n, 0)
+    .Some(data)
+}
+
+/// The area in parts of not more rows than a band has.
+priv fn slices(area: looks.geom.IRect) -> Vec<looks.geom.IRect> {
+    let out: Vec<looks.geom.IRect> = []
+    let y = area.y0
+    while y < area.y1 {
+        let end = std.num.min(y + ROWS.to_i32(), area.y1)
+        out.push(looks.geom.IRect { x0: area.x0, y0: y, x1: area.x1, y1: end })
+        y = end
+    }
+    out
+}
+
+/// Where the points of a row begin in an area.
+@inline
+priv fn place(area: looks.geom.IRect, x: i32, y: i32) -> u64 { (y - area.y0).to_u64() * area.w() + (x - area.x0).to_u64() }
+
+/// Draws the marks from `from` to `to` into `out`, which holds the points of `whole`.
+priv fn run(mut b: Brush, l: looks.list.List, from: u64, to: u64, whole: looks.geom.IRect, mut out: [u32]) {
+    let first = covered(l, from, to, whole)
+    let cuts: Vec<Cut> = [Cut { bounds: whole }]
+    let i = from
+    while !b.is_over {
+        i = l.next(i, whole)
+        if i >= to { break }
+        let op = l.ops[i]
+        let at = i
+        i += 1
+        let now = cuts[cuts.len() - 1]
+        let area = op.bounds.meet(now.bounds)
+        match op.kind {
+            .Cut { shape, end } => if area.is_empty() { i = end + 1 } else { cuts.push(cut(mut b, l, now, shape, area, i <= first)) }
+            .Uncut => {
+                if cuts.len() > 1 {
+                    if now.is_own { close_mask(mut b) }
+                    cuts.truncate(cuts.len() - 1)
+                }
+            }
+            .End => {}
+            .Group(n) => {
+                i = l.layers[n.to_u64()].end + 1
+                if !area.is_empty() && at >= first && may(mut b, area) { group(mut b, l, l.layers[n.to_u64()], n, at + 1, op.bounds, area, now, whole, mut out) }
+            }
+            .Fill { shape, fill } => { b.work += area.w() * area.h() * l.inks.cost(fill); if !area.is_empty() && at >= first && may(mut b, area) { fill_shape(mut b, l, shape, fill, area, now, whole, mut out) } }
+            .Mask { mask, x, y, fill } => { if !area.is_empty() && at >= first && may(mut b, area) { letter(mut b, l, l.masks.all[mask.to_u64()], x, y, fill, area, now, whole, mut out) } }
+            .Soft(n) => { if !area.is_empty() && at >= first && may(mut b, area) { soft(mut b, l, l.softs[n.to_u64()], area, now, whole, mut out) } }
+        }
+    }
+    // After a stop, cuts can still be open.
+    for c in cuts { if c.is_own { close_mask(mut b) } }
+}
+
+priv fn close_mask(mut b: Brush) {
+    let s = b.masks.pop() ?? Sheet { area: looks.geom.IRect {}, data: [] }
+    b.old_masks.push(s.data)
+}
+
+/// The last mark that hides everything before it; `from` if there is none.
+priv fn covered(l: looks.list.List, from: u64, to: u64, whole: looks.geom.IRect) -> u64 {
+    let found = from
+    // How many cuts are open, and how many of them, from the outside, let all through.
+    let (open, free) = (0u64, 0u64)
+    let i = from
+    while true {
+        i = l.next(i, whole)
+        if i >= to { break }
+        let op = l.ops[i]
+        match op.kind {
+            .Cut { shape: s, end } => {
+                if op.bounds.meet(whole).is_empty() { i = end + 1; continue }
+                let all = match s {
+                    .Box(r) => r.holds(whole)
+                    .Path(n) => is_full(l.flats[n.to_u64()], whole)
+                }
+                if all && free == open { free += 1 }
+                open += 1
+            }
+            .Uncut => { if open > 0 { open -= 1; free = std.num.min(free, open) } }
+            .Group(n) => i = l.layers[n.to_u64()].end
+            .Fill { shape, fill } => { if free == open { if shape is .Box(r) { if r.holds(whole) && l.inks.is_opaque(fill) { found = i } } } }
+            _ => {}
+        }
+        i += 1
+    }
+    found
+}
+
+/// The area lies in the full rows of the shape.
+priv fn is_full(f: looks.path.Flat, area: looks.geom.IRect) -> bool {
+    !f.middle.none && f.middle.top <= area.y0 && f.middle.bottom >= area.y1 && f.bounds.x0 <= area.x0 && f.bounds.x1 >= area.x1
+}
+
+priv fn cut(mut b: Brush, l: looks.list.List, now: Cut, shape: looks.list.Shape, bounds: looks.geom.IRect, is_skipped: bool) -> Cut {
+    let plain = Cut { bounds, mask: now.mask }
+    let .Path(n) = shape else { return plain }
+    let flat = l.flats[n.to_u64()]
+    if bounds.is_empty() || is_skipped || is_full(flat, bounds) || !may(mut b, bounds) { return plain }
+    let data = b.old_masks.pop() ?? []
+    data.clear()
+    for part in slices(bounds) {
+        b.cover.fill(l.pieces, flat, part)
+        b.cover.all(mut b.row, mut data)
+    }
+    if now.mask is .Some(m) {
+        let w = bounds.w()
+        for y in bounds.y0..bounds.y1 {
+            let s = place(b.masks[m].area, bounds.x0, y)
+            let t = place(bounds, bounds.x0, y)
+            both(mut data.slice_mut(t, t + w), b.masks[m].data.view_of()[s..s + w])
+        }
+    }
+    b.masks.push(Sheet { area: bounds, data })
+    Cut { bounds, mask: .Some(b.masks.len() - 1), is_own: true }
+}
+
+/// Two covers together.
+@overflow(wrap)
+priv fn both(mut a: [u8], b: [u8]) {
+    let n = a.len()
+    if b.len() != n { return }
+    for i in 0..n { a[i] = part(a[i].to_u32(), b[i].to_u32()).to_u8() }
+}
+
+/// `a` times `b` of 255, rounded.
+@inline(always) @overflow(wrap)
+priv fn part(a: u32, b: u32) -> u32 { let v = a * b + 128; (v + (v >> 8)) >> 8 }
+
+priv fn fill_shape(mut b: Brush, l: looks.list.List, shape: looks.list.Shape, fill: looks.ink.Fill, area: looks.geom.IRect, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    let .Path(n) = shape else {
+        for y in area.y0..area.y1 { solid(mut b, l, fill, area, y, now, whole, mut out) }
+        return
+    }
+    let flat = l.flats[n.to_u64()]
+    let m = flat.middle
+    // Layers can be high: the sums are made for some rows at a time.
+    if area.h() > ROWS {
+        for part in slices(area) { fill_shape(mut b, l, shape, fill, part, now, whole, mut out) }
+        return
+    }
+    if !(area.y0 >= m.top && area.y1 <= m.bottom) { b.cover.fill(l.pieces, flat, area) }
+    let row = std.mem.take(mut b.row)
+    for y in area.y0..area.y1 {
+        if y >= m.top && y < m.bottom {
+            if !m.none { solid(mut b, l, fill, area, y, now, whole, mut out) }
+            continue
+        }
+        match b.cover.row((y - area.y0).to_u64(), mut row) {
+            .Empty => {}
+            .Full => solid(mut b, l, fill, area, y, now, whole, mut out)
+            .Part => put(mut b, l, fill, row, area, y, now, whole, mut out)
+        }
+    }
+    b.row = row
+}
+
+priv fn letter(mut b: Brush, l: looks.list.List, m: looks.list.Mask, x: i32, y: i32, fill: looks.ink.Fill, area: looks.geom.IRect, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    let w = area.w()
+    for row in area.y0..area.y1 {
+        let at = m.at + (row - y).to_u64() * m.w.to_u64() + (area.x0 - x).to_u64()
+        put(mut b, l, fill, l.masks.data.view_of()[at..at + w], area, row, now, whole, mut out)
+    }
+}
+
+/// A row of colour from one side of the area to the other.
+priv fn solid(mut b: Brush, l: looks.list.List, fill: looks.ink.Fill, area: looks.geom.IRect, y: i32, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    let w = area.w()
+    if now.mask is .Some(m) {
+        let s = place(b.masks[m].area, area.x0, y)
+        let cover = std.mem.take(mut b.both)
+        cover.clear()
+        cover.push_bytes(b.masks[m].data.view_of()[s..s + w])
+        colored(mut b, l, fill, cover, area.x0, y, whole, mut out)
+        b.both = cover
+        return
+    }
+    let at = place(whole, area.x0, y)
+    if fill is .Color(c) {
+        if c >> 24 == 255 { std.slice.fill(mut out[at..at + w], c) } else { veil(mut out[at..at + w], c) }
+    } else if l.inks.is_opaque(fill) {
+        l.inks.row(fill, area.x0, y, mut out[at..at + w])
+    } else {
+        looks.pixels.sized(mut b.colors, w, 0)
+        l.inks.row(fill, area.x0, y, mut b.colors.view_of_mut())
+        lay_over(mut out[at..at + w], b.colors)
+    }
+}
+
+/// A row of colour as far as `cover` and the cuts let it through.
+priv fn put(mut b: Brush, l: looks.list.List, fill: looks.ink.Fill, cover: [u8], area: looks.geom.IRect, y: i32, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    let .Some(m) = now.mask else { colored(mut b, l, fill, cover, area.x0, y, whole, mut out); return }
+    let s = place(b.masks[m].area, area.x0, y)
+    let all = std.mem.take(mut b.both)
+    all.clear()
+    all.push_bytes(cover)
+    both(mut all.view_of_mut(), b.masks[m].data.view_of()[s..s + cover.len()])
+    colored(mut b, l, fill, all, area.x0, y, whole, mut out)
+    b.both = all
+}
+
+priv fn colored(mut b: Brush, l: looks.list.List, fill: looks.ink.Fill, cover: [u8], x: i32, y: i32, whole: looks.geom.IRect, mut out: [u32]) {
+    // Nothing to do at the empty ends.
+    let (first, last) = (0u64, cover.len())
+    while first < last && cover[first] == 0 { first += 1 }
+    while last > first && cover[last - 1] == 0 { last -= 1 }
+    if first == last { return }
+    let at = place(whole, x, y)
+    let some = cover[first..last]
+    if fill is .Color(c) { stain(mut out[at + first..at + last], some, c); return }
+    looks.pixels.sized(mut b.colors, last - first, 0)
+    l.inks.row(fill, x + first.to_i32(), y, mut b.colors.view_of_mut())
+    lay_part(mut out[at + first..at + last], b.colors, some)
+}
+
+@overflow(wrap)
+priv fn veil(mut to: [u32], c: u32) { for i in 0..to.len() { to[i] = looks.pixels.over(to[i], c) } }
+
+@overflow(wrap)
+priv fn stain(mut to: [u32], cover: [u8], c: u32) {
+    let n = to.len()
+    if cover.len() != n { return }
+    for i in 0..n { to[i] = looks.pixels.over(to[i], looks.pixels.fade(c, cover[i].to_u32())) }
+}
+
+@overflow(wrap)
+priv fn lay_over(mut to: [u32], from: [u32]) {
+    let n = to.len()
+    if from.len() != n { return }
+    for i in 0..n { to[i] = looks.pixels.over_bright(to[i], from[i]) }
+}
+
+@overflow(wrap)
+priv fn lay_part(mut to: [u32], from: [u32], cover: [u8]) {
+    let n = to.len()
+    if from.len() != n || cover.len() != n { return }
+    for i in 0..n { to[i] = looks.pixels.over_bright(to[i], looks.pixels.fade(from[i], cover[i].to_u32())) }
+}
+
+/// A place in the whole soft shape as one in its small mask: the middle stands for all between.
+@inline
+priv fn small(v: u64, whole: u64, mask: u64) -> u64 {
+    if whole == mask || v < mask / 2 { return std.num.min(v, mask - 1) }
+    std.num.max(if v + mask > whole { v + mask - whole } else { 0 }, mask / 2)
+}
+
+priv fn soft(mut b: Brush, l: looks.list.List, s: looks.list.Soft, area: looks.geom.IRect, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    if area.h() > ROWS {
+        for part in slices(area) { soft(mut b, l, s, part, now, whole, mut out) }
+        return
+    }
+    if s.limit is .Some(.Path(n)) { b.cover.fill(l.pieces, l.flats[n.to_u64()], area) }
+    let line = std.mem.take(mut b.soft)
+    let row = std.mem.take(mut b.row)
+    let (w, all, half) = (area.w(), s.outer.w(), s.w / 2)
+    for y in area.y0..area.y1 {
+        line.clear()
+        if y >= s.outer.y0 && y < s.outer.y1 {
+            let from = small((y - s.outer.y0).to_u64(), s.outer.h(), s.h) * s.w
+            // Left part, the middle again and again, right part.
+            let x = area.x0
+            while x < area.x1 {
+                let (value, end) = (0u8, x + 1)
+                if x < s.outer.x0 {
+                    end = s.outer.x0
+                } else if x >= s.outer.x1 {
+                    end = area.x1
+                } else {
+                    let v = (x - s.outer.x0).to_u64()
+                    if v >= half && v + (s.w - half) < all {
+                        value = s.mask[from + half]
+                        end = s.outer.x1 - (s.w - half).to_i32()
+                    } else {
+                        value = s.mask[from + small(v, all, s.w)]
+                    }
+                }
+                end = std.num.min(end, area.x1)
+                line.resize_u8(line.len() + (end - x).to_u64(), value)
+                x = end
+            }
+        } else {
+            line.resize_u8(w, 0)
+        }
+        if s.is_inside { turn(mut line.view_of_mut()) }
+        if s.limit is .Some(limit) {
+            match limit {
+                .Box(r) => {
+                    let is_in = y >= r.y0 && y < r.y1
+                    let left = if is_in { (std.num.clamp(r.x0, area.x0, area.x1) - area.x0).to_u64() } else { 0 }
+                    let right = if is_in { (std.num.clamp(r.x1, area.x0, area.x1) - area.x0).to_u64() } else { 0 }
+                    if s.is_inside {
+                        empty(mut line, 0, left)
+                        empty(mut line, right, w)
+                    } else {
+                        empty(mut line, left, right)
+                    }
+                }
+                .Path(_) => {
+                    let how = b.cover.row((y - area.y0).to_u64(), mut row)
+                    if how == .Part {
+                        if !s.is_inside { turn(mut row.view_of_mut()) }
+                        both(mut line.view_of_mut(), row)
+                    } else if (how == .Empty) == s.is_inside {
+                        continue
+                    }
+                }
+            }
+        }
+        put(mut b, l, .Color(s.color), line, area, y, now, whole, mut out)
+    }
+    b.soft = line
+    b.row = row
+}
+
+priv fn empty(mut v: Vec<u8>, from: u64, to: u64) { if to > from { let part = v.slice_mut(from, to); std.slice.fill(mut part, 0) } }
+
+priv fn turn(mut v: [u8]) { for i in 0..v.len() { v[i] = 255 - v[i] } }
+
+priv fn group(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32, start: u64, bounds: looks.geom.IRect, area: looks.geom.IRect, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    b.work += area.w() * area.h() * (match g.blend { .Normal | .Keep => 2u64, .Hue | .Saturation | .Color | .Luminosity => 60, _ => 12 })
+    let at: Option<u64> = .None
+    for i in 0..b.kept.len() { if b.kept[i].layer == number { at = .Some(i) } }
+    if g.effects.is_empty() || at.is_none() && !affords(mut b, g, bounds) {
+        let .Some(data) = layer(mut b, area) else { return }
+        run(mut b, l, start, g.end, area, mut data.view_of_mut())
+        lay(b, g, data, area, area, now, whole, mut out)
+        b.held -= data.len()
+        // Large ones are given back.
+        if data.len() <= 1048576 { b.old_layers.push(data) }
+        return
+    }
+    let have: Option<Kept> = .None
+    if at is .Some(i) { have = try { .Some(b.kept.swap_remove(i)?) } catch { std.NotFound { .. } => .None } } else { have = keep(mut b, l, g, number, start, bounds) }
+    let .Some(k) = have else { return }
+    if k.small > 1 {
+        let to = area.meet(k.area)
+        if !to.is_empty() {
+            let points: Vec<u32> = Vec.with_capacity(to.w() * to.h())
+            larger(k.data, k.area, k.small, to, mut points)
+            lay(b, g, points, to, if g.blend == .Keep { area } else { to }, now, whole, mut out)
+        }
+    } else { lay(b, g, k.data, k.area, if g.blend == .Keep { area } else { area.meet(k.area) }, now, whole, mut out) }
+    // After its last band it is not needed again.
+    if whole.y1 >= bounds.y1 { b.held -= k.data.len() } else { b.kept.push(k) }
+}
+
+/// A blur this wide is worked out from a smaller copy: what is lost is less than what the eye or a colour of 8 bits can hold.
+const WIDE_BLUR: f32 = 4.0
+
+/// A group that is only softened, and widely: it is drawn some rows at a time, and only its small copy is kept.
+priv fn keep_small(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32, start: u64, inner: looks.geom.IRect, area: looks.geom.IRect, sigma: f32) -> Option<Kept> {
+    let k: u64 = 2
+    while k < 64 && sigma / (k * 2).to_f32() >= 2.0 { k *= 2 }
+    let n = k.to_i32()
+    // The copy begins on a whole point of its own.
+    let to = looks.geom.IRect { x0: floor_to(area.x0, n), y0: floor_to(area.y0, n), x1: floor_to(area.x1 + n - 1, n), y1: floor_to(area.y1 + n - 1, n) }
+    let (w, h) = (to.w() / k, to.h() / k)
+    let .Some(data) = layer(mut b, looks.geom.IRect { x0: 0, y0: 0, x1: w.to_i32(), y1: h.to_i32() }) else { return .None }
+    let sums: Vec<u32> = Vec.filled(w * 4, 0)
+    let half = (k * k / 2).to_u32()
+    let y = floor_to(inner.y0, n)
+    while y < inner.y1 && !b.is_over {
+        let part = looks.geom.IRect { x0: inner.x0, y0: std.num.max(y, inner.y0), x1: inner.x1, y1: std.num.min(y + 64, inner.y1) }
+        let .Some(rows) = layer(mut b, part) else { return .None }
+        run(mut b, l, start, g.end, part, mut rows.view_of_mut())
+        let wide = part.w()
+        for v in part.y0..part.y1 {
+            let at = (v - part.y0).to_u64() * wide
+            for u in 0..wide {
+                let p = rows[at + u]
+                if p == 0 { continue }
+                let i = (part.x0 - to.x0).to_u64() + u
+                let i = i / k * 4
+                sums[i] += p & 255
+                sums[i + 1] += p >> 8 & 255
+                sums[i + 2] += p >> 16 & 255
+                sums[i + 3] += p >> 24
+            }
+            if (v + 1 - to.y0) % n != 0 && v + 1 != inner.y1 { continue }
+            let line = (v - to.y0).to_u64() / k * w
+            for i in 0..w {
+                let q = i * 4
+                if sums[q + 3] == 0 { continue }
+                let c = (k * k).to_u32()
+                let a = (sums[q + 3] + half) / c
+                data[line + i] = std.num.min((sums[q] + half) / c, a) | std.num.min((sums[q + 1] + half) / c, a) << 8 | std.num.min((sums[q + 2] + half) / c, a) << 16 | a << 24
+                for j in 0u64..4 { sums[q + j] = 0 }
+            }
+        }
+        b.held -= rows.len()
+        b.old_layers.push(rows)
+        y += 64
+    }
+    b.work += w * h * 16
+    looks.blur.small_colors(mut data.view_of_mut(), w, h, sigma, k)
+    .Some(Kept { layer: number, area: to, data, small: k })
+}
+
+priv fn floor_to(v: i32, n: i32) -> i32 { let r = v % n; if r < 0 { v - r - n } else { v - r } }
+
+/// The part `to` of a picture that is kept `k` times smaller, with even steps between its points.
+priv fn larger(data: [u32], area: looks.geom.IRect, k: u64, to: looks.geom.IRect, mut out: Vec<u32>) {
+    let (w, h) = (area.w() / k, area.h() / k)
+    let (left, right) = (between_two((to.x0 - area.x0).to_u64(), k, w).0, between_two((to.x1 - 1 - area.x0).to_u64(), k, w).1)
+    let line: Vec<u32> = Vec.filled(w, 0)
+    for y in to.y0..to.y1 {
+        let (r0, r1, fy) = between_two((y - area.y0).to_u64(), k, h)
+        let any: u32 = 0
+        for c in left..right + 1 { let v = looks.pixels.between(data[r0 * w + c], data[r1 * w + c], fy); line[c] = v; any |= v }
+        let x = to.x0
+        while x < to.x1 {
+            // Points between the same two neighbours.
+            let (c0, c1, fx) = between_two((x - area.x0).to_u64(), k, w)
+            let (a, b) = (line[c0], line[c1])
+            if a == b || any == 0 {
+                // One colour up to the second neighbour.
+                let n = if any == 0 { to.x1 - x } else if c0 == c1 { 1 } else { std.num.max((256 - fx.to_i32()) * k.to_i32() / 256, 1) }
+                for _ in 0..std.num.min(n, to.x1 - x) { out.push(a) }
+                x += n
+            } else { out.push(looks.pixels.between(a, b, fx)); x += 1 }
+        }
+    }
+}
+
+/// Two neighbours in the small picture, and how near the second is, in 256 parts.
+@inline
+priv fn between_two(v: u64, k: u64, n: u64) -> (u64, u64, u32) {
+    let at = (v * 2 + 1) * 128 / k
+    if at < 128 { return (0, 0, 0) }
+    let i = (at - 128) / 256
+    (std.num.min(i, n - 1), std.num.min(i + 1, n - 1), ((at - 128) % 256).to_u32())
+}
+
+/// Whether there is still time for the effects of a group. Each of them takes about as long as so many plain points.
+priv fn affords(mut b: Brush, g: looks.list.Layer, bounds: looks.geom.IRect) -> bool {
+    let far = looks.list.far_all(g.effects)
+    let area = g.area.grown(far).meet(bounds.grown(far))
+    let cost = area.w() * area.h() * (4 + g.effects.len() * 12)
+    if g.effects.len() == 1 { if g.effects[0] is .Blur(s) { if s >= WIDE_BLUR { cost = area.w() * area.h() * 8 } } }
+    if b.effects + cost > b.most_effects { return false }
+    b.effects += cost
+    true
+}
+
+/// A group with effects, whole.
+priv fn keep(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32, start: u64, bounds: looks.geom.IRect) -> Option<Kept> {
+    let far = looks.list.far_all(g.effects)
+    let area = g.area.grown(far).meet(bounds.grown(far))
+    if area.is_empty() || !may(mut b, area) { return .None }
+    if g.effects.len() == 1 { if g.effects[0] is .Blur(s) { if s >= WIDE_BLUR { return keep_small(mut b, l, g, number, start, g.area.meet(area), area, s) } } }
+    let .Some(data) = layer(mut b, area) else { return .None }
+    run(mut b, l, start, g.end, area, mut data.view_of_mut())
+    let (w, h) = (area.w(), area.h())
+    for e in g.effects {
+        // Two ways over all points, each three times.
+        b.work += w * h * 15
+        if !may(mut b, area) { break }
+        match e {
+            .Blur(s) => looks.blur.colors(mut data.view_of_mut(), w, h, s)
+            .Colors(m) => looks.blend.change(mut data.view_of_mut(), m)
+            .Drop { x, y, sigma, color } => {
+                let (dx, dy) = (std.f32.round(x).to_i64(), std.f32.round(y).to_i64())
+                let under: Vec<u8> = Vec.with_capacity(w * h)
+                for v in 0..h.to_i64() {
+                    for u in 0..w.to_i64() {
+                        let (p, q) = (u - dx, v - dy)
+                        under.push(if p >= 0 && q >= 0 && p < w.to_i64() && q < h.to_i64() { (data[(q * w.to_i64() + p).to_u64()] >> 24).to_u8() } else { 0 })
+                    }
+                }
+                looks.blur.grey(mut under.view_of_mut(), w, h, sigma)
+                let c = color.point()
+                for i in 0..data.len() { data[i] = looks.pixels.over(looks.pixels.fade(c, under[i].to_u32()), data[i]) }
+            }
+        }
+    }
+    .Some(Kept { layer: number, area, data })
+}
+
+/// Puts a finished layer down.
+priv fn lay(b: Brush, g: looks.list.Layer, data: [u32], from: looks.geom.IRect, area: looks.geom.IRect, now: Cut, whole: looks.geom.IRect, mut out: [u32]) {
+    let w = area.w()
+    for y in area.y0..area.y1 {
+        let t = place(whole, area.x0, y)
+        for i in 0..w {
+            let k = if now.mask is .Some(m) { part(b.masks[m].data[place(b.masks[m].area, area.x0, y) + i].to_u32(), g.alpha) } else { g.alpha }
+            if g.blend == .Keep {
+                // A mask reaches beyond its own layer.
+                let x = area.x0 + i.to_i32()
+                let is_in = y >= from.y0 && y < from.y1 && x >= from.x0 && x < from.x1
+                let a = if is_in { data[place(from, x, y)] >> 24 } else { 0 }
+                out[t + i] = looks.pixels.fade(out[t + i], 255 - part(255 - a, k))
+            } else {
+                let p = data[place(from, area.x0, y) + i]
+                if p == 0 && g.blend == .Normal { continue }
+                let s = looks.pixels.fade(p, k)
+                out[t + i] = if g.blend == .Normal { looks.pixels.over_bright(out[t + i], s) } else { looks.blend.mix(g.blend, out[t + i], s) }
+            }
+        }
+    }
+}
+
+/// A picture from a list of its own, for what is repeated.
+pub fn to_pixels(mut l: looks.list.List) -> Option<looks.pixels.Pixels> {
+    let n = l.w * l.h
+    if n == 0 || n > looks.pixels.MOST_POINTS { return .None }
+    let data: Vec<u32> = Vec.filled(n, 0)
+    let b = Brush {}
+    if b.draw(mut l, mut data.view_of_mut(), looks.pixels.Color { a: 0 }) is .Err(_) { return .None }
+    let is_opaque = true
+    for p in data { if p >> 24 != 255 { is_opaque = false; break } }
+    .Some(looks.pixels.Pixels { w: l.w, h: l.h, data, is_opaque })
+}

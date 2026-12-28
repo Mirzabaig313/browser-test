@@ -1,0 +1,336 @@
+/// The page process: one page, its scripts, and nothing else. What scripts can call is in `natives.blood`; the document and all that belongs
+/// to it is JavaScript, in `../world/js`. JavaScriptCore needs about 40 ns for a step from one property to the next, and four times that
+/// to ask us.
+namespace owl.world.page
+
+/// How the clock of JavaScriptCore finds the code that looks at it.
+pub extern service Watch {
+    fn limit(group: u64, seconds: f64, f: std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>, data: u64) = "JSContextGroupSetExecutionTimeLimit"
+    @c_symbol("owl_world_too_much") fn code() -> std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>
+}
+
+/// `charset=…` in a text: https://html.spec.whatwg.org/#algorithm-for-extracting-a-character-encoding-from-a-meta-element, a little wider.
+fn named(t: str) -> Option<marrow.Encoding> {
+    let low = std.text.ascii_lower_str(t)
+    let b: [u8] = low
+    let i = std.bytes.find(b, 0, b.len, "charset") + 7
+    while i < b.len && b[i] <= ' ' { i += 1 }
+    if i >= b.len || b[i] != '=' { return .None }
+    i += 1
+    while i < b.len && (b[i] <= ' ' || b[i] == '"' || b[i] == '\'') { i += 1 }
+    let from = i
+    while i < b.len && b[i] > ' ' && b[i] != ';' && b[i] != '"' && b[i] != '\'' && b[i] != '>' && b[i] != '/' { i += 1 }
+    marrow.encoding_for_label(b[from..i].to_vec().into_str() catch { _ => "" })
+}
+/// The encoding of a page: a sign at its beginning, what the server says, what the page says.
+pub fn encoding_of(head: [u8], kind: str, valid: bool) -> marrow.Encoding {
+    if marrow.marked(head) is .Some(e) { return e }
+    if named(kind) is .Some(e) { return e }
+    let low = std.text.ascii_lower_str(std.text.from_utf8_lossy(head[0..std.num.min(head.len, 4096u64)]))
+    let b: [u8] = low
+    let i: u64 = 0
+    loop {
+        i = std.bytes.find(b, i, b.len, "<meta") + 5
+        if i > b.len { break }
+        let end = std.bytes.find_byte(b, i, b.len, '>')
+        // A page that can be read this far is not in UTF-16.
+        if named(b[i..end].to_vec().into_str() catch { _ => "" }) is .Some(e) { return if e == .Utf16Le || e == .Utf16Be { .Utf8 } else { e } }
+    }
+    if valid { .Utf8 } else { .Windows1252 }
+}
+/// Reads the bytes in parts, so that they are there once.
+fn is_utf8(r: owl.world.jsc.Room) -> bool needs { owl.world.jsc.Js } {
+    let i: u64 = 0
+    let left: Vec<u8> = []
+    while i < r.len {
+        let to = std.num.min(i + 65_536, r.len)
+        let b = left
+        b.push_bytes(r.part(i, to))
+        // A letter can lie on the border.
+        let end = if to == r.len { b.len() } else { marrow.whole_letters(b) }
+        if !std.bytes.is_valid_utf8(b.view_of()[0..end]) { return false }
+        left = b.view_of()[end..].to_vec()
+        i = to
+    }
+    true
+}
+
+/// Called by JavaScriptCore every 50 ms while a script runs, in a worker every 5 ms. `true` ends it.
+@c_fn("owl_world_too_much")
+pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
+    provide { Watch, owl.world.crew.Threads, owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
+        let h = owl.world.state.Home { at }
+        let s = h.get()
+        if owl.world.code.FOR_TESTS && owl.world.frame.Sys.getenv(c"OWL_WORLD_SAMPLE").is_some() { complain("[sample] ${owl.world.jsc.place(c).replace("\n", " < ")}") }
+        alive(h)
+        s = h.get()
+        let now = owl.world.state.ms()
+        if s.top != 0 {
+            // A worker. Only the page writes to the keeper, and it hears why this one is over.
+            let long = owl.world.crew.too_long(h, now)
+            if !long && owl.world.frame.memory() <= s.memory.to_f64() { watch(h); return false }
+            s.stopped = if long { 1 } else { 2 }
+            h.put(s)
+            return true
+        }
+        if owl.world.frame.memory() > s.memory.to_f64() && !spared(h, false) { too_much() }
+        if s.running > 0 && now > s.running && now - s.running > s.longest {
+            s.stopped = 1
+            h.put(s)
+            limit("time")
+            owl.world.frame.send(std.json.encode(Log { do: "log", level: "uncaught", text: "a script ran too long and was ended here:\n${owl.world.jsc.place(c)}" }), 0, 0)
+            return true
+        }
+        watch(h)
+        false
+    }
+}
+@derive(std.Json) struct Log { do: str, level: str, text: str }
+@derive(std.Json) struct Last { do: str, error: str, last: bool }
+
+/// Tells the keeper which limit ended something. It knows the switch for it, and the agent hears of it.
+fn limit(kind: str) needs { owl.world.frame.Sys } { owl.world.frame.send("{\"do\":\"limit\",\"kind\":\"$kind\"}", 0, 0) }
+/// Whether this process takes more than it may, also after a collection: a page is not ended for what it has let go.
+pub fn full(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
+    let most = h.get().memory.to_f64()
+    if owl.world.frame.memory() <= most { return false }
+    owl.world.jsc.Js.collect(h.get().c)
+    owl.world.frame.memory() > most
+}
+/// Too much is taken: may the page go on, because its workers go now? Not for long, and not when it takes ever more itself: while its own scripts
+/// run a fifth more is allowed, while it `rests` twice as much.
+fn spared(h: owl.world.state.Home, rests: bool) -> bool needs { owl.world.crew.Threads, owl.world.frame.Sys, std.Unsafe } {
+    let s = h.get()
+    owl.world.frame.memory() < s.memory.to_f64() * if rests { 2.0 } else { 1.2 } && owl.world.crew.shed(s.box)
+}
+fn too_much() needs { owl.world.frame.Sys } {
+    limit("memory")
+    leave("the page took ${owl.world.frame.memory().to_u64()} MB, more than it may")
+}
+
+/// A driver that hangs holds up this process, and nobody can end that from inside. So the keeper hears every 2 s that it goes on.
+pub fn alive(h: owl.world.state.Home) needs { owl.world.frame.Sys, std.Unsafe } {
+    let s = h.get()
+    let now = owl.world.state.ms()
+    if s.alive == 0 || now < s.alive + 2000 { return }
+    s.alive = now
+    h.put(s)
+    owl.world.frame.send("{\"do\":\"alive\"}", 0, 0)
+}
+
+/// How often a script that runs is looked at. For tests: OWL_WORLD_SAMPLE in ms.
+fn watch(h: owl.world.state.Home) needs { Watch, owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
+    // 16 workers that fill memory together take 3 GB in 50 ms.
+    let every = if h.get().top != 0 { 0.005 } else { 0.05 }
+    if owl.world.code.FOR_TESTS && owl.world.frame.Sys.getenv(c"OWL_WORLD_SAMPLE") is .Some(t) { every = std.num.max(std.num.parse_f64(t.to_str() catch { _ => "" }) ?? 50.0, 1.0) / 1000.0 }
+    Watch.limit(owl.world.jsc.Js.group(h.get().c), every, Watch.code(), h.at)
+}
+/// Where we ourselves write what went wrong, when the usual place is closed for others.
+const OURS: i32 = 9
+pub fn complain(s: str) needs { owl.world.frame.Sys } {
+    let t = "owl-world: $s\n"
+    if owl.world.frame.Sys.write(OURS, t, t.len()) < 0 { let _ = owl.world.frame.Sys.write(2, t, t.len()) }
+}
+pub fn leave(why: str) needs { owl.world.frame.Sys } {
+    owl.world.frame.send(std.json.encode(Last { do: "answer", error: why.clone(), last: true }), 0, 0)
+    complain(why)
+    owl.world.frame.Sys.leave(3)
+}
+
+/// Puts functions of the language back that a page replaced, with those of a new context. Nothing is kept for this beforehand.
+fn heal(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    let s = h.get()
+    let other = owl.world.modules.beside(s.context)
+    if other == 0 { return false }
+    let r = owl.world.natives.owl(h, "heal", [owl.world.jsc.Js.global(owl.world.modules.context_of(other))])
+    owl.world.modules.Objc.release(other)
+    r is .Ok(_)
+}
+/// One call into JavaScript, with its limits. When it ends, JavaScriptCore runs what promises have to do.
+pub fn enter(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> f64 needs { Watch, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    // What Foundation makes on the way, such as the texts of modules, is let go at the end.
+    let pool = owl.world.modules.Objc.pool()
+    let s = h.get()
+    s.running = owl.world.state.ms()
+    s.stopped = 0
+    h.put(s)
+    watch(h)
+    let r = owl.world.natives.owl(h, name, a)
+    s = h.get()
+    s.running = 0
+    h.put(s)
+    let out = match r {
+        .Ok(v) => owl.world.jsc.number(s.c, v)
+        .Err(e) => {
+            // The world catches what pages throw, so this is a fault of ours, or the page replaced functions of the language that we need.
+            if s.stopped == 0 {
+                s.failed += 1
+                h.put(s)
+                if s.failed == 1 && heal(h) { if name == "hear" { let _ = owl.world.natives.owl(h, name, a) } } else { complain(e) }
+                // Without this it would go on for as long as a page may take.
+                if s.failed > 50 { leave("the page changed the language so that nothing works in it any more: $e") }
+            }
+            0.0
+        }
+    }
+    if s.stopped == 1 && s.top == 0 { let _ = owl.world.natives.owl(h, "stopped", []) }
+    owl.world.modules.Objc.pool_end(pool)
+    out
+}
+
+/// Settings of JavaScriptCore for pages that live a few seconds. What is set outside stays, for tests.
+fn tune() needs { owl.world.frame.Sys } {
+    // What was read of a function that does not run is let go at each collection: it can be read again. A third of the memory of big pages.
+    let _ = owl.world.frame.Sys.setenv(c"JSC_forceCodeBlockToJettisonDueToOldAge", c"1", 0)
+    // Without its compiler it starts seven threads for each collection, which wait for each other more than they help.
+    let _ = owl.world.frame.Sys.setenv(c"JSC_numberOfGCMarkers", c"2", 0)
+    // Each call of a function of ours lets go of its lock, and a collection beside the script then goes on for so long that much of what is
+    // made in the meantime is kept: some MB more on big pages, and no time won.
+    let _ = owl.world.frame.Sys.setenv(c"JSC_useConcurrentGC", c"0", 0)
+    // It collects again when the heap is this much larger, not 1.2 times: a tenth less time, 15 MB more on the heaviest page, nothing on others.
+    let _ = owl.world.frame.Sys.setenv(c"JSC_miniVMHeapGrowthFactor", c"1.4", 0)
+}
+
+fn kind_of(head: [u8]) -> str {
+    try {
+        if std.json.Cursor.new(head).get_field("head")? is .Some(list) {
+            let all = list
+            for i in 0u64..1000 {
+                let .Some(one) = all.next_elem()? else { break }
+                let h = one
+                if h.next_elem()? is .Some(k) && k.as_str()? == "content-type" && h.next_elem()? is .Some(v) { return v.as_str()? }
+            }
+        }
+        ""
+    } catch { std.json.Bad { .. } => "" }
+}
+
+/// `code`: the world in JavaScript, a function of our functions and of what we call.
+pub fn serve(move code: str, kind: owl.world.sandbox.Kind) needs { looks.letters.Letters, owl.world.far.Inside, owl.world.stage.Load, Watch, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    let with_card = kind is .Card(_)
+    let draws = kind is .Draw
+    // ImageIO, which macOS draws emoji with, asks for the folder of the program and crashes when there is no answer. Asked once, it stays known.
+    let _ = owl.world.frame.Sys.bundle()
+    // Metal writes there on its own that the sandbox refused it something it can do without, with the path of this program.
+    if with_card && !owl.world.code.FOR_TESTS && owl.world.frame.Sys.same(2, OURS) == OURS { let _ = owl.world.frame.Sys.same(owl.world.frame.Sys.open(c"/dev/null", 1), 2) }
+    let why = owl.world.sandbox.close(kind)
+    if !why.is_empty() { leave("the page process is not closed in, so it does not start: $why") }
+    tune()
+    // The world is made before the page is here: whoever starts this process early does not have to wait for it.
+    let pool = owl.world.modules.Objc.pool()
+    let context = owl.world.modules.context()
+    let c = owl.world.modules.context_of(context)
+    let none = owl.world.jsc.Room { at: 0, len: 0 }
+    let o = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.jsc.Js.protect(c, o)
+    let h = owl.world.state.make(owl.world.state.State {
+        sign: owl.world.state.SIGN,
+        c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: std.perf.now_ns(), decoders: 0, early: 0, heard: 0,
+        page: none, encoding: 0, code: 0, map: put_by(move code), running: 0, longest: 5000, memory: 500, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, draws: if draws { 1 } else { 0 }, alive: if with_card { 1 } else { 0 }, box: 0, top: 0,
+    })
+    owl.world.modules.Objc.pool_end(pool)
+    owl.world.far.hold(h)
+}
+/// All that comes after: `f` and `own` are the closure of `far.hold`.
+@c_fn("owl_world_live")
+pub fn live(at: u64, f: u64, own: u64) {
+    provide { owl.world.crew.Threads, owl.world.stage.Load, std.sys.Host, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, Watch, owl.world.frame.Sys, std.Unsafe } {
+        let h = owl.world.state.Home { at }
+        let s = h.get()
+        s.far = f
+        s.far_own = own
+        h.put(s)
+        go(h)
+    }
+}
+/// Out of the hands of Blood, so that it is there only until it was read.
+fn put_by(move code: str) -> owl.world.jsc.Room needs { owl.world.jsc.Js, std.Unsafe } { owl.world.state.keep(code) }
+fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.Load, Watch, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    let pool = owl.world.modules.Objc.pool()
+    let s = h.get()
+    let (c, o, context) = (s.c, s.owl, s.context)
+    let _ = owl.world.modules.listen(context, h.at)
+    let n = owl.world.jsc.Js.object(c, .None, 0)
+    owl.world.natives.give_all(c, n, h)
+    let (code, bad) = owl.world.modules.script(context, s.map.part(0, s.map.len), "owl:world.js", 0)
+    if code == 0 { leave("the world cannot be read: $bad") }
+    owl.world.state.drop(s.map)
+    s.map = owl.world.jsc.Room { at: 0, len: 0 }
+    s.code = code
+    h.put(s)
+    owl.world.jsc.set(c, o, "withCard", owl.world.jsc.Js.flag(c, s.alive != 0))
+    let made = if owl.world.modules.evaluate(context, code) is .Some(f) { owl.world.jsc.call(c, f, [n, o]) } else { owl.world.jsc.Ran.Bad(owl.world.jsc.error(c, "our code has a fault")) }
+    if made is .Bad(x) { leave("the world does not start: ${owl.world.jsc.describe(c, x)}") }
+    owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0)
+    owl.world.modules.Objc.pool_end(pool)
+
+    open(h, owl.world.frame.receive())
+    let steps: u64 = 0
+    while true {
+        let wait = enter(h, "step", [])
+        // When nothing goes on the keeper does not listen.
+        if wait >= 0.0 { alive(h) }
+        steps += 1
+        // Also before every pause: few steps can take much, and a page that then waits would keep it.
+        if (steps % 64 == 0 || wait != 0.0) && full(h) && !spared(h, wait != 0.0) { too_much() }
+        let s = h.get()
+        // `poll` answers at once with 0. Below 0 there is nothing to wait for but the other side.
+        let ms: i32 = if s.early > s.heard || wait == 0.0 { 0 } else if wait < 0.0 { -1 } else { std.num.min(wait.ceil(), 1e6).to_i32() }
+        // Less than `poll` can wait: the graphics card is nearly done.
+        let short = wait > 0.0 && wait < 1.0
+        if short { let _ = owl.world.frame.Sys.nap((wait * 1000.0).to_u32()) }
+        let box = h.get().box
+        let more = if box == 0 { owl.world.frame.wait(if short { 0 } else { ms }) } else { owl.world.crew.wait_page(box, if short { 0 } else { ms }) }
+        while h.get().heard < h.get().early {
+            let s = h.get()
+            let v = owl.world.natives.early(h, "e ${s.heard}")
+            s.heard += 1
+            h.put(s)
+            let _ = enter(h, "hear", [owl.world.jsc.get(s.c, v, "0"), owl.world.jsc.get(s.c, v, "1")])
+        }
+        // A script that ran just now may have asked and waited, and taken what was there: nobody would answer then.
+        if more && owl.world.frame.wait(0) {
+            let m = owl.world.frame.receive()
+            let _ = enter(h, "hear", [owl.world.jsc.make_text(c, m.head), owl.world.jsc.give(c, m.at, m.len)])
+        }
+        if box != 0 && owl.world.crew.letter(h) is .Some(l) { let _ = enter(h, "mail", l) }
+    }
+}
+fn open(h: owl.world.state.Home, m: owl.world.frame.Message) needs { Watch, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+    let s = h.get()
+    let c = s.c
+    let j = std.json.Cursor.new(m.head)
+    let is_picture = (j.str_or("do", "") catch { _ => "" }) == "draw"
+    s.begun = std.perf.now_ns()
+    s.longest = ((j.f64_or("script_seconds", 5.0) catch { _ => 5.0 }) * 1000.0).to_u64()
+    s.memory = j.u64_or("memory_mb", 500) catch { _ => 500 }
+    owl.world.jsc.set(c, s.owl, "memory", owl.world.jsc.Js.number(c, s.memory.to_f64()))
+    // This process only draws a page that another one has: there is nothing to read and nothing to run.
+    // It is one or the other from its start, as the sandbox is.
+    if is_picture != (s.draws != 0) { leave("this process is for something else") }
+    if is_picture {
+        h.put(s)
+        let _ = enter(h, "draw", [owl.world.jsc.make_text(c, m.head), owl.world.jsc.give(c, m.at, m.len)])
+        return
+    }
+    let kind = kind_of(m.head)
+    s.page = owl.world.jsc.Room { at: m.at, len: m.len }
+    let head = s.page.part(0, 4096)
+    let e = encoding_of(head, kind, false)
+    if e == .Windows1252 && is_utf8(s.page) { e = encoding_of(head, kind, true) }
+    s.encoding = e.number()
+    h.put(s)
+    let start: Vec<u8> = []
+    let d = marrow.Decoder.plain(e, false)
+    let _ = d.more(head, false, mut start)
+    // The first 200 characters.
+    let n: u64 = 0
+    let end: u64 = 0
+    while end < start.len() {
+        if start[end] & 0xC0 != 0x80 { n += 1 }
+        if n > 200 { break }
+        end += 1
+    }
+    start.truncate(end)
+    let _ = enter(h, "open", [owl.world.jsc.make_text(c, m.head), owl.world.jsc.make_text(c, start), owl.world.jsc.make_text(c, e.name()), owl.world.jsc.make_text(c, kind)])
+}

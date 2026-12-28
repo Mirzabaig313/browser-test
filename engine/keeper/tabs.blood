@@ -1,0 +1,231 @@
+/// The tabs of an agent, and the users that they belong to. One tab is the active one, and only that one works: the others rest, their processes
+/// are stopped. A user has cookies, stores, cache and connections of its own, and nothing of one is ever there when a page of another one works.
+namespace owl.keeper.tabs
+
+/// Each tab is a process.
+const TABS: u64 = 20
+const USERS: u64 = 8
+const NAME: u64 = 40
+const TROUBLES: u64 = 60
+/// Letters of an address and of a title in the list.
+const ADDRESS: u64 = 300
+const TITLE: u64 = 100
+
+struct User { name: str, home: owl.keeper.Home }
+pub struct Tab {
+    id: u64
+    /// Its place in `users`.
+    user: u64
+    pub k: owl.keeper.Keeper
+    /// What is open there, or was when its page was closed.
+    at: str = ""
+    /// When it was used last, counted in calls.
+    used: u64 = 0
+    /// Why its page was closed, or empty: it was not.
+    closed: str = ""
+}
+
+pub struct Desk {
+    o: owl.keeper.Options
+    secret: Vec<u8>
+    blocker: Vec<owl.keeper.blocker.Blocker>
+    users: Vec<User> = []
+    pub tabs: Vec<Tab> = []
+    /// The active one, as its place in `tabs`.
+    pub now: u64 = 0
+    ids: u64 = 0
+    calls: u64 = 0
+    /// In MB: pages of tabs that nobody uses are closed above the first, and no new tab is opened above the second.
+    close_over: u64
+    most: u64
+    /// What the agent is told besides the answer.
+    said: Vec<str> = []
+    /// With the tab that is at work while it works.
+    pub post: owl.keeper.Post = owl.keeper.Post {}
+    /// What pages asked and what went wrong in them, each with a word of ours before it. The rest is text of the page.
+    pub asked: Vec<(str, str)> = []
+    pub more: u64 = 0
+    pub trouble: Vec<(str, str)> = []
+    /// Seconds without a call after which pages are closed, or 0: never.
+    pub idle: u64 = 0
+    /// All rest, the active one as well.
+    slept: bool = false
+}
+
+pub fn new(move o: owl.keeper.Options, move secret: Vec<u8>, close_over: u64, most: u64) -> Desk {
+    let blocker: Vec<owl.keeper.blocker.Blocker> = []
+    if o.blocker is .Some(b) { blocker.push(b.clone()) }
+    o.blocker = .None
+    let d = Desk { o, secret, blocker, close_over, most }
+    d.users.push(d.user(""))
+    d.put(0)
+    d
+}
+priv fn Desk.user(d: Desk, name: str) -> User { User { name: name.clone(), home: owl.keeper.new_home(d.o, std.crypto.hmac_sha256(d.secret, "user ${d.users.len()}").to_vec()) } }
+priv fn Desk.put(mut d: Desk, user: u64) {
+    d.ids += 1
+    d.tabs.push(Tab { id: d.ids, user, k: owl.keeper.new(d.o.clone(), []) })
+    d.now = d.tabs.len() - 1
+    d.tabs[d.now].k.set_view(d.o.view)
+}
+pub fn Desk.blocks(d: Desk) -> bool { d.blocker.len() > 0 }
+priv fn fault(text: str) -> owl.keeper.Failed { owl.keeper.Failed { text: text.clone() } }
+
+/// Gives the active tab what belongs to its user, and `leave` takes it back. Between both, `page` is ready for work.
+pub fn Desk.enter(mut d: Desk) needs { owl.keeper.wire.Flow, std.sys.ProcSys } {
+    let u = d.tabs[d.now].user
+    d.calls += 1
+    d.tabs[d.now].used = d.calls
+    owl.keeper.wire.Flow.user(u.to_u32())
+    d.users[u].home.swap_blocker(mut d.blocker)
+    d.tabs[d.now].k.swap(mut d.users[u].home)
+    std.mem.swap(mut d.post, mut d.tabs[d.now].k.post)
+    if d.slept { d.slept = false; d.tabs[d.now].k.rest(false) }
+}
+pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    let u = d.tabs[d.now].user
+    std.mem.swap(mut d.post, mut d.tabs[d.now].k.post)
+    d.tabs[d.now].k.swap(mut d.users[u].home)
+    d.users[u].home.swap_blocker(mut d.blocker)
+    d.trouble.append_cloned(d.users[u].home.troubles())
+    if d.trouble.len() > TROUBLES { d.trouble.truncate(TROUBLES) }
+    let a = d.tabs[d.now].k.was_asked()
+    d.asked.append_cloned(a.0)
+    d.more += a.1
+    for t in d.tabs[d.now].k.was_over() { d.said.push(t.clone()) }
+    if d.tabs[d.now].k.is_open() { d.tabs[d.now].at = d.tabs[d.now].k.url(); d.tabs[d.now].closed = "" }
+    d.trim()
+}
+
+/// Memory of all pages in MB.
+priv fn Desk.takes(d: Desk) -> u64 needs { owl.keeper.child.Mac } { let n: u64 = 0; for t in d.tabs { if t.k.pid() > 0 { n += owl.keeper.child.usage(t.k.pid()).now / 1_048_576 } }; n }
+/// Closes pages that nobody uses while all together take too much, the one unused for longest first. Never one in which something was done.
+priv fn Desk.trim(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    if d.close_over == 0 || d.tabs.len() < 2 { return }
+    while d.takes() > d.close_over {
+        let which: Option<u64> = .None
+        for i in 0..d.tabs.len() { if i != d.now && d.tabs[i].k.is_open() && d.tabs[i].k.can_go() && (which is .None || (which is .Some(w) && d.tabs[i].used < d.tabs[w].used)) { which = .Some(i) } }
+        let .Some(i) = which else { return }
+        d.tabs[i].k.close()
+        d.tabs[i].closed = "to save memory"
+    }
+}
+/// Nobody has called for a time. Pages in which nothing was typed or clicked are closed, the others are stopped: they keep their memory, but take no time.
+pub fn Desk.sleep(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    d.slept = true
+    for i in 0..d.tabs.len() {
+        if !d.tabs[i].k.is_open() { continue }
+        if !d.tabs[i].k.can_sleep() { d.tabs[i].k.rest(true); continue }
+        d.tabs[i].k.close()
+        d.tabs[i].closed = "after ${d.idle} s without use"
+    }
+}
+pub fn Desk.sleeps(d: Desk) -> bool { d.slept || d.idle == 0 }
+/// What the active tab needs before anything is done in it: its address, when its page was closed to spare something.
+pub fn Desk.missing(mut d: Desk) -> Option<str> {
+    if d.tabs[d.now].closed.len() == 0 { return .None }
+    d.said.push("This page had been closed ${d.tabs[d.now].closed}, so it was loaded anew. The state of its scripts is gone.")
+    .Some(d.tabs[d.now].at.clone())
+}
+pub fn Desk.was_at(d: Desk) -> str { if d.tabs[d.now].closed.len() > 0 { d.tabs[d.now].at.clone() } else { "" } }
+pub fn Desk.usual(d: Desk) -> owl.keeper.view.View { d.o.view.clone() }
+pub fn Desk.tell(mut d: Desk, move text: str) { d.said.push(text) }
+pub fn Desk.set_first(mut d: Desk, code: str) { d.o.first = code.clone(); for i in 0..d.tabs.len() { d.tabs[i].k.set_first(code) } }
+
+/// Another tab is the active one now.
+priv fn Desk.choose(mut d: Desk, i: u64) needs { std.sys.ProcSys } {
+    if i == d.now { return }
+    if d.now < d.tabs.len() { d.tabs[d.now].k.rest(true) }
+    d.now = i
+    d.tabs[i].k.rest(false)
+}
+priv fn Desk.last_used(d: Desk) -> u64 { let b: u64 = 0; for i in 0..d.tabs.len() { if d.tabs[i].used > d.tabs[b].used { b = i } }; b }
+/// Takes a tab away. When it was the active one, the one that was used last before it is that now.
+priv fn Desk.drop(mut d: Desk, i: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    d.tabs[i].k.close()
+    let user = d.tabs[i].user
+    let was = i == d.now
+    let _ = d.tabs.try_remove(i)
+    if !was { if i < d.now { d.now -= 1 }; return }
+    if d.tabs.len() == 0 { d.put(user); return }
+    d.now = d.last_used()
+    d.tabs[d.now].k.rest(false)
+}
+
+/// Where the next address is opened: in the active tab, or in a new one, which then is the active one. `user`: whose it is.
+pub fn Desk.place(mut d: Desk, is_new: bool, user: Option<str>) needs { owl.keeper.child.Mac, std.sys.ProcSys } fails { owl.keeper.Failed } {
+    let has = d.tabs[d.now].user
+    let who = has
+    if user is .Some(n) {
+        if n.len() > NAME || !owl.keeper.rules.is_name(n) && n.len() > 0 { fail fault("user is a short name of letters and digits") }
+        let found = d.users.find_index({ u => u.name == n })
+        who = found ?? d.users.len()
+    }
+    let empty = d.tabs[d.now].at.len() == 0 && !d.tabs[d.now].k.is_open()
+    if !is_new && who != has && !empty { fail fault("this tab belongs to ${name_of(d.users[has].name)}: another user needs a tab of its own, with new_tab") }
+    let add = is_new && !empty
+    if add && d.tabs.len() >= TABS { fail fault("there are $TABS tabs already: close one first") }
+    if add && d.most > 0 { let mb = d.takes(); if mb > d.most { fail fault("all tabs together take $mb MB, and no more are opened above ${d.most} MB: close one first") } }
+    if who == d.users.len() {
+        if who >= USERS { fail fault("there are $USERS users already") }
+        d.users.push(d.user(user ?? ""))
+    }
+    if !add { d.tabs[d.now].user = who; return }
+    let old = d.now
+    d.put(who)
+    d.tabs[old].k.rest(true)
+}
+/// The new tab did not get its page: all is as it was before.
+pub fn Desk.undo(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    if d.tabs.len() > 1 && !d.tabs[d.now].k.is_open() && d.tabs[d.now].at.len() == 0 { d.drop(d.now) }
+}
+/// A window that the page of the active tab opened, because of something that the agent did: it gets a tab of its own, of the same user.
+pub fn Desk.window(mut d: Desk) -> Option<owl.keeper.Window> needs { owl.keeper.child.Mac, std.sys.ProcSys } {
+    let w = d.tabs[d.now].k.window()?
+    let view = d.tabs[d.now].k.view.clone()
+    if (try d.place(true, .None)).err() is .Some(e) { d.said.push("The page opened a window, and it got no tab: ${e.text}"); return .None }
+    // From its first load on it is shown like the page that opened it.
+    d.tabs[d.now].k.set_view(view)
+    d.said.push("Tab ${d.tabs[d.now].id} was opened by the page and is active now: ${owl.keeper.rules.cut(w.at.href(), ADDRESS)}")
+    .Some(w)
+}
+priv fn name_of(n: str) -> str { if n.len() == 0 { "the first user" } else { "the user $n" } }
+
+/// Makes the tab with this number the active one. Gives the address that has to be loaded for it again, or nothing.
+pub fn Desk.turn_to(mut d: Desk, id: u64) -> Option<str> needs { std.sys.ProcSys } fails { owl.keeper.Failed } {
+    let .Some(i) = d.tabs.find_index({ t => t.id == id }) else { fail fault("there is no such tab") }
+    d.choose(i)
+    if d.tabs[i].k.is_open() || d.tabs[i].at.len() == 0 { return .None }
+    if d.tabs[i].closed.len() > 0 { return d.missing() }
+    d.said.push("The page of this tab had ended, so it was loaded anew. What was done in it is lost.")
+    .Some(d.tabs[i].at.clone())
+}
+pub fn Desk.close_tab(mut d: Desk, id: u64) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } fails { owl.keeper.Failed } {
+    let .Some(i) = d.tabs.find_index({ t => t.id == id }) else { fail fault("there is no such tab") }
+    let was = i == d.now
+    d.drop(i)
+    if was && d.tabs[d.now].k.is_open() {
+        // The agent is told which page it is, but the numbers it has in mind are those of the other one.
+        d.tabs[d.now].k.forget_numbers()
+        d.said.push("Tab ${d.tabs[d.now].id} is active now: ${owl.keeper.rules.cut(d.tabs[d.now].k.url(), ADDRESS)}")
+    }
+}
+/// A line for each: number, state, memory, address, title, user.
+pub fn Desk.list(d: Desk) -> Vec<(str, str, str)> needs { owl.keeper.child.Mac } {
+    let out: Vec<(str, str, str)> = []
+    for i in 0..d.tabs.len() {
+        let is = d.tabs[i].k.is_open()
+        let mb = if is { owl.keeper.child.usage(d.tabs[i].k.pid()).now / 1_048_576 } else { 0 }
+        let at = if is { d.tabs[i].k.url() } else if d.tabs[i].at.len() > 0 { d.tabs[i].at.clone() } else { "about:blank" }
+        let name = d.users[d.tabs[i].user].name.clone()
+        let words = d.tabs[i].k.view.words()
+        out.push(("${d.tabs[i].id} ${if i == d.now { "active" } else if is { "awake" } else { "closed" }} $mb MB ${owl.keeper.rules.cut(at, ADDRESS)}", owl.keeper.rules.cut(d.tabs[i].k.title, TITLE), "${if words.len() > 0 { " (shown as $words)" } else { "" }}${if name.len() > 0 { " (user $name)" } else { "" }}"))
+    }
+    out
+}
+pub fn Desk.told(mut d: Desk) -> str { let t = std.text.join(d.said, "\n"); d.said.clear(); t }
+pub fn Desk.end(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Mac, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    for t in mut d.tabs { t.k.close() }
+    d.tabs.clear()
+    for u in d.users { u.home.end() }
+}

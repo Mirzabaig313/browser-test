@@ -1,0 +1,88 @@
+<canvas id="c" width="8" height="8"></canvas>
+<script src="check.js"></script>
+<script type="module">
+// What wgpu or we did in another way than the standard: depth outside of the viewport, the mask of samples, the texture of each picture, display-p3, fields of ours.
+const a = await navigator.gpu.requestAdapter(), d = await a.requestDevice(), T = GPUTextureUsage, U = GPUBufferUsage;
+const read = async (t, x = 0, y = 0, n = 4) => {
+  const b = d.createBuffer({ size: 256, usage: U.COPY_DST | U.MAP_READ }), e = d.createCommandEncoder(); e.copyTextureToBuffer({ texture: t, origin: [x, y] }, { buffer: b, bytesPerRow: 256 }, [1, 1]);
+  d.queue.submit([e.finish()]); await b.mapAsync(GPUMapMode.READ); return [...new Uint8Array(b.getMappedRange()).slice(0, n)];
+};
+const near = (what, is, wanted, off = 1) => { const right = is.length === wanted.length && is.every((x, i) => Math.abs(x - wanted[i]) <= off); check(right ? what : `${what}: ${is}, not ${wanted}`, right); };
+const code = `
+struct V { @builtin(position) p: vec4f, @location(0) z: f32 }
+struct F { @builtin(frag_depth) z: f32, @location(0) c: vec4f }
+struct S { @location(0) c: vec4f, @builtin(sample_mask) m: u32 }
+@vertex fn all(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> V { let z = f32(i32(n) - 1); return V(vec4f(f32(i & 1) * 4 - 1, f32(i & 2) * 2 - 1, .5, 1), z); }
+@vertex fn far(@builtin(vertex_index) i: u32) -> V { return V(vec4f(f32(i & 1) * 4 - 1, f32(i & 2) * 2 - 1, 1.5, 1), .5); }
+@vertex fn bare(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1) * 4 - 1, f32(i & 2) * 2 - 1, .5, 1); }
+@fragment fn deep(v: V) -> F { return F(v.z, vec4f(1)); }
+@fragment fn one() -> @location(0) vec4f { return vec4f(1); }
+@fragment fn some() -> S { return S(vec4f(1), 6); }`;
+const m = d.createShaderModule({ code }), format = 'rgba8unorm';
+const target = (o) => d.createTexture({ size: [8, 8], format, usage: T.RENDER_ATTACHMENT | T.COPY_SRC, ...o });
+const run = (f) => { const e = d.createCommandEncoder(); f(e); d.queue.submit([e.finish()]); };
+
+for (const count of [1, 4]) {
+  // Depths of -1, 0, 1 and 2 from the fragment shader end in the range of the viewport, here from 0.25 to 0.75.
+  const depth = target({ format: 'depth32float', sampleCount: count, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING }), color = target(), many = count > 1 ? target({ sampleCount: count, usage: T.RENDER_ATTACHMENT }) : null;
+  const pipe = (depthCompare, entryPoint = 'all') => d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint }, multisample: { count }, depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare }, fragment: { module: m, entryPoint: 'deep', targets: [{ format }] } });
+  const drawn = async (p, clear, n, bundle) => {
+    run((e) => { const r = e.beginRenderPass({ colorAttachments: [{ view: (many ?? color).createView(), resolveTarget: many ? color.createView() : undefined, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: clear } });
+      r.setViewport(0, 0, 8, 8, .25, .75);
+      if (bundle) { const b = d.createRenderBundleEncoder({ colorFormats: [format], depthStencilFormat: 'depth32float', sampleCount: count }); b.setPipeline(p); b.draw(3, 1, 0, n); r.executeBundles([b.finish()]); } else { r.setPipeline(p); r.draw(3, 1, 0, n); }
+      r.end(); });
+    return (await read(color))[0] === 255;
+  };
+  const equal = pipe('equal');
+  same(`written depth is cut at the viewport, ${count} samples`, [await drawn(equal, .25, 0), await drawn(equal, .75, 2), await drawn(equal, .75, 3), await drawn(equal, .5, 0), await drawn(equal, .75, 3, true)], [true, true, true, false, true]);
+  // What lies behind the far plane is still not drawn, though the shader writes a depth.
+  same(`behind the far plane, ${count} samples`, [await drawn(pipe('always', 'far'), .5, 0), await drawn(pipe('always'), .5, 1)], [false, true]);
+}
+{
+  const pipe = (multisample, entryPoint = 'one') => d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'bare' }, multisample, fragment: { module: m, entryPoint, targets: [{ format }] } });
+  const color = target(), many = target({ sampleCount: 4, usage: T.RENDER_ATTACHMENT }), q = d.createQuerySet({ type: 'occlusion', count: 5 }), sum = d.createBuffer({ size: 256, usage: U.QUERY_RESOLVE | U.COPY_SRC }), out = d.createBuffer({ size: 256, usage: U.COPY_DST | U.MAP_READ });
+  const share = async (p, i) => { run((e) => { const r = e.beginRenderPass({ colorAttachments: [{ view: many.createView(), resolveTarget: color.createView(), loadOp: 'clear', storeOp: 'store' }], occlusionQuerySet: q }); r.setPipeline(p); r.beginOcclusionQuery(i); r.draw(3); r.endOcclusionQuery(); r.end(); }); return (await read(color))[0]; };
+  near('the mask of samples', [await share(pipe({ count: 4, mask: 0 }), 0), await share(pipe({ count: 4, mask: 1 }), 1), await share(pipe({ count: 4, mask: 7 }), 2), await share(pipe({ count: 4 }), 3), await share(pipe({ count: 4, mask: 0b1100 }, 'some'), 4)], [0, 64, 191, 255, 64]);
+  run((e) => { e.resolveQuerySet(q, 0, 5, sum, 0); e.copyBufferToBuffer(sum, 0, out, 0, 40); }); await out.mapAsync(GPUMapMode.READ); same('and the queries', [...new BigUint64Array(out.getMappedRange(0, 40))].map((x) => x > 0n), [false, true, true, true, true]);
+}
+const picture = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+{
+  const x = document.getElementById('c').getContext('webgpu'), fill = (t, c) => run((e) => e.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: c }] }).end());
+  x.configure({ device: d, format, usage: T.RENDER_ATTACHMENT | T.COPY_SRC, alphaMode: 'premultiplied' });
+  const t1 = x.getCurrentTexture(); check('the same texture in one picture', x.getCurrentTexture() === t1); fill(t1, [1, 0, 0, 1]);
+  await picture(); await picture(); const t2 = x.getCurrentTexture(); check('another texture in the next picture', t1 !== t2); same('and it is empty', await read(t2), [0, 0, 0, 0]);
+  d.pushErrorScope('validation'); fill(t1, [0, 1, 0, 1]); check('the old one is gone', (await d.popErrorScope()) instanceof GPUValidationError);
+  await picture(); await picture(); fill(x.getCurrentTexture(), [0, 0, 1, 1]); await picture(); await picture(); const o = new OffscreenCanvas(8, 8).getContext('2d'); o.drawImage(x.canvas, 0, 0); same('the last picture stays to be seen', [...o.getImageData(0, 0, 1, 1).data], [0, 0, 255, 255]);
+  { const f = new OffscreenCanvas(8, 8), y = f.getContext('webgpu'); y.configure({ device: d, format }); const first = y.getCurrentTexture(); fill(first, [1, 1, 1, 1]); f.transferToImageBitmap(); check('taken as an ImageBitmap', y.getCurrentTexture() !== first); }
+  // Asked for outside of a picture, then within one
+  { const t = x.getCurrentTexture(); await new Promise((r) => requestAnimationFrame(() => { check('another texture in the first picture', x.getCurrentTexture() !== t); r(); })); }
+  // A size of zero is a mistake that the page is told.
+  x.canvas.width = 0; d.pushErrorScope('validation'); x.getCurrentTexture(); check('a canvas without points', (await d.popErrorScope()) instanceof GPUValidationError); x.canvas.width = 8;
+  // Colours of a canvas in display-p3 are turned into those of sRGB when they leave it.
+  x.configure({ device: d, format, usage: T.RENDER_ATTACHMENT | T.COPY_SRC, colorSpace: 'display-p3' }); fill(x.getCurrentTexture(), [.5, .25, .75, 1]); o.drawImage(x.canvas, 0, 0); near('a canvas in display-p3', [...o.getImageData(0, 0, 1, 1).data], [136, 61, 198, 255], 2);
+}
+{
+  const t = d.createTexture({ size: [2, 1], format, usage: T.COPY_DST | T.COPY_SRC | T.RENDER_ATTACHMENT }), i = new ImageData(new Uint8ClampedArray([255, 0, 0, 255, 0, 128, 128, 128]), 2, 1), p3 = new ImageData(new Uint8ClampedArray([128, 0, 128, 255]), 1, 1, { colorSpace: 'display-p3' });
+  const put = (source, colorSpace, premultipliedAlpha) => d.queue.copyExternalImageToTexture({ source }, { texture: t, colorSpace, premultipliedAlpha }, [source.width, 1]);
+  put(i, 'display-p3', false); near('sRGB to display-p3', [...await read(t), ...await read(t, 1)], [234, 51, 35, 255, 55, 126, 127, 128]);
+  put(i, 'display-p3', true); near('and multiplied', await read(t, 1), [28, 63, 64, 128]);
+  put(p3, 'srgb', false); near('display-p3 to sRGB', await read(t), [140, 0, 133, 255]); put(p3, 'display-p3', false); same('and as it is', await read(t), [128, 0, 128, 255]);
+  const f = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: T.COPY_DST | T.COPY_SRC | T.RENDER_ATTACHMENT }); d.queue.copyExternalImageToTexture({ source: new ImageData(new Uint8ClampedArray([0, 255, 0, 255]), 1, 1, { colorSpace: 'display-p3' }) }, { texture: f }, [1, 1]);
+  const h = new Float16Array(new Uint8Array(await read(f, 0, 0, 8)).buffer); near('numbers outside of 0 to 1 stay', [...h].map((x) => x * 1000), [-511, 1018, -311, 1000], 2);
+  const o = new OffscreenCanvas(1, 1).getContext('2d'); o.putImageData(p3, 0, 0); near('put into a canvas', [...o.getImageData(0, 0, 1, 1).data], [140, 0, 133, 255]); const back = o.getImageData(0, 0, 1, 1, { colorSpace: 'display-p3' }); near('and taken from it', [...back.data], [128, 24, 128, 255], 3); same('its name', back.colorSpace, 'display-p3');
+  // A 2D canvas in display-p3: colours, gradients and pictures become so, and leave it as sRGB.
+  const w = new OffscreenCanvas(4, 1).getContext('2d', { colorSpace: 'display-p3' }), l = w.createLinearGradient(0, 0, 4, 0); w.fillStyle = '#f00'; w.fillRect(0, 0, 1, 1); l.addColorStop(0, '#0f0'); l.addColorStop(1, '#0f0'); w.fillStyle = l; w.fillRect(1, 0, 1, 1); o.fillStyle = '#00f'; o.fillRect(0, 0, 1, 1); w.drawImage(o.canvas, 2, 0); w.putImageData(p3, 3, 0);
+  const all = w.getImageData(0, 0, 4, 1); same('its space', [all.colorSpace, w.getContextAttributes().colorSpace], ['display-p3', 'display-p3']); near('a 2D canvas in display-p3', [...all.data], [234, 51, 35, 255, 117, 251, 76, 255, 0, 0, 245, 255, 128, 0, 128, 255], 2);
+  o.drawImage(w.canvas, 0, 0); near('drawn into another one', [...o.getImageData(0, 0, 1, 1).data], [255, 0, 0, 255], 2);
+}
+{
+  // Scripts that list the properties of an object find nothing of ours.
+  const b = d.createBuffer({ size: 16, usage: U.COPY_DST, label: 'b' }), t = target({ label: 't' }), e = d.createCommandEncoder(), r = e.beginComputePass(), c = new OffscreenCanvas(4, 4).getContext('webgl2'), P = c.createProgram(), s = c.createShader(c.VERTEX_SHADER), g = c.createBuffer(), Q = c.createQuery(), R = c.createRenderbuffer(), L = c.fenceSync(c.SYNC_GPU_COMMANDS_COMPLETE, 0); c.bindRenderbuffer(c.RENDERBUFFER, R); c.renderbufferStorage(c.RENDERBUFFER, c.DEPTH24_STENCIL8, 4, 4); c.beginQuery(c.ANY_SAMPLES_PASSED, Q); c.endQuery(c.ANY_SAMPLES_PASSED); c.bindBuffer(c.ARRAY_BUFFER, g);
+  c.shaderSource(s, '#version 300 es\nuniform vec4 u; void main(){gl_Position=u;}'); c.compileShader(s); c.attachShader(P, s); const F = c.createShader(c.FRAGMENT_SHADER); c.shaderSource(F, '#version 300 es\nvoid main(){}'); c.compileShader(F); c.attachShader(P, F); c.linkProgram(P); c.useProgram(P); const where = c.getUniformLocation(P, 'u'); c.uniform4f(where, 1, 2, 3, 4);
+  const things = { gpu: navigator.gpu, a, d, queue: d.queue, limits: d.limits, info: a.info, b, t, view: t.createView(), again: t.createView(), sampler: d.createSampler(), m, e, r, q: d.createQuerySet({ type: 'occlusion', count: 1 }), x: document.getElementById('c').getContext('webgpu'), wrong: new GPUValidationError('a'), c, P, s, g, Q, R, L, where, two: new OffscreenCanvas(1, 1).getContext('2d') };
+  for (const [k, x] of Object.entries(things)) same(`the fields of ${k}`, Object.keys(x).join(), '');
+  same('they are there all the same', [b.size, b.usage, b.label, b.mapState, t.width, t.format, t.label, things.q.count, d.limits.maxBindGroups, 'maxBindGroups' in d.limits, a.info.vendor, things.wrong.message], [16, U.COPY_DST, 'b', 'unmapped', 8, format, 't', 1, 4, true, 'apple', 'a']);
+  b.label = 5; same('a label is a text', b.label, '5'); let threw = false; try { b.size = 3; } catch (x) { threw = x instanceof TypeError; } check('the size cannot be changed', threw && b.size === 16);
+}
+end();
+</script>

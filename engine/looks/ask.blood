@@ -1,0 +1,625 @@
+/// What scripts ask of a page: styles as text, places and sizes, what lies under a point, the text as it is shown.
+///
+/// Each question first brings up to date what it needs. Nodes are asked in the document whose page is `now` in `Pages`.
+namespace looks.lay
+
+// Several documents in one tree.
+
+/// All documents of a process: that of the page and those of its frames. The tree is always in `now`.
+pub struct Pages {
+    pub now: Page
+    away: Vec<Page> = []
+    /// Which document each `<iframe>` shows.
+    frames: std.Map<u32, u32> = std.Map.new()
+    frame_list: Vec<u32> = []
+}
+
+pub fn Pages.new(move now: Page) -> Pages { Pages { now } }
+
+/// Begins with the document `root`, made by `Tree.top`. The one that was `now` stays so.
+pub fn Pages.open(mut w: Pages, root: u32, screen: looks.css.Screen) -> bool {
+    if w.has(root) || w.now.t.node(root).kind != .Page { return false }
+    let s = looks.css.Styles.of(root, screen, mut w.now.t)
+    // A page that is away has an empty tree in place of the common one.
+    w.away.push(Page.new(looks.tree.Tree.none(), move s))
+    true
+}
+
+pub fn Pages.has(w: Pages, root: u32) -> bool {
+    if w.now.s.top == root { return true }
+    for k in 0u64..w.away.len() { if w.away[k].s.top == root { return true } }
+    false
+}
+
+/// Makes another document the one of `now`. Costs an exchange of a few hundred bytes, and nothing if it is that already. False: there is none.
+pub fn Pages.turn_to(mut w: Pages, root: u32) -> bool {
+    if w.now.s.top == root { return true }
+    for k in 0u64..w.away.len() {
+        if w.away[k].s.top != root { continue }
+        std.mem.swap(mut w.now.t, mut w.away[k].t)
+        std.mem.swap(mut w.now, mut w.away[k])
+        return true
+    }
+    false
+}
+
+/// Forgets styles, boxes and fonts of a document; its nodes stay. The one that is `now` can't be closed.
+pub fn Pages.close(mut w: Pages, root: u32) -> bool needs { looks.letters.Letters } {
+    for k in 0u64..w.away.len() {
+        if w.away[k].s.top != root { continue }
+        w.away[k].f.close()
+        let _ = w.away.swap_remove(k) catch { _ => return false }
+        return true
+    }
+    false
+}
+
+/// Says which document of this tree an `<iframe>` shows; 0: none.
+pub fn Pages.set_frame(mut w: Pages, frame: u32, root: u32) {
+    if w.frames.lookup(frame).is_none() { w.frame_list.push(frame) }
+    w.frames.insert(frame, root)
+}
+
+/// Frames in frames deeper than this stay empty.
+const MOST_FRAMES: u32 = 8
+
+/// Draws the document that is `now` with the frames in it. Each frame is drawn by itself first and stands in the page as a picture.
+pub fn Pages.draw(mut w: Pages, mut d: Draw, mut b: looks.band.Brush, wide: u64, high: u64, x: f32, y: f32) needs { looks.letters.Letters } { w.draw_at(mut d, mut b, wide, high, x, y, 1.0) }
+
+/// The same with `k` points of the picture for each point of the page, as `Page.draw_at` does it.
+pub fn Pages.draw_at(mut w: Pages, mut d: Draw, mut b: looks.band.Brush, wide: u64, high: u64, x: f32, y: f32, k: f32) needs { looks.letters.Letters } {
+    let k = if k >= 1.0 && k <= 4.0 { k } else { 1.0 }
+    // Both this and `rect` count from the window as it is scrolled.
+    w.draw_frames(mut b, 0, k, looks.geom.Rect.sized(x, y, wide.to_f32() / k, high.to_f32() / k))
+    w.now.draw_at(mut d, wide, high, x, y, k)
+}
+
+fn Pages.draw_frames(mut w: Pages, mut b: looks.band.Brush, deep: u32, k: f32, seen: looks.geom.Rect) needs { looks.letters.Letters } {
+    let here = w.now.s.top
+    if deep >= MOST_FRAMES { return }
+    let i: u64 = 0
+    while i < w.frame_list.len() {
+        let n = w.frame_list[i]
+        i += 1
+        let root = w.frames.lookup(n) ?? 0
+        // Frames go with their document, and numbers may name something else by now.
+        if w.now.t.tag(n) != looks.word.IFRAME || w.now.t.document_of(n) != here || root == here { continue }
+        let .Some(r) = w.now.rect(n) else { continue }
+        if r.x1 <= seen.x0 || r.y1 <= seen.y0 || r.x0 >= seen.x1 || r.y0 >= seen.y1 { continue }
+        let at = w.now.box_of[n.to_u64()]
+        if at == 0 { continue }
+        let q = w.now.boxes[at.to_u64()]
+        let e = w.now.sides(q.look, q.room.whole_w)
+        let (fw, fh) = (std.f32.round(q.w - across(e)), std.f32.round(q.h - along(e)))
+        if !(fw >= 1.0 && fh >= 1.0 && fw * fh * k * k <= 16.0e6) || !w.turn_to(root) { continue }
+        w.now.set_window(fw, fh)
+        w.now.refresh()
+        w.draw_frames(mut b, deep + 1, k, looks.geom.Rect.sized(0.0, 0.0, fw, fh))
+        let (wide, high) = (std.f32.ceil(fw * k).to_u64(), std.f32.ceil(fh * k).to_u64())
+        let one = Draw {}
+        w.now.draw_at(mut one, wide, high, 0.0, 0.0, k)
+        let points: Vec<u32> = Vec.filled(wide * high, 0)
+        let done = b.draw(mut one.l, mut points.view_of_mut(), looks.pixels.Color { a: 0 })
+        // A page that is too much for the painter shows nothing.
+        if done is .Err(_) { points.clear() }
+        let _ = w.turn_to(here)
+        w.now.set_picture(n, wide.to_u32(), high.to_u32(), points.view_of())
+    }
+}
+
+// What comes from outside.
+
+/// Reads a sheet, or reads it again if there is one with this number. `base`: its own address, or nothing. Say with `set_sheets` where it counts;
+/// a document that never said so takes all. `number` is any number but 0; `layer` comes from `imports`, or is 0.
+pub fn Page.add_sheet(mut p: Page, number: u32, text: [u8], base: [u8], layer: u32) {
+    if number == 0 { return }
+    let base = p.t.atoms.add(base)
+    p.s.sheets.add(text, base, number, layer, mut p.t.atoms)
+    p.stale = true
+}
+
+/// Addresses that a sheet asks for at its beginning. Each is a sheet of its own, which stands before the one that asks.
+pub fn Page.imports(mut p: Page, text: [u8], base: [u8]) -> Vec<looks.css.Import> { let base = p.t.atoms.add(base); p.s.sheets.imports(text, base, mut p.t.atoms) }
+
+pub fn Page.drop_sheet(mut p: Page, number: u32) { p.s.sheets.drop(number); p.stale = true }
+
+/// The sheets of a document or a shadow root, in their order.
+pub fn Page.set_sheets(mut p: Page, root: u32, numbers: [u32]) { p.s.sheets.set_order(root, numbers); p.stale = true }
+
+/// Most rules in memory belong to sheets that are gone: call `clear_sheets` and add all sheets again.
+pub fn Page.wants_sheets(p: Page) -> bool { p.s.sheets.has_waste() }
+
+pub fn Page.clear_sheets(mut p: Page) {
+    let s = looks.css.Styles.of(p.s.top, p.s.sheets.screen, mut p.t)
+    s.drawings = p.s.drawings.view_of().to_vec()
+    p.s = s
+    p.fed = (0, 0)
+    for r in p.s.drawings.view_of().to_vec() { p.dress(r) }
+    p.f.forget_brought()
+    p.stale = true
+}
+
+/// The size of the window in points; 0 is fine, for frames that are not shown.
+pub fn Page.set_window(mut p: Page, w: f32, h: f32) {
+    let (w, h) = (sane(w), sane(h))
+    let s = p.s.sheets.screen
+    s.w = w
+    s.h = h
+    p.set_screen(s)
+}
+
+/// The window with all that `@media` may ask of it. After a change the page adds its sheets again, see `is_new_window`.
+pub fn Page.set_screen(mut p: Page, s: looks.css.Screen) {
+    let s = s
+    s.w = sane(s.w)
+    s.h = sane(s.h)
+    s.scale = if s.scale >= 0.1 && s.scale <= 10.0 { s.scale } else { 1.0 }
+    let o = p.s.sheets.screen
+    if o.w == s.w && o.h == s.h && o.dark == s.dark && o.scale == s.scale && o.touch == s.touch && o.still == s.still && o.scripts == s.scripts { return }
+    p.s.sheets.screen = s
+    p.new_window = true
+}
+
+/// Must sheets be read again, because `@media` rules were left out for the old window? The page should then add its sheets again.
+pub fn Page.is_new_window(mut p: Page) -> bool { std.mem.replace(mut p.new_window, false) }
+
+fn sane(v: f32) -> f32 { if v >= 0.0 && v < 1.0e6 { v } else { 0.0 } }
+
+/// The size of what an element shows, and its points if there are any: `w` times `h` numbers as the painter takes them. For canvases, videos and decoded pictures.
+pub fn Page.set_picture(mut p: Page, n: u32, w: u32, h: u32, points: [u32]) {
+    if !p.t.is_element(n) { return }
+    let fits = w.to_u64() * h.to_u64() == points.len && points.len > 0
+    let same = match p.shots.lookup(n) { .Some(k) => p.shot_list[k.to_u64()].w == w && p.shot_list[k.to_u64()].h == h, .None => false }
+    let one = Shot { w, h, points: if fits { points.to_vec() } else { [] } }
+    if p.shots.lookup(n) is .Some(k) { p.shot_list[k.to_u64()] = one } else { p.shots.insert(n, p.shot_list.len().to_u32()); p.shot_list.push(one) }
+    // A frame has its size from its own style.
+    if !same && p.t.tag(n) != looks.word.IFRAME { p.remake(n) }
+}
+
+/// Points that a node shows.
+struct Shot { w: u32, h: u32, points: Vec<u32> }
+
+fn Page.shot_of(p: Page, n: u32) -> Option<u64> { if n == 0 { return .None }; match p.shots.lookup(n) { .Some(k) => .Some(k.to_u64()), .None => .None } }
+
+/// Gives new faces of the sheets to the fonts.
+fn Page.feed(mut p: Page) {
+    if p.fed.0 == p.s.sheets.faces.len() && p.fed.1 == p.s.sheets.named.len() { return }
+    p.f.bring(p.s.sheets.faces, p.s.sheets.named, p.fed.0, p.fed.1)
+    p.fed = (p.s.sheets.faces.len(), p.s.sheets.named.len())
+}
+
+// Places.
+
+/// Without turns and scrolling.
+fn Page.plain_rect(mut p: Page, n: u32) -> Option<looks.geom.Rect> needs { looks.letters.Letters } {
+    p.refresh()
+    p.plain = true
+    let r = p.rect(n)
+    p.plain = false
+    r
+}
+
+/// `offset*` and `client*`: `x`, `y`, `w`, `h` with borders, from the inner corner of `parent`; `left`, `top`: the borders; `in_w`, `in_h`: inside of them.
+@derive(Copy)
+pub struct Sizes { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0, pub left: f64 = 0.0, pub top: f64 = 0.0, pub in_w: f64 = 0.0, pub in_h: f64 = 0.0, pub parent: u32 = 0 }
+
+/// `.None`: it has no box.
+pub fn Page.box(mut p: Page, n: u32) -> Option<Sizes> needs { looks.letters.Letters } {
+    let .Some(r) = p.plain_rect(n) else { return .None }
+    let k = Sizes { x: r.x0.to_f64(), y: r.y0.to_f64(), w: r.w().to_f64(), h: r.h().to_f64() }
+    let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+    let position = p.position_of(n)
+    if b != 0 {
+        let x = p.boxes[b.to_u64()]
+        let e = p.sides(x.look, x.room.whole_w).b
+        k.left = e[3].to_f64()
+        k.top = e[0].to_f64()
+        k.in_w = std.f64.max(k.w - (e[1] + e[3]).to_f64(), 0.0)
+        k.in_h = std.f64.max(k.h - (e[0] + e[2]).to_f64(), 0.0)
+        // For the root the window counts.
+        if b == p.root { k.in_w = p.s.sheets.screen.w.to_f64(); k.in_h = p.s.sheets.screen.h.to_f64() }
+    }
+    if b == p.root || p.t.tag(n) == looks.word.BODY || position == looks.css.FIXED { return .Some(k) }
+    let up = p.t.shown_up(n)
+    let left = p.t.steps()
+    while up != 0 && up != p.s.top {
+        left -= 1
+        let g = p.t.tag(up)
+        let cell = position == looks.css.STATIC && (g == looks.word.TD || g == looks.word.TH || g == looks.word.TABLE)
+        if p.position_of(up) != looks.css.STATIC || cell || g == looks.word.BODY { break }
+        up = p.t.shown_up(up)
+    }
+    if up == 0 || up == p.s.top { return .Some(k) }
+    k.parent = up
+    if p.t.tag(up) == looks.word.BODY && p.position_of(up) == looks.css.STATIC { return .Some(k) }
+    if p.plain_rect(up) is .Some(o) {
+        let e = p.sides(p.s.look_of(up), 0.0).b
+        k.x -= (o.x0 + e[3]).to_f64()
+        k.y -= (o.y0 + e[0]).to_f64()
+    }
+    .Some(k)
+}
+
+fn Page.position_of(p: Page, n: u32) -> u8 { let l = p.s.look_of(n); if l == 0 { looks.css.STATIC } else { p.own_of(l).position } }
+
+// Scrolling.
+
+/// Where the content of an element stands, and how large it is.
+@derive(Copy)
+pub struct Scroll { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+pub fn Page.scroll(mut p: Page, n: u32) -> Scroll needs { looks.letters.Letters } {
+    p.refresh()
+    let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+    if b == 0 { return Scroll {} }
+    let most = p.most_scroll(b)
+    let at = if b == p.root { p.view_at } else { p.scrolls.lookup(n) ?? (0.0, 0.0) }
+    // The content may be smaller now than when it was scrolled.
+    at = (std.f32.min(at.0, most.0), std.f32.min(at.1, most.1))
+    if b == p.root { p.view_at = at } else if p.scrolls.lookup(n).is_some() { p.scrolls.insert(n, at) }
+    Scroll { x: at.0.to_f64(), y: at.1.to_f64(), w: (most.0 + most.2).to_f64(), h: (most.1 + most.3).to_f64() }
+}
+
+/// How far the content can be moved, and the size of what is seen of it.
+fn Page.most_scroll(p: Page, b: u32) -> (f32, f32, f32, f32) {
+    let x = p.boxes[b.to_u64()]
+    if b == p.root {
+        let (w, h) = (p.s.sheets.screen.w, p.s.sheets.screen.h)
+        return (std.f32.max(std.f32.max(x.x + x.over_x, x.x + x.w) - w, 0.0), std.f32.max(p.height() - h, 0.0), w, h)
+    }
+    let e = p.sides(x.look, x.room.whole_w)
+    let (w, h) = (std.f32.max(x.w - e.b[1] - e.b[3], 0.0), std.f32.max(x.h - e.b[0] - e.b[2], 0.0))
+    let far = p.far_of(b, e)
+    (std.f32.max(far.0 - e.b[3] - w, 0.0), std.f32.max(far.1 - e.b[0] - h, 0.0), w, h)
+}
+
+/// The edge of what is in a box that hides what reaches out; its padding belongs to that.
+fn Page.far_of(p: Page, b: u32, e: Sides) -> (f32, f32) {
+    let x = p.boxes[b.to_u64()]
+    let (far, down) = (0.0f32, 0.0f32)
+    let c = x.first
+    while c != 0 {
+        let k = p.boxes[c.to_u64()]
+        let o = p.s.looks[k.look.to_u64()].own.to_u64()
+        let hides = k.kind != .Lines && p.s.owns[o].over_x != looks.css.VISIBLE
+        let fixed = k.is_out && p.s.owns[o].position == looks.css.FIXED
+        if !fixed {
+            let after = if k.kind == .Lines || k.is_out { 0.0 } else { std.f32.max(p.sides(k.look, k.room.whole_w).m[2], 0.0) }
+            let (px, py) = if k.is_out { (0.0f32, 0.0f32) } else { (0.0f32, e.p[2]) }
+            far = std.f32.max(far, k.x + (if hides { k.w } else { std.f32.max(k.w, k.over_x) }) + px)
+            down = std.f32.max(down, k.y + after + (if hides { k.h } else { std.f32.max(k.h, k.over_y) }) + py)
+        }
+        c = k.next
+    }
+    (far, down)
+}
+
+/// A place to scroll to, inside of what the style allows.
+fn held(v: f64, most: f32, over: u8) -> f32 { if over == looks.css.VISIBLE || over == looks.css.CLIP || !(v > 0.0) { 0.0 } else { std.f32.min(std.f64.min(v, 1.0e7).to_f32(), most) } }
+
+/// Moves the content of an element; gives the place that it took, inside of what can be.
+pub fn Page.set_scroll(mut p: Page, n: u32, x: f64, y: f64) -> (f64, f64) needs { looks.letters.Letters } {
+    p.refresh()
+    let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+    if b == 0 { return (0.0, 0.0) }
+    let own = p.own_of(p.boxes[b.to_u64()].look)
+    let most = p.most_scroll(b)
+    let is_root = b == p.root
+    let at = (held(x, most.0, if is_root { looks.css.SCROLL } else { own.over_x }), held(y, most.1, if is_root { looks.css.SCROLL } else { own.over_y }))
+    if is_root { p.view_at = at; let _ = p.near_changed() } else if at.0 == 0.0 && at.1 == 0.0 { let _ = p.scrolls.remove(n) } else { p.scrolls.insert(n, at) }
+    (at.0.to_f64(), at.1.to_f64())
+}
+
+fn Page.scroll_of(p: Page, b: u32) -> (f32, f32) { let n = p.boxes[b.to_u64()].node; if n == 0 { (0.0, 0.0) } else { p.scrolls.lookup(n) ?? (0.0, 0.0) } }
+
+/// How far a box is moved by what is scrolled around it. A box out of the flow goes along only with what holds it.
+fn Page.slide(p: Page, b: u32) -> (f32, f32) {
+    let r = p.slide_by(b)
+    if !p.s.some_stick || p.s.owns[p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()].position != looks.css.STICKY || p.boxes[b.to_u64()].kind == .Lines { return r }
+    let own = p.stuck(b)
+    (r.0 + own.0, r.1 + own.1)
+}
+
+/// How far `position: sticky` moves a box so that it stays in sight, inside of the box around it.
+fn Page.stuck(p: Page, b: u32) -> (f32, f32) {
+    let x = p.boxes[b.to_u64()]
+    let o = p.s.looks[x.look.to_u64()].own.to_u64()
+    let (at, up) = ([x.y, x.x], x.up)
+    // The room that the box may move in, from the corner of the box that scrolls.
+    let (low, high, known) = ([0.0f32, 0.0], [0.0f32, 0.0], false)
+    let (from, to) = ([p.view_at.1, p.view_at.0], [p.view_at.1 + p.s.sheets.screen.h, p.view_at.0 + p.s.sheets.screen.w])
+    while up != 0 {
+        let q = p.boxes[up.to_u64()]
+        let e = p.sides(q.look, q.room.whole_w)
+        if !known && q.kind != .Lines {
+            known = true
+            low = [e.b[0] + e.p[0], e.b[3] + e.p[3]]
+            high = [q.h - e.b[2] - e.p[2], q.w - e.b[1] - e.p[1]]
+        }
+        let k = p.s.looks[q.look.to_u64()].own.to_u64()
+        if up != p.root && q.kind != .Lines && p.t.tag(q.node) != looks.word.BODY && p.s.owns[k].over_y != looks.css.VISIBLE && p.s.owns[k].over_y != looks.css.CLIP {
+            let by = p.scroll_of(up)
+            from = [by.1 + e.b[0] + e.p[0], by.0 + e.b[3] + e.p[3]]
+            to = [by.1 + q.h - e.b[2] - e.p[2], by.0 + q.w - e.b[1] - e.p[1]]
+            break
+        }
+        at = [at[0] + q.y, at[1] + q.x]
+        if known { low = [low[0] + q.y, low[1] + q.x]; high = [high[0] + q.y, high[1] + q.x] }
+        up = q.up
+    }
+    let m = p.sides(x.look, x.room.whole_w).m
+    let size = [x.h, x.w]
+    let r = [0.0f32, 0.0]
+    for i in 0u64..2 {
+        // `inset` goes around: top, right, bottom, left.
+        let (first, last) = if i == 0 { (p.s.owns[o].inset[0], p.s.owns[o].inset[2]) } else { (p.s.owns[o].inset[3], p.s.owns[o].inset[1]) }
+        let (before, after) = if i == 0 { (m[0], m[2]) } else { (m[3], m[1]) }
+        let room = to[i] - from[i]
+        if last.unit != .Auto {
+            let d = at[i] + size[i] - (to[i] - p.s.kept.points(last, room))
+            if d > 0.0 { r[i] = -std.f32.min(d, std.f32.max(at[i] - before - low[i], 0.0)) }
+        }
+        if first.unit != .Auto {
+            let d = from[i] + p.s.kept.points(first, room) - at[i]
+            if d > 0.0 { r[i] = std.f32.min(d, std.f32.max(high[i] - after - at[i] - size[i], 0.0)) }
+        }
+    }
+    (r[1], r[0])
+}
+
+fn Page.slide_by(p: Page, b: u32) -> (f32, f32) {
+    if p.plain || (p.scrolls.len() == 0 && p.view_at.0 == 0.0 && p.view_at.1 == 0.0) { return (0.0, 0.0) }
+    let x = p.boxes[b.to_u64()]
+    if x.up == 0 { return (-p.view_at.0, -p.view_at.1) }
+    let own = p.scroll_of(x.up)
+    let r = (-own.0, -own.1)
+    if !x.is_out { return r }
+    let fixed = p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].position == looks.css.FIXED
+    let at = x.up
+    while at != 0 {
+        let k = p.boxes[at.to_u64()]
+        let o = p.s.looks[k.look.to_u64()].own.to_u64()
+        if k.kind != .Lines && (p.holds_all(o) || !fixed && p.s.owns[o].position != looks.css.STATIC) { return r }
+        let s = p.scroll_of(at)
+        r = (r.0 + s.0, r.1 + s.1)
+        at = k.up
+    }
+    if fixed { (r.0 + p.view_at.0, r.1 + p.view_at.1) } else { r }
+}
+
+// What lies under a point.
+
+/// The element that is seen at a point of the window, or 0. It goes through the page as the painter does; what is painted last is on top.
+pub fn Page.at(mut p: Page, x: f32, y: f32) -> u32 needs { looks.letters.Letters } {
+    p.refresh()
+    if !(x >= 0.0 && y >= 0.0 && x < p.s.sheets.screen.w && y < p.s.sheets.screen.h) || p.root == 0 { return 0 }
+    let d = Draw { probe: .Some(Probe { x, y, found: p.boxes[p.root.to_u64()].node }) }
+    p.draw(mut d, 1, 1, 0.0, 0.0)
+    match d.probe { .Some(q) => q.found, .None => 0 }
+}
+
+/// A look for what lies under a point.
+@derive(Copy)
+struct Probe { x: f32, y: f32, found: u32 }
+
+/// Does the point lie in `r`, and inside of all cuts?
+fn Draw.is_hit(d: Draw, q: Probe, m: looks.geom.Affine, r: looks.geom.Rect, cut: u32) -> bool {
+    if !holds_point(m, r, q) { return false }
+    let c = cut
+    while c != 0 {
+        let k = c.to_u64()
+        if !holds_point(d.cuts[k].m, d.cuts[k].r, q) { return false }
+        c = d.cuts[k].up
+    }
+    true
+}
+
+fn holds_point(m: looks.geom.Affine, r: looks.geom.Rect, q: Probe) -> bool {
+    let .Some(back) = m.back() else { return false }
+    let at = back.at(q.x, q.y)
+    at.x >= r.x0 && at.x < r.x1 && at.y >= r.y0 && at.y < r.y1
+}
+
+fn Page.probe_box(p: Page, mut d: Draw, x: Box, s: State) {
+    let .Some(q) = d.probe else { return }
+    let t = p.text_of(x.look)
+    if t.hidden || t.untouched || !d.is_hit(q, s.m, looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), s.cut) { return }
+    // Boxes without an element belong to the one around.
+    let (n, up) = (x.node, x.up)
+    while n == 0 && up != 0 { n = p.boxes[up.to_u64()].node; up = p.boxes[up.to_u64()].up }
+    if n != 0 { q.found = n; d.probe = .Some(q) }
+    if x.kind != .Table { return }
+    let k = x.data.to_u64()
+    let r = p.tables[k]
+    for g in r.groups { if g.node != 0 && d.is_hit(q, s.m, looks.geom.Rect.sized(r.left, g.y, r.wide, g.h), s.cut) { q.found = g.node } }
+    for g in r.rows { if g.node != 0 && d.is_hit(q, s.m, looks.geom.Rect.sized(r.left, g.y, r.wide, g.h), s.cut) { q.found = g.node } }
+    d.probe = .Some(q)
+}
+
+fn Page.probe_lines(p: Page, mut d: Draw, x: Box, s: State) {
+    let .Some(q) = d.probe else { return }
+    for f in p.lines[x.data.to_u64()].frames {
+        if f.node == 0 { continue }
+        let t = p.text_of(f.look)
+        if !t.hidden && !t.untouched && d.is_hit(q, s.m, looks.geom.Rect.sized(f.x, f.y, f.w, f.h), s.cut) { q.found = f.node }
+    }
+    d.probe = .Some(q)
+}
+
+// Text as it is shown.
+
+/// What `innerText` gives.
+pub fn Page.shown_text(mut p: Page, n: u32, mut out: Vec<u8>) needs { looks.letters.Letters } {
+    p.style_again()
+    let l = p.s.look_of(n)
+    if l == 0 || p.display(l) == looks.css.NONE { out.push_bytes(p.t.all_text(n).view_of()); return }
+    let w = Words { from: out.len() }
+    p.left = p.most_steps()
+    p.gather(n, mut w, mut out, 0)
+    // Spaces at the end do not show.
+    if w.space_from is .Some(k) { out.truncate(k) }
+}
+
+/// `lines`: so many ends of lines must come before the next letter. `space_from`: a space that shows only if letters follow.
+priv struct Words { from: u64, lines: u32 = 0, space_from: Option<u64> = .None }
+
+fn Words.ask(mut w: Words, lines: u32, mut out: Vec<u8>) {
+    if w.space_from is .Some(k) { out.truncate(k); w.space_from = .None }
+    w.lines = std.num.max(w.lines, lines)
+}
+
+fn Words.settle(mut w: Words, mut out: Vec<u8>) {
+    if out.len() > w.from { for _ in 0u32..w.lines { out.push('\n') } }
+    w.lines = 0
+}
+
+fn Page.gather(mut p: Page, n: u32, mut w: Words, mut out: Vec<u8>, deep: u32) {
+    if deep > looks.tree.MOST_DEPTH || out.len() > 500_000_000 { return }
+    let c = p.t.shown_first(n)
+    let own = p.s.look_of(n)
+    while c != 0 {
+        p.left -= 1
+        let at = c
+        c = p.t.shown_next(c)
+        if p.t.node(at).kind == .Text {
+            if own != 0 { let t = p.text_of(own); if !t.hidden { put_shown(p.t.letters(at), t, mut w, mut out) } }
+            continue
+        }
+        let l = p.s.look_of(at)
+        if l == 0 { continue }
+        let d = p.display(l)
+        if d == looks.css.NONE { continue }
+        let g = p.t.tag(at)
+        if g == looks.word.BR { w.ask(0, mut out); w.settle(mut out); out.push('\n'); continue }
+        // What fields and pictures show is no text of the page.
+        if g == looks.word.INPUT || g == looks.word.TEXTAREA || g == looks.word.IMG || g == looks.word.VIDEO || g == looks.word.AUDIO || g == looks.word.CANVAS || g == looks.word.IFRAME { continue }
+        let lines: u32 = if g == looks.word.P { 2 } else if d == looks.css.CELL || d == looks.css.ROW || d == looks.css.CONTENTS || is_in_line(d) { 0 } else { 1 }
+        if lines > 0 { w.ask(lines, mut out) }
+        p.gather(at, mut w, mut out, deep + 1)
+        if lines > 0 { w.ask(lines, mut out) }
+        if d == looks.css.CELL && p.has_mate(at, looks.css.CELL) { if w.space_from is .Some(k) { out.truncate(k); w.space_from = .None }; w.settle(mut out); out.push('\t') }
+        if d == looks.css.ROW { w.ask(1, mut out) }
+    }
+}
+
+fn is_in_line(d: u8) -> bool { d == looks.css.INLINE || d == looks.css.INLINE_BLOCK || d == looks.css.INLINE_FLEX || d == looks.css.INLINE_GRID || d == looks.css.INLINE_TABLE }
+
+/// Does one more of this kind follow?
+fn Page.has_mate(p: Page, n: u32, kind: u8) -> bool {
+    let c = p.t.shown_next(n)
+    let left = p.t.steps()
+    while c != 0 { left -= 1; let l = p.s.look_of(c); if l != 0 { if p.display(l) == kind { return true } }; c = p.t.shown_next(c) }
+    false
+}
+
+fn put_shown(text: [u8], t: looks.css.Text, mut w: Words, mut out: Vec<u8>) {
+    let words = if t.case == 0 { text.to_vec() } else { looks.words.cased(text, t.case, t.tongue) }
+    for c in words {
+        let is_line = c == '\n'
+        if looks.tree.is_space(c) && !(t.keep_spaces && !is_line) && !(t.keep_lines && is_line) {
+            let after = if out.len() > w.from { out[out.len() - 1] } else { '\n' }
+            if w.space_from.is_none() && w.lines == 0 && after != '\n' && after != '\t' && (after != ' ' || t.keep_spaces) { w.space_from = .Some(out.len()); out.push(' ') }
+            continue
+        }
+        if is_line { if w.space_from is .Some(k) { out.truncate(k) } }
+        w.space_from = .None
+        w.settle(mut out)
+        out.push(c)
+    }
+}
+
+// Styles as text.
+
+/// The value of a property as `getComputedStyle` gives it. `part`: 0 the element, 1 `::before`, 2 `::after`, 3 `::marker`. False: there is no such property, or its value has no text here yet.
+pub fn Page.style_text(mut p: Page, n: u32, part: u8, property: [u8], mut out: str) -> bool needs { looks.letters.Letters } {
+    p.style_again()
+    if n == 0 || !p.t.is_element(n) || p.t.document_of(n) != p.s.top { return false }
+    // Elements below one that is not shown have a style as well.
+    let look = p.s.any_look(mut p.t, mut p.f, n)
+    if part > 0 { let l = p.s.looks[look.to_u64()]; look = if part == 1 { l.before } else if part == 2 { l.after } else { l.marker } }
+    if look == 0 { return false }
+    let atom = p.t.atoms.add(property)
+    if property.len > 2 && property[0] == '-' && property[1] == '-' {
+        let .Some(v) = p.s.var(p.text_of(look).vars, atom) else { return false }
+        out.push(std.text.from_utf8_lossy(looks.css.trimmed(p.t.atoms.text(v))))
+        return true
+    }
+    let .Some(prop) = looks.css.prop_of(atom) else { return false }
+    p.say_prop(n, look, part, prop, mut out)
+}
+
+fn Page.say_prop(mut p: Page, n: u32, look: u32, part: u8, prop: looks.css.Prop, mut out: str) -> bool needs { looks.letters.Letters } {
+    if part == 0 { if p.used(n, look, prop) is .Some(v) { std.text.push_f64_trimmed(mut out, v.to_f64() / p.text_of(look).zoom.to_f64(), 4); out.push("px"); return true } }
+    if prop == .Transform {
+        if p.own_of(look).moves == 0 { out.push("none"); return true }
+        p.refresh()
+        let look = if part == 0 { p.s.any_look(mut p.t, mut p.f, n) } else { look }
+        let b = if part == 0 && n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+        let (w, h) = if b == 0 { (0.0f32, 0.0f32) } else { (p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h) }
+        let m = p.moves_of(look, w, h)
+        out.push("matrix(")
+        let six = [m.a, m.b, m.c, m.d, m.e, m.f]
+        for i in 0u64..6 { if i > 0 { out.push(", ") }; std.text.push_f64_trimmed(mut out, six[i].to_f64(), 6) }
+        out.push(")")
+        return true
+    }
+    let g = looks.css.covers(prop)
+    if g.len == 0 { return p.s.style(look).say(prop, mut p.s.kept, p.t.atoms, mut out) }
+    // One for several: the values of all, without those that go without saying.
+    let all: Vec<str> = []
+    for i in 0u64..g.len { let one = ""; if !p.say_prop(n, look, part, g.all[i], mut one) { return false }; all.push(one) }
+    if g.len == 12 || prop == .BorderTop || prop == .BorderRight || prop == .BorderBottom || prop == .BorderLeft {
+        // Width, style and colour are said only if all sides are alike.
+        let step = g.len / 3
+        let lead = if g.len == 12 { 4u64 } else { 1u64 }
+        if g.len == 12 { for i in 0u64..12 { if all[i] != all[i / 4 * 4] { return true } } }
+        let _ = step
+        out.push("${all[0]} ${all[lead]} ${all[lead * 2]}")
+        return true
+    }
+    let count = all.len()
+    if count == 4 { if all[3] == all[1] { count = 3; if all[2] == all[0] { count = 2; if all[1] == all[0] { count = 1 } } } } else if count == 2 { if all[1] == all[0] { count = 1 } }
+    for i in 0u64..count { if i > 0 { out.push(" ") }; out.push(all[i]) }
+    true
+}
+
+/// Only the list of `transform`, without the other properties that move.
+fn Page.moves_of(p: Page, look: u32, w: f32, h: f32) -> looks.geom.Affine { p.move_list(p.own_of(look).moves, w, h) }
+
+/// Sizes and edges that count as they came out, not as they were written; `.None`: as written.
+fn Page.used(mut p: Page, n: u32, look: u32, prop: looks.css.Prop) -> Option<f32> needs { looks.letters.Letters } {
+    let side: u64 = match prop {
+        .Width | .Height => 0
+        .MarginTop | .PaddingTop | .Top => 0, .MarginRight | .PaddingRight | .Right => 1, .MarginBottom | .PaddingBottom | .Bottom => 2, .MarginLeft | .PaddingLeft | .Left => 3
+        _ => return .None
+    }
+    if p.display(look) == looks.css.NONE { return .None }
+    p.refresh()
+    let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+    if b == 0 { return .None }
+    let x = p.boxes[b.to_u64()]
+    let e = p.sides(x.look, x.room.whole_w)
+    let own = p.own_of(x.look)
+    match prop {
+        .Width => .Some(if own.border_box { x.w } else { std.f32.max(x.w - across(e), 0.0) })
+        .Height => .Some(if own.border_box { x.h } else { std.f32.max(x.h - along(e), 0.0) })
+        .PaddingTop | .PaddingRight | .PaddingBottom | .PaddingLeft => .Some(e.p[side])
+        .MarginTop | .MarginRight | .MarginBottom | .MarginLeft => {
+            // Free room at the sides went to these.
+            if own.margin[side].unit == .Auto && !x.is_out && x.up != 0 && (side == 1 || side == 3) && p.boxes[x.up.to_u64()].kind == .Block {
+                let up = p.boxes[x.up.to_u64()]
+                let u = p.sides(up.look, up.room.whole_w)
+                let left = std.f32.max(x.x - u.b[3] - u.p[3], 0.0)
+                return .Some(if side == 3 { left } else { std.f32.max(up.w - across(u) - left - x.w, 0.0) })
+            }
+            .Some(e.m[side])
+        }
+        _ => {
+            if !x.is_out || x.up == 0 { return .None }
+            let .Some(k) = p.box(n) else { return .None }
+            let hold = if k.parent != 0 { p.box(k.parent) ?? Sizes {} } else { Sizes { in_w: p.s.sheets.screen.w.to_f64(), in_h: p.s.sheets.screen.h.to_f64() } }
+            let v = match side { 0 => k.y - e.m[0].to_f64(), 3 => k.x - e.m[3].to_f64(), 1 => hold.in_w - k.x - k.w - e.m[1].to_f64(), _ => hold.in_h - k.y - k.h - e.m[2].to_f64() }
+            .Some(v.to_f32())
+        }
+    }
+}

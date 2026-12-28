@@ -1,0 +1,327 @@
+/// What scripts ask: shadow trees, states, selectors, scrolling, points, text and styles as text; several documents in one tree.
+namespace looks.ask_tests
+
+priv struct Small { p: looks.lay.Page, body: u32 }
+
+fn small(sheet: str) -> Small {
+    let t = looks.tree.Tree.new()
+    let html = t.element(.Html, "html")
+    let _ = t.put(looks.tree.PAGE, html, 0)
+    let body = t.element(.Html, "body")
+    let _ = t.put(html, body, 0)
+    let s = looks.css.Styles.new(looks.css.Screen { w: 800.0, h: 600.0 }, mut t)
+    let p = looks.lay.Page.new(move t, move s)
+    p.add_sheet(1, "body{margin:0}", "", 0)
+    p.add_sheet(2, sheet, "", 0)
+    Small { p, body }
+}
+
+/// A new element with a class and text in `up`.
+fn put(mut p: looks.lay.Page, up: u32, tag: str, class: str, text: str) -> u32 {
+    let n = p.t.element(.Html, tag)
+    if class.len > 0 { p.t.set_attr(n, "class", class) }
+    if text.len > 0 { let w = p.t.text(text); let _ = p.t.put(n, w, 0) }
+    let _ = p.put(up, n, 0)
+    n
+}
+
+fn place(mut p: looks.lay.Page, n: u32) -> str needs { looks.letters.Letters } {
+    match p.rect(n) { .Some(r) => "${r.x0.to_i32()} ${r.y0.to_i32()} ${r.w().to_i32()} ${r.h().to_i32()}", .None => "none" }
+}
+
+fn say(mut p: looks.lay.Page, n: u32, name: str) -> str needs { looks.letters.Letters } { let out = ""; if p.style_text(n, 0, name, mut out) { out } else { "?" } }
+
+fn fits(mut p: looks.lay.Page, n: u32, scope: u32, text: str) -> bool {
+    let s = looks.css.Selectors.of_script(text, false, mut p.t.atoms) catch { _ => return false }
+    let q = looks.css.Search {}
+    s.fits_alone(p.t, n, scope, mut q)
+}
+
+fn is_wrong(mut p: looks.lay.Page, text: str) -> bool { let _ = looks.css.Selectors.of_script(text, false, mut p.t.atoms) catch { _ => return true }; false }
+
+test "a shadow tree has its own rules" {
+    provide { looks.letters.Letters } {
+        let m = small("p{height:10px;margin:0}.x{height:20px}")
+        let host = put(mut m.p, m.body, "div", "h", "")
+        let light = put(mut m.p, host, "p", "x", "")
+        let lost = put(mut m.p, host, "p", "x", "")
+        m.p.t.set_attr(lost, "slot", "none")
+        let root = m.p.add_shadow(host, false)
+        assert root != 0
+        let inner = put(mut m.p, root, "p", "x", "")
+        let slot = put(mut m.p, root, "slot", "", "")
+        m.p.add_sheet(3, "p{margin:0}:host{padding-top:5px}:host(.h){padding-left:7px}:host(.no){padding-left:90px}.x{height:30px}::slotted(p){width:50px}::slotted(.no){width:60px}", "", 0)
+        m.p.set_sheets(looks.tree.PAGE, [1u32, 2][..])
+        m.p.set_sheets(root, [3u32][..])
+        assert place(mut m.p, inner) == "7 5 793 30"
+        // The rules of the page count for what stands in a slot; those of the shadow tree only by `::slotted`.
+        assert place(mut m.p, light) == "7 35 50 20"
+        assert place(mut m.p, lost) == "none"
+        assert m.p.t.slot(light) == slot
+        // The page wins over `:host`.
+        m.p.add_sheet(2, "p{height:10px;margin:0}.x{height:20px}.h{padding-top:1px}", "", 0)
+        assert place(mut m.p, inner) == "7 1 793 30"
+        // The root can leave its host and come back.
+        m.p.part_shadow(host)
+        assert place(mut m.p, inner) == "none"
+        assert place(mut m.p, light) == "0 1 800 20"
+        assert m.p.t.slot(light) == 0
+        assert !m.p.join_shadow(inner, root, false)
+        assert m.p.join_shadow(host, root, false)
+        assert !m.p.join_shadow(host, root, false)
+        assert place(mut m.p, inner) == "7 1 793 30"
+        assert place(mut m.p, light) == "7 31 50 20"
+        m.p.free(host)
+        assert place(mut m.p, m.body) == "0 0 800 0"
+    }
+}
+
+test "states" {
+    provide { looks.letters.Letters } {
+        let m = small("p{height:1px;margin:0}p:hover{height:2px}div:focus-within p{width:9px}p:checked{height:4px}a:active+p{height:8px}")
+        let d = put(mut m.p, m.body, "div", "", "")
+        let a = put(mut m.p, d, "a", "", "")
+        let n = put(mut m.p, d, "p", "", "")
+        assert place(mut m.p, n) == "0 0 800 1"
+        m.p.set_state(n, looks.tree.HOVER)
+        assert place(mut m.p, n) == "0 0 800 2"
+        m.p.set_state(d, looks.tree.FOCUS_IN)
+        assert place(mut m.p, n) == "0 0 9 2"
+        m.p.set_state(n, looks.tree.CHECKED)
+        assert place(mut m.p, n) == "0 0 9 4"
+        m.p.set_state(a, looks.tree.ACTIVE)
+        assert place(mut m.p, n) == "0 0 9 8"
+        m.p.set_state(a, 0)
+        m.p.set_state(n, 0)
+        assert place(mut m.p, n) == "0 0 9 1"
+    }
+}
+
+test "selectors of scripts" {
+    provide { looks.letters.Letters } {
+        let m = small("")
+        let d = put(mut m.p, m.body, "div", "a b", "")
+        let n = put(mut m.p, d, "p", "c", "x")
+        assert fits(mut m.p, n, 0, "div.a > p.c")
+        assert fits(mut m.p, n, 0, "i, .b p:first-child")
+        assert !fits(mut m.p, n, 0, ".C")
+        assert fits(mut m.p, n, d, ":scope > p")
+        assert !fits(mut m.p, n, m.body, ":scope > p")
+        assert fits(mut m.p, m.body, 0, ":scope > body")
+        assert fits(mut m.p, d, 0, "div:has(> .c)")
+        assert !fits(mut m.p, n, 0, "p::before")
+        assert is_wrong(mut m.p, "")
+        assert is_wrong(mut m.p, "p,")
+        assert is_wrong(mut m.p, "p:nonsense")
+        assert is_wrong(mut m.p, "p > > i")
+        assert is_wrong(mut m.p, "p]")
+        assert !is_wrong(mut m.p, "p:hover, input:checked, :is(a, b)")
+    }
+}
+
+test "scrolling and points" {
+    provide { looks.letters.Letters } {
+        let m = small(".s{width:100px;height:50px;overflow:auto;position:relative}.t{height:200px}.b{height:30px}.f{position:fixed;top:0;left:200px;width:10px;height:10px}.n{pointer-events:none;position:absolute;top:0;left:0;width:10px;height:10px}.l{height:2000px}")
+        let s = put(mut m.p, m.body, "div", "s", "")
+        let t = put(mut m.p, s, "div", "t", "")
+        let b = put(mut m.p, s, "div", "b", "")
+        let f = put(mut m.p, m.body, "div", "f", "")
+        let n = put(mut m.p, m.body, "div", "n", "")
+        let l = put(mut m.p, m.body, "div", "l", "")
+        let k = m.p.scroll(s)
+        assert k.w == 100.0 && k.h == 230.0 && k.y == 0.0
+        assert m.p.at(5.0, 40.0) == t
+        assert m.p.set_scroll(s, 10.0, 170.0) == (0.0, 170.0)
+        assert place(mut m.p, t) == "0 -170 100 200"
+        assert m.p.at(5.0, 40.0) == b
+        assert m.p.at(5.0, 5.0) == t
+        assert m.p.set_scroll(s, 0.0, 9999.0) == (0.0, 180.0)
+        // Below the box its content is cut off.
+        assert m.p.at(5.0, 55.0) == l
+        assert m.p.at(205.0, 5.0) == f
+        let root = m.p.t.node(looks.tree.PAGE).first
+        assert m.p.set_scroll(root, 0.0, 100.0) == (0.0, 100.0)
+        assert place(mut m.p, l) == "0 -50 800 2000"
+        assert place(mut m.p, f) == "200 0 10 10"
+        assert m.p.at(-1.0, 5.0) == 0
+        let x = m.p.box(b) ?? looks.lay.Sizes {}
+        assert x.y == 200.0 && x.parent == s && x.h == 30.0
+        assert n != 0
+    }
+}
+
+test "turns do not change what offset and client give" {
+    provide { looks.letters.Letters } {
+        let m = small(".t{width:100px;height:50px;border:5px solid;transform:scale(3) rotate(10deg)}.i{width:20px;height:10px;transform:scale(2)}")
+        let t = put(mut m.p, m.body, "div", "t", "")
+        let i = put(mut m.p, t, "div", "i", "")
+        let x = m.p.box(t) ?? looks.lay.Sizes {}
+        assert x.w == 110.0 && x.h == 60.0 && x.in_w == 100.0 && x.in_h == 50.0
+        let y = m.p.box(i) ?? looks.lay.Sizes {}
+        assert y.w == 20.0 && y.h == 10.0
+        // What is seen has the turn in it.
+        assert (m.p.rect(t) ?? looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0)).w() > 300.0
+    }
+}
+
+test "text as it is shown" {
+    provide { looks.letters.Letters } {
+        let m = small(".no{display:none}.up{text-transform:uppercase}")
+        let _ = put(mut m.p, m.body, "p", "", "  one\n two ")
+        let _ = put(mut m.p, m.body, "p", "no", "hidden")
+        let d = put(mut m.p, m.body, "div", "up", "three")
+        let _ = put(mut m.p, d, "b", "", " four")
+        let _ = put(mut m.p, d, "br", "", "")
+        let _ = put(mut m.p, d, "i", "", "five ")
+        let out: Vec<u8> = []
+        m.p.shown_text(m.body, mut out)
+        assert std.text.from_utf8_lossy(out.view_of()) == "one two\n\nTHREE FOUR\nFIVE"
+    }
+}
+
+test "styles as text" {
+    provide { looks.letters.Letters } {
+        let m = small("div{--a: 1px ;color:red;margin:1px 2px;padding:3px;width:50%;border:1px solid blue;transform:translate(50%,10px)}.no{display:none}")
+        let d = put(mut m.p, m.body, "div", "", "")
+        assert say(mut m.p, d, "color") == "rgb(255, 0, 0)"
+        assert say(mut m.p, d, "width") == "400px"
+        assert say(mut m.p, d, "margin") == "1px 2px"
+        assert say(mut m.p, d, "padding") == "3px"
+        assert say(mut m.p, d, "border-top") == "1px solid rgb(0, 0, 255)"
+        assert say(mut m.p, d, "--a") == "1px"
+        assert say(mut m.p, d, "transform") == "matrix(1, 0, 0, 1, 204, 10)"
+        assert say(mut m.p, d, "nonsense") == "?"
+        let n = put(mut m.p, m.body, "div", "no", "")
+        let i = put(mut m.p, n, "div", "", "")
+        assert say(mut m.p, i, "display") == "block"
+        assert say(mut m.p, i, "width") == "50%"
+    }
+}
+
+test "pictures by node" {
+    provide { looks.letters.Letters } {
+        let m = small("img{display:block}")
+        let n = put(mut m.p, m.body, "img", "", "")
+        m.p.set_picture(n, 2, 1, [0xFF0000FFu32, 0xFF00FF00][..])
+        assert place(mut m.p, n) == "0 0 2 1"
+        let d = looks.lay.Draw {}
+        m.p.draw(mut d, 4, 2, 0.0, 0.0)
+        let points: Vec<u32> = Vec.filled(8, 0)
+        let b = looks.band.Brush {}
+        let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+        assert points[0] == 0xFF0000FF
+        assert points[1] == 0xFF00FF00
+        assert points[2] == 0xFFFFFFFF
+        // A size and points that do not fit show nothing.
+        m.p.set_picture(n, 4000000000, 4000000000, [1u32][..])
+        m.p.refresh()
+    }
+}
+
+test "several documents in one tree" {
+    provide { looks.letters.Letters } {
+        let m = small("p{height:10px}")
+        let a = put(mut m.p, m.body, "p", "", "")
+        let w = looks.lay.Pages.new(move m.p)
+        let root = w.now.t.top()
+        w.now.t.set_quirks(root, true)
+        assert w.open(root, looks.css.Screen { w: 0.0, h: 0.0 })
+        assert !w.open(root, looks.css.Screen {})
+        assert w.turn_to(root)
+        w.now.add_sheet(1, "P{height:20px}.X{width:5px}", "", 0)
+        let html = w.now.t.element(.Html, "html")
+        let _ = w.now.t.put(root, html, 0)
+        let b = put(mut w.now, html, "p", "x", "")
+        assert w.now.t.quirks_of(root)
+        assert w.now.rect(b) is .Some(_)
+        assert say(mut w.now, b, "height") == "20px"
+        assert say(mut w.now, b, "width") == "5px"
+        w.now.set_window(300.0, 200.0)
+        assert w.turn_to(looks.tree.PAGE)
+        assert say(mut w.now, a, "height") == "10px"
+        assert say(mut w.now, b, "height") == "?"
+        assert w.close(root)
+        assert !w.turn_to(root)
+        assert !w.close(looks.tree.PAGE)
+        w.now.t.free(root)
+        assert place(mut w.now, a) == "0 16 800 10"
+    }
+}
+
+test "frames are drawn into the page around" {
+    provide { looks.letters.Letters } {
+        let m = small("iframe{display:block;border:1px solid red;width:3px;height:2px}")
+        let f = put(mut m.p, m.body, "iframe", "", "")
+        let w = looks.lay.Pages.new(move m.p)
+        let root = w.now.t.top()
+        assert w.open(root, looks.css.Screen { w: 0.0, h: 0.0 })
+        assert w.turn_to(root)
+        w.now.add_sheet(1, "html{background:#00f}", "", 0)
+        let html = w.now.t.element(.Html, "html")
+        let _ = w.now.t.put(root, html, 0)
+        assert w.turn_to(looks.tree.PAGE)
+        w.set_frame(f, root)
+        let d = looks.lay.Draw {}
+        let b = looks.band.Brush {}
+        w.draw(mut d, mut b, 6, 5, 0.0, 0.0)
+        let points: Vec<u32> = Vec.filled(30, 0)
+        let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+        assert points[0] == 0xFF0000FF
+        assert points[7] == 0xFFFF0000
+        assert points[15] == 0xFFFF0000
+        assert points[5] == 0xFFFFFFFF
+        // A frame that shows its own document ends as well.
+        w.set_frame(f, looks.tree.PAGE)
+        w.draw(mut d, mut b, 6, 5, 0.0, 0.0)
+    }
+}
+
+test "a ring among the nodes stops and does not run on" {
+    // `put` refuses rings, also those through a shadow tree.
+    let t = looks.tree.Tree.new()
+    let a = t.element(.Html, "div")
+    let b = t.element(.Html, "div")
+    assert t.put(looks.tree.PAGE, a, 0)
+    assert t.put(a, b, 0)
+    assert !t.put(b, a, 0)
+    assert !t.put(a, a, 0)
+    let root = t.add_shadow(b, false)
+    assert !t.put(root, b, 0)
+    assert !t.put(root, a, 0)
+}
+
+test "a sheet goes and styles are asked before a new order is named" {
+    provide { looks.letters.Letters } {
+        let m = small("b{color:red}")
+        m.p.add_sheet(3, "i{height:1px}i{height:2px}i{height:3px}", "", 0)
+        m.p.add_sheet(4, "div{height:4px}p{height:5px}", "", 0)
+        m.p.s.sheets.set_order(looks.tree.PAGE, [1, 2, 3, 4])
+        let n = put(mut m.p, m.body, "div", "", "")
+        assert place(mut m.p, n) == "0 0 800 4"
+        m.p.s.sheets.drop(3)
+        m.p.renew_all()
+        assert place(mut m.p, n) == "0 0 800 4"
+    }
+}
+
+test "places of letters: one frame for each line" {
+    provide { looks.letters.Letters } {
+        let m = small("p{margin:0;font:10px Courier;width:36px}")
+        let n = put(mut m.p, m.body, "p", "", " one two")
+        let w = m.p.t.node(n).first
+        let all: Vec<looks.geom.Rect> = []
+        m.p.text_rects(w, 0, 8, mut all)
+        assert all.len() == 2
+        assert all[0].x0 == 0.0 && all[1].x0 == 0.0 && all[1].y0 > all[0].y0
+        assert std.f32.abs(all[0].w() - 18.0) < 0.1
+        all.clear()
+        m.p.text_rects(w, 2, 2, mut all)
+        assert all.len() == 1 && all[0].w() == 0.0 && std.f32.abs(all[0].x0 - 6.0) < 0.1
+        all.clear()
+        m.p.text_rects(w, 5, 3, mut all)
+        m.p.text_rects(w, 0, 99, mut all)
+        m.p.text_rects(n, 0, 0, mut all)
+        m.p.text_rects(9999, 0, 0, mut all)
+        assert all.len() == 0
+    }
+}

@@ -1,0 +1,76 @@
+/// owl: a parsed document as whoever builds another tree from it reads it, see `grow.blood`.
+namespace marrow
+
+/// Nodes in one page. Pages of strangers can have as many as they like.
+pub const MOST_NODES: u64 = 1_000_000
+
+/// Adds valid UTF-8 as UTF-16.
+pub fn push_wide(mut out: Vec<u16>, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len {
+        let c = s[i].to_u32()
+        if c < 0x80 {
+            out.push(c.to_u16())
+            i += 1
+        } else if c < 0xE0 {
+            out.push((((c & 0x1F) << 6) | (s[i + 1].to_u32() & 0x3F)).to_u16())
+            i += 2
+        } else if c < 0xF0 {
+            out.push((((c & 0x0F) << 12) | ((s[i + 1].to_u32() & 0x3F) << 6) | (s[i + 2].to_u32() & 0x3F)).to_u16())
+            i += 3
+        } else {
+            let x = (((c & 0x07) << 18) | ((s[i + 1].to_u32() & 0x3F) << 12) | ((s[i + 2].to_u32() & 0x3F) << 6) | (s[i + 3].to_u32() & 0x3F)) - 0x10000
+            out.push((0xD800 + (x >> 10)).to_u16())
+            out.push((0xDC00 + (x & 0x3FF)).to_u16())
+            i += 4
+        }
+    }
+}
+
+/// A node with all that is needed to go on from it. Numbers of names are those of this document.
+@derive(Copy)
+pub struct Look {
+    pub kind: NodeKind
+    pub ns: Ns
+    pub name: u32
+    /// Its attributes, for `Document.attr_of`.
+    pub from: u64
+    pub count: u64
+    /// Of a template: what is in it. Of that: the template.
+    pub extra: u32
+    pub first: u32
+    pub next: u32
+    pub parent: u32
+}
+pub fn Document.look(d: Document, n: u32) -> Look {
+    let x = dm_node(d, n)
+    let is = x.kind == .Element
+    Look { kind: x.kind, ns: x.ns, name: x.name, from: x.a.to_u64(), count: if is { x.b.to_u64() } else { 0 }, extra: if x.kind == .Doctype { 0 } else { x.extra }, first: x.first, next: x.next, parent: x.parent }
+}
+/// The number of the name of an attribute, and its value.
+pub fn Document.attr_of(d: Document, i: u64) -> (u32, [u8]) { (d.st.attrs[i].name, dm_attr_value(d, i)) }
+/// Names of attributes come with their prefix, such as `xlink:href`.
+pub fn Document.push_name(d: Document, name: u32, mut out: Vec<u8>) { nm_push_to(d.st.names, name, mut out) }
+
+/// What stands in an element, for `innerHTML`: the document and the node that has it. `context`: `h:div`, `s:svg` or `m:math`.
+pub fn inside_of(html: [u8], context: str, scripts: bool, quirks: bool) -> (Document, u32) {
+    let t = Tree { d: Document.new() }
+    tb_configure(mut t, Options { scripting: scripts })
+    tb_reserve(mut t, html.len)
+    if quirks { t.d.quirks_mode = .Yes }
+    let ns: Ns = if context.starts_with("s:") { .Svg } else if context.starts_with("m:") { .MathMl } else { .Html }
+    let b: [u8] = context
+    let atom = nm_intern(mut t.d.st.names, b[std.num.min(2u64, b.len)..])
+    let element = dm_new_element(mut t.d, atom, ns, 0, 0)
+    let root = tb_fragment(mut t, element, html)
+    dm_link(mut t.d, DOC, root, 0)
+    let Tree { d, .. } = move t
+    (d, root)
+}
+/// The same for a whole page.
+pub fn whole(move html: Vec<u8>, scripts: bool) -> (Document, u32) {
+    let l = Live.new(html, Options { scripting: scripts })
+    html = []
+    while l.run() != 0 {}
+    (l.finish(), DOC)
+}

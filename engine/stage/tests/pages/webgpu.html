@@ -1,0 +1,94 @@
+<canvas id="c" width="256" height="256"></canvas>
+<script src="check.js"></script>
+<script type="module">
+const a = await navigator.gpu.requestAdapter(), d = await a.requestDevice(), c = document.getElementById('c').getContext('webgpu'), format = navigator.gpu.getPreferredCanvasFormat();
+c.configure({ device: d, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+const m = d.createShaderModule({ code: `struct V { @builtin(position) p: vec4f, @location(0) c: vec3f }
+@vertex fn v(@builtin(vertex_index) i: u32) -> V { let p = array(vec2f(-.8,-.8), vec2f(.8,-.8), vec2f(0,.8)); let c = array(vec3f(1,0,0), vec3f(0,1,0), vec3f(0,0,1)); return V(vec4f(p[i],0,1), c[i]); }
+@fragment fn f(v: V) -> @location(0) vec4f { return vec4f(v.c, 1); }` });
+const pipe = (count) => d.createRenderPipeline({ layout: 'auto', vertex: { module: m }, fragment: { module: m, targets: [{ format }] }, multisample: { count } });
+const read = async (t, x, y) => {
+  const b = d.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), e = d.createCommandEncoder(); e.copyTextureToBuffer({ texture: t, origin: [x, y] }, { buffer: b, bytesPerRow: 256 }, [1, 1]);
+  d.queue.submit([e.finish()]); await b.mapAsync(GPUMapMode.READ); const [z, g, r, w] = new Uint8Array(b.getMappedRange()); return [r, g, z, w];
+};
+const e = d.createCommandEncoder(), p = e.beginRenderPass({ colorAttachments: [{ view: c.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [.1, .2, .3, 1] }] });
+p.setPipeline(pipe(1)); p.draw(3); p.end(); d.queue.submit([e.finish()]);
+same('corner', await read(c.getCurrentTexture(), 2, 2), [26, 51, 77, 255]);
+// Errors come back to the page
+d.pushErrorScope('validation'); d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.STORAGE }); check('a wrong buffer', (await d.popErrorScope()) instanceof GPUValidationError);
+d.pushErrorScope('validation'); d.createShaderModule({ code: 'this is no shader' }); check('a wrong shader', (await d.popErrorScope()) instanceof GPUValidationError);
+d.pushErrorScope('validation'); { const e = d.createCommandEncoder(), b = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }), z = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST }); e.copyBufferToBuffer(b, 8, z, 0, 16); const f = e.finish(); d.queue.submit([f]); } check('a copy past the end', (await d.popErrorScope()) instanceof GPUValidationError);
+// A second device lives beside the first
+const d2 = await (await navigator.gpu.requestAdapter()).requestDevice(), b2 = d2.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ, mappedAtCreation: true }); new Uint32Array(b2.getMappedRange())[0] = 7; b2.unmap(); await b2.mapAsync(GPUMapMode.READ); same('a second device', new Uint32Array(b2.getMappedRange())[0], 7);
+
+// ---- What is drawn with several samples. Its memory may be saved, but only where nobody can see it (see lean.rs).
+const many = (usage, f = format) => d.createTexture({ size: [64, 64], format: f, sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage });
+const flat = () => d.createTexture({ size: [64, 64], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+const four = pipe(4);
+const pass = (e, t, to, loadOp, draw, storeOp = 'store') => { const p = e.beginRenderPass({ colorAttachments: [{ view: t.createView(), resolveTarget: to?.createView(), loadOp, storeOp, clearValue: [1, 0, 0, 1] }] }); if (draw) { p.setPipeline(four); p.draw(3); } p.end(); };
+const once = (f) => { const e = d.createCommandEncoder(); f(e); d.queue.submit([e.finish()]); };
+{
+  const t = many(0), a = flat(), b = flat();
+  once((e) => pass(e, t, a, 'clear', false)); same('cleared and resolved', await read(a, 5, 5), [255, 0, 0, 255]);
+  once((e) => pass(e, t, b, 'load', false)); same('stored in one submission, loaded in the next', await read(b, 5, 5), [255, 0, 0, 255]);
+  once((e) => pass(e, t, b, 'load', true)); same('drawn over what was loaded', await read(b, 2, 2), [255, 0, 0, 255]);
+  once((e) => pass(e, t, b, 'load', false)); same('and loaded once more', [await read(b, 2, 2), (await read(b, 32, 40))[0] !== 255], [[255, 0, 0, 255], true]);
+}
+{
+  const t = many(0), a = flat(), b = flat();
+  for (let i = 0; i < 5; i++) once((e) => pass(e, t, a, 'clear', true));
+  once((e) => pass(e, t, b, 'load', false)); same('loaded after many pictures', await read(b, 5, 5), [255, 0, 0, 255]); same('with the drawing in it', await read(b, 32, 40), await read(a, 32, 40));
+}
+{
+  const t = many(0), a = flat(), b = flat();
+  once((e) => { pass(e, t, a, 'clear', true); pass(e, t, b, 'load', false); }); same('loaded in the same submission', await read(b, 32, 40), await read(a, 32, 40));
+}
+{
+  const t = many(0), a = flat(), b = flat();
+  once((e) => pass(e, t, a, 'clear', true, 'discard')); once((e) => pass(e, t, b, 'load', false)); same('loaded after it was thrown away: empty', await read(b, 5, 5), [0, 0, 0, 0]);
+}
+{
+  const t = many(GPUTextureUsage.TEXTURE_BINDING), a = flat(), b = flat();
+  once((e) => pass(e, t, a, 'clear', true));
+  const s = d.createShaderModule({ code: '@group(0) @binding(0) var t: texture_multisampled_2d<f32>; @vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i&1u)*4-1, f32(i>>1u)*4-1, 0, 1); } @fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f { return textureLoad(t, vec2u(p.xy), 0); }' });
+  const q = d.createRenderPipeline({ layout: 'auto', vertex: { module: s }, fragment: { module: s, targets: [{ format }] } }), g = d.createBindGroup({ layout: q.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.createView() }] });
+  once((e) => { const p = e.beginRenderPass({ colorAttachments: [{ view: b.createView(), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(q); p.setBindGroup(0, g); p.draw(3); p.end(); }); same('sampled later', await read(b, 32, 40), await read(a, 32, 40));
+}
+{
+  const t = many(GPUTextureUsage.COPY_SRC), u = many(GPUTextureUsage.COPY_DST), a = flat(), b = flat();
+  once((e) => pass(e, t, a, 'clear', true)); once((e) => e.copyTextureToTexture({ texture: t }, { texture: u }, [64, 64])); once((e) => pass(e, u, b, 'load', false)); same('copied later', await read(b, 32, 40), await read(a, 32, 40));
+}
+{
+  // Depth with several samples: kept from one submission to the next
+  const z = d.createTexture({ size: [64, 64], format: 'depth24plus', sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT }), t = many(0), a = flat();
+  const deep = d.createRenderPipeline({ layout: 'auto', vertex: { module: m }, fragment: { module: m, targets: [{ format }] }, multisample: { count: 4 }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } });
+  const go = (depth, load) => once((e) => { const p = e.beginRenderPass({ colorAttachments: [{ view: t.createView(), resolveTarget: a.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 1] }], depthStencilAttachment: { view: z.createView(), depthLoadOp: load, depthClearValue: depth, depthStoreOp: 'store' } }); p.setPipeline(deep); p.draw(3); p.end(); });
+  go(1, 'clear'); const near = await read(a, 32, 40); check('drawn', near[0] !== 255); go(0, 'load'); same('the same depth again: nothing is nearer', await read(a, 32, 40), [255, 255, 255, 255]);
+}
+{
+  // Small writes wait in a list, long lists go to another thread: order, bits and errors must stay right.
+  const U = GPUBufferUsage, b = d.createBuffer({ size: 256, usage: U.COPY_DST | U.COPY_SRC }), big = d.createBuffer({ size: 1 << 20, usage: U.COPY_DST | U.COPY_SRC }), r = () => d.createBuffer({ size: 256, usage: U.COPY_DST | U.MAP_READ });
+  const look = async (x) => { await x.mapAsync(GPUMapMode.READ); const a = new Uint32Array(x.getMappedRange().slice(0)); x.unmap(); return a; };
+  const copy = (to) => { const e = d.createCommandEncoder(); e.copyBufferToBuffer(b, 0, to, 0, 256); return e.finish(); };
+  const odd = new Float32Array(2); new Uint32Array(odd.buffer).set([0x7fa12345, 0xffc00001]); d.queue.writeBuffer(b, 0, odd); d.queue.writeBuffer(b, 8, new Uint32Array([1, 2, 3, 4]), 1, 2); d.queue.writeBuffer(b, 16, new Uint8Array([9, 0, 0, 0]));
+  const x = r(), y = r(), c1 = copy(x); d.queue.submit([c1]);
+  for (let i = 1; i <= 20000; i++) d.queue.writeBuffer(b, 4 * (i % 64), new Uint32Array([i])); d.queue.writeBuffer(big, 0, new Uint8Array(1 << 20)); d.queue.writeBuffer(b, 0, new Float32Array([1])); d.queue.submit([copy(y)]);
+  const p = await look(x), q = await look(y); same('bits of numbers that are none', [...p.slice(0, 5)], [0x7fa12345, 0xffc00001, 2, 3, 9]); check('the last write counts', q[0] === 0x3f800000 && q[1] === 19969 && q[32] === 20000 && q[63] === 19967);
+  const fault = async (f) => { d.pushErrorScope('validation'); f(); return (await d.popErrorScope()) instanceof GPUValidationError; };
+  check('sent twice', await fault(() => d.queue.submit([c1]))); check('a write after the end', await fault(() => d.queue.writeBuffer(b, 252, new Uint32Array(2)))); check('no fault', !(await fault(() => { for (let i = 0; i < 20000; i++) d.queue.writeBuffer(b, 0, new Uint32Array([i])); })));
+  const gone = d.createBuffer({ size: 16, usage: U.COPY_DST }); d.queue.writeBuffer(gone, 0, new Uint32Array([1])); gone.destroy(); check('written, then destroyed', !(await fault(() => d.queue.submit([]))));
+  let heard = 0; d.onuncapturederror = (e) => { heard++; e.preventDefault(); }; for (let i = 0; i < 6000; i++) d.queue.writeBuffer(b, 0, new Uint32Array([i])); d.queue.writeBuffer(b, 252, new Uint32Array(2)); d.queue.submit([]); await d.queue.onSubmittedWorkDone(); await new Promise((r) => setTimeout(r, 20)); same('told once', heard, 1); d.onuncapturederror = null;
+}
+{
+  // The same description gives the same view, but an error is told every time.
+  const t = flat(), said = []; for (let i = 0; i < 3; i++) { d.pushErrorScope('validation'); t.createView({ baseMipLevel: 7 }); said.push((await d.popErrorScope()) instanceof GPUValidationError); }
+  same('a wrong view, three times', said, [true, true, true]); const a = t.createView({ label: 'a' }), b = t.createView({ label: 'b' }); check('two objects with their labels', a !== b && a.label === 'a' && b.label === 'b' && b instanceof GPUTextureView);
+}
+{ // wgpu gives up the device when too many passes wait. Only the list may be lost.
+  const many = (n) => { const e = d.createCommandEncoder(); for (let i = 0; i < n; i++) e.beginComputePass().end(); return e.finish(); };
+  d.pushErrorScope('out-of-memory'); many(2500); check('too many passes in one list', (await d.popErrorScope()) instanceof GPUOutOfMemoryError);
+  d.pushErrorScope('validation'); d.queue.submit([many(300), many(300)]); check('many passes', (await d.popErrorScope()) === null); check('the device is still there', (await Promise.race([d.lost, d.queue.onSubmittedWorkDone()])) === undefined);
+  d.pushErrorScope('validation'); d.pushErrorScope('internal'); // left open: the end of the page must not mind
+}
+end();
+</script>

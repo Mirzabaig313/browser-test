@@ -1,0 +1,124 @@
+/// Finished points: pictures and layers. A point is one number with red in its lowest byte and the cover in
+/// its highest. Colours are multiplied with their cover, in the numbers of sRGB, as CSS mixes them.
+namespace looks.pixels
+
+/// No picture has more points.
+pub const MOST_POINTS: u64 = 67108864
+
+/// Makes a list `n` long and sets all of it to `x`; its memory is used again.
+pub fn sized<T: std.Copy>(mut v: Vec<T>, n: u64, x: T) {
+    v.truncate(n)
+    std.slice.fill(mut v.view_of_mut(), x)
+    v.reserve(n - v.len())
+    while v.len() < n { v.push(x.clone()) }
+}
+
+/// All four parts of a point times `k` of 255, rounded.
+@inline(always) @overflow(wrap)
+pub fn fade(p: u32, k: u32) -> u32 {
+    let a = (p & 0xff00ff) * k + 0x800080
+    let b = ((p >> 8) & 0xff00ff) * k + 0x800080
+    (((a + ((a >> 8) & 0xff00ff)) >> 8) & 0xff00ff) | ((b + ((b >> 8) & 0xff00ff)) & 0xff00ff00)
+}
+
+/// A colour between two, `k` from 0 to 256.
+@inline(always) @overflow(wrap)
+pub fn between(a: u32, b: u32, k: u32) -> u32 {
+    let p = ((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k + 0x800080) >> 8
+    let q = ((a >> 8) & 0xff00ff) * (256 - k) + ((b >> 8) & 0xff00ff) * k + 0x800080
+    (p & 0xff00ff) | (q & 0xff00ff00)
+}
+
+/// `s` over `d`. No part of `s` may be more than its cover.
+@inline(always) @overflow(wrap)
+pub fn over(d: u32, s: u32) -> u32 { s + fade(d, 255 - (s >> 24)) }
+
+/// `s` over `d`, also when a colour is more than its cover, as scripts can make it in a canvas of WebGL: then it adds light, up to full.
+@inline(always) @overflow(wrap)
+pub fn over_bright(d: u32, s: u32) -> u32 {
+    let f = fade(d, 255 - (s >> 24))
+    let p = (s & 0xff00ff) + (f & 0xff00ff)
+    let q = ((s >> 8) & 0xff00ff) + ((f >> 8) & 0xff00ff)
+    ((p | ((p & 0x1000100) - ((p >> 8) & 0x10001))) & 0xff00ff) | (((q | ((q & 0x1000100) - ((q >> 8) & 0x10001))) & 0xff00ff) << 8)
+}
+
+/// Red, green, blue and cover, as CSS writes them: not multiplied.
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 255 }
+
+pub fn Color.point(c: Color) -> u32 { fade(c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | 0xff000000, c.a.to_u32()) }
+
+/// A picture with its colours multiplied by their cover.
+pub struct Pixels { pub w: u64, pub h: u64, pub data: Vec<u32>, pub is_opaque: bool }
+
+/// From RGBA bytes; `multiply` for ordinary ones, not for those of a canvas. None if they do not fit the size.
+pub fn Pixels.from_bytes(w: u64, h: u64, rgba: [u8], multiply: bool) -> Option<Pixels> {
+    if w == 0 || h == 0 || w > MOST_POINTS || h > MOST_POINTS || w * h > MOST_POINTS || rgba.len() != w * h * 4 { return .None }
+    let data: Vec<u32> = Vec.with_capacity(w * h)
+    let least: u32 = 255
+    for i in 0..w * h {
+        let (r, g, b, a) = (rgba[i * 4].to_u32(), rgba[i * 4 + 1].to_u32(), rgba[i * 4 + 2].to_u32(), rgba[i * 4 + 3].to_u32())
+        least = std.num.min(least, a)
+        data.push(if multiply { fade(r | g << 8 | b << 16 | 0xff000000, a) } else { r | g << 8 | b << 16 | a << 24 })
+    }
+    .Some(Pixels { w, h, data, is_opaque: least == 255 })
+}
+
+/// Which old points a new one covers: the first, and how much of each, in 4096 parts.
+priv struct Spans { first: Vec<u64> = [], start: Vec<u64> = [], share: Vec<u32> = [] }
+
+priv fn spans(from: u64, to: u64) -> Spans {
+    let s = Spans {}
+    let k = from.to_f64() / to.to_f64()
+    for i in 0..to {
+        let (a, b) = (i.to_f64() * k, std.f64.min((i + 1).to_f64() * k, from.to_f64()))
+        let first = std.num.min(a.to_u64(), from - 1)
+        let end = std.num.clamp(std.f64.ceil(b).to_u64(), first + 1, from)
+        s.first.push(first)
+        s.start.push(s.share.len())
+        for c in first..end {
+            let part = std.f64.max(std.f64.min(b, c.to_f64() + 1.0) - std.f64.max(a, c.to_f64()), 0.0) / k
+            s.share.push((part * 4096.0 + 0.5).to_u32())
+        }
+    }
+    s.start.push(s.share.len())
+    s
+}
+
+/// Made smaller; each new point is the middle of the old ones that it covers.
+pub fn Pixels.smaller(p: Pixels, want_w: u64, want_h: u64) -> Pixels {
+    let (w, h) = (std.num.clamp(want_w, 1, p.w), std.num.clamp(want_h, 1, p.h))
+    let (across, down) = (spans(p.w, w), spans(p.h, h))
+    let data: Vec<u32> = Vec.with_capacity(w * h)
+    // The four parts of each column, added up over the rows of one new row.
+    let sums: Vec<u32> = Vec.filled(p.w * 4, 0)
+    for y in 0..h {
+        sized(mut sums, p.w * 4, 0)
+        for n in down.start[y]..down.start[y + 1] {
+            let k = down.share[n]
+            let row = down.first[y] + n - down.start[y]
+            let from = p.data.view_of()[row * p.w..row * p.w + p.w]
+            for x in 0..from.len() {
+                let v = from[x]
+                sums[x * 4] += (v & 255) * k
+                sums[x * 4 + 1] += ((v >> 8) & 255) * k
+                sums[x * 4 + 2] += ((v >> 16) & 255) * k
+                sums[x * 4 + 3] += (v >> 24) * k
+            }
+        }
+        for x in 0..w {
+            let (r, g, b, a) = (8388608u64, 8388608u64, 8388608u64, 8388608u64)
+            for n in across.start[x]..across.start[x + 1] {
+                let k = across.share[n].to_u64()
+                let at = (across.first[x] + n - across.start[x]) * 4
+                r += sums[at].to_u64() * k
+                g += sums[at + 1].to_u64() * k
+                b += sums[at + 2].to_u64() * k
+                a += sums[at + 3].to_u64() * k
+            }
+            let a = std.num.min(a >> 24, 255)
+            data.push((std.num.min(r >> 24, 255) | std.num.min(g >> 24, 255) << 8 | std.num.min(b >> 24, 255) << 16 | a << 24).to_u32())
+        }
+    }
+    Pixels { w, h, data, is_opaque: p.is_opaque }
+}

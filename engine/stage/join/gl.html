@@ -1,0 +1,5 @@
+<!DOCTYPE html><canvas id=c width=200 height=120></canvas><script>
+const g = document.getElementById('c').getContext('webgl2', { preserveDrawingBuffer: true }); const p = g.createProgram(); for (const [k, t] of [[g.VERTEX_SHADER, '#version 300 es\nin vec2 a; out vec3 v; void main() { gl_Position = vec4(a, 0, 1); v = vec3(a * .5 + .5, .5); }'], [g.FRAGMENT_SHADER, '#version 300 es\nprecision highp float; in vec3 v; out vec4 o; void main() { o = vec4(v, 1); }']]) { const s = g.createShader(k); g.shaderSource(s, t); g.compileShader(s); g.attachShader(p, s); }
+g.linkProgram(p); g.useProgram(p); g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-.8, -.8, .8, -.8, 0, .8]), g.STATIC_DRAW); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0); g.clearColor(.1, .1, .1, 1); g.clear(g.COLOR_BUFFER_BIT); g.drawArrays(g.TRIANGLES, 0, 3);
+const b = new Uint8Array(4); g.readPixels(100, 50, 1, 1, g.RGBA, g.UNSIGNED_BYTE, b); document.title = 'gl ' + [...b]; globalThis.done = true;
+</script>

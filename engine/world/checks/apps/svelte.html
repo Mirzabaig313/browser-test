@@ -1,0 +1,19 @@
+<!doctype html><title>Svelte</title><div id="root"></div><script type="importmap">{"imports": {"svelte/internal/disclose-version": "/fw/svelte/src/runtime/internal/disclose-version/index.js", "svelte/internal": "/fw/svelte/src/runtime/internal/index.js", "svelte": "/fw/svelte/src/runtime/index.js"}}</script>
+<script src="/fw/svelte-compiler.js"></script>
+<script type="text/plain" id="source">
+<script>
+  import { onMount } from 'svelte';
+  let items = null, text = '', big = false;
+  onMount(async () => { items = await (await fetch('/api/items')).json(); });
+  async function add() { items = [...items, await (await fetch('/api/add', { method: 'POST', body: JSON.stringify({ name: text }) })).json()]; text = ''; }
+<\/script>
+<h1>Shopping</h1>
+{#if items}<ul>{#each items as x (x.id)}<li>{big ? x.name.toUpperCase() : x.name}</li>{/each}</ul><p>{items.length} things</p>
+<form on:submit|preventDefault={add}><label>New thing <input bind:value={text}></label><button disabled={!text}>Add</button></form><label><input type="checkbox" bind:checked={big}>Large letters</label>{:else}<p>Loading</p>{/if}
+</script>
+<script type="module">
+// The compiler of Svelte runs in the page, too, and its result is a module of its own.
+const { js } = svelte.compile(document.getElementById('source').textContent.replace('<\\/script>', '</' + 'script>'), { name: 'App' });
+const { default: App } = await import(URL.createObjectURL(new Blob([js.code], { type: 'text/javascript' })));
+new App({ target: document.getElementById('root') });
+</script>

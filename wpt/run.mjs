@@ -111,10 +111,10 @@ export async function run({ browser, wpt, out, folders = FOLDERS, part = '1/1', 
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const text = { type: 'string' }, { values: v } = parseArgs({ options: { wpt: text, browser: text, out: text, folders: text, part: text, 'at-once': text, host: text, only: text, 'stop-after': text } });
-  const file = join(HERE, '../browsers', v.browser + '.mjs');
-  if (!v.wpt || !v.out || !existsSync(file)) { console.error('needed: --wpt FOLDER --browser NAME --out FILE'); process.exit(2) }
+  const file = [join(HERE, v.browser + '.mjs'), join(HERE, '../browsers', v.browser + '.mjs')].find(existsSync);
+  if (!v.wpt || !v.out || !file || !/^[a-z-]+$/.test(v.browser) || ['run', 'fetch', 'table'].includes(v.browser)) { console.error('needed: --wpt FOLDER --browser NAME --out FILE'); process.exit(2) }
   const browser = (await import(pathToFileURL(file))).default, lacks = browser.needs.filter(n => !where(n));
-  if (lacks.length) { console.error('not fetched: ' + lacks.join(', ')); process.exit(2) }
-  await run({ browser, wpt: resolve(v.wpt), out: v.out, folders: v.folders ? v.folders.split(',') : undefined, part: v.part, atOnce: v['at-once'] ? +v['at-once'] : undefined, host: v.host, only: v.only, stop: v['stop-after'] ? +v['stop-after'] : undefined, version: PROGRAMS[browser.needs[0]].version });
+  if (lacks.length || browser.lacks) { console.error(browser.lacks || 'not fetched: ' + lacks.join(', ')); process.exit(2) }
+  await run({ browser, wpt: resolve(v.wpt), out: v.out, folders: v.folders ? v.folders.split(',') : undefined, part: v.part, atOnce: v['at-once'] ? +v['at-once'] : undefined, host: v.host, only: v.only, stop: v['stop-after'] ? +v['stop-after'] : undefined, version: browser.version ?? PROGRAMS[browser.needs[0]].version });
   process.exit(0);
 }

@@ -1,0 +1,37 @@
+namespace looks.words
+
+fn cuts(text: str) -> str {
+    let all: Vec<bool> = []
+    breaks(text, mut all)
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len { if all[i] { out.push('|') }; out.push(bytes[i]) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "where lines break" {
+    assert cuts("one two, three") == "one |two, |three"
+    assert cuts("well-known 3-4 -5 a/b $5.00 50% (x) \"y\"") == "well-|known |3-|4 |-5 |a/b |$5.00 |50% |(x) |\"y\""
+    assert cuts("日本語、テスト。") == "日|本|語、|テ|ス|ト。"
+    assert cuts("a\u{A0}b e\u{301}f") == "a\u{A0}b |e\u{301}f"
+}
+
+fn ways(text: str, base: u8) -> str {
+    let all: Vec<u8> = []
+    levels(text, base, mut all)
+    let bytes: [u8] = text
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len { out.push("${all[i]}"); i += letter_at(bytes, i).1 }
+    out
+}
+
+test "which way letters run" {
+    assert ways("ab אב cd", 0) == "00011000"
+    assert ways("אב 12 גד", 0) == "11122111"
+    assert ways("אב (ab) ג", 1) == "111122111"
+    assert ways("a (אב) b", 0) == "00011000"
+    assert ways("ab, אב.", 1) == "2211111"
+    assert ways("a \u{2067}אב!\u{2069} b", 0) == "000111000"
+    assert first_way("12 אב") == .Some(true)
+}

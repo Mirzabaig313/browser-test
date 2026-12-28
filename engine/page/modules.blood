@@ -1,0 +1,167 @@
+/// The module loader of JavaScriptCore. `JSScript`, `moduleLoaderDelegate` and `evaluateJSScript:` are in the framework, but not in its
+/// headers, and only Objective-C reaches them.
+namespace owl.world.modules
+
+/// The text of a module, or why there is none.
+pub enum Source { Text(Vec<u8>), Lost(str) }
+
+pub extern service Objc {
+    fn class(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn class_new(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn class_done(c: u64) = "objc_registerClassPair"
+    fn method(c: u64, sel: u64, code: std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn instance(c: u64, extra: u64) -> u64 = "class_createInstance"
+    fn room(o: u64) -> u64 = "object_getIndexedIvars"
+    fn release(o: u64) = "objc_release"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_end(p: u64) = "objc_autoreleasePoolPop"
+    fn send(o: u64, sel: u64) -> u64 = "objc_msgSend"
+    fn send1(o: u64, sel: u64, a: u64) -> u64 = "objc_msgSend"
+    fn send2(o: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn send_index(o: u64, sel: u64, i: u64) -> u64 = "objc_msgSend"
+    fn send_add(o: u64, sel: u64, a: u64) = "objc_msgSend"
+    fn send_text(o: u64, sel: u64, @ptr a: [u8], n: u64, encoding: u64) -> u64 = "objc_msgSend"
+    fn send_script(o: u64, sel: u64, kind: i64, source: u64, url: u64, cache: u64, machine: u64, @ptr mut e: [u64]) -> u64 = "objc_msgSend"
+    fn send_letters(o: u64, sel: u64) -> Option<std.ffi.CStr> = "objc_msgSend"
+    fn send_context(o: u64, sel: u64) -> owl.world.jsc.Ctx = "objc_msgSend"
+    fn send_value(o: u64, sel: u64) -> owl.world.jsc.Val = "objc_msgSend"
+    @c_symbol("owl_world_fetch") fn fetch_code() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64) -> ()>
+}
+
+/// A retained NSString.
+fn text(s: [u8]) -> u64 needs { Objc } {
+    Objc.send_text(Objc.send(Objc.class(c"NSString"), Objc.sel(c"alloc")), Objc.sel(c"initWithBytes:length:encoding:"), s, s.len, 4)
+}
+fn letters(s: u64) -> str needs { Objc } {
+    if s == 0 { return "" }
+    if Objc.send_letters(s, Objc.sel(c"UTF8String")) is .Some(p) { p.to_str() catch { _ => "" } } else { "" }
+}
+
+/// Makes a context of JavaScriptCore whose modules come from us. Gives the JSContext, which nobody lets go.
+pub fn context() -> u64 needs { Objc } { Objc.send(Objc.class(c"JSContext"), Objc.sel(c"new")) }
+/// Another one in the same machine, or 0.
+pub fn beside(context: u64) -> u64 needs { Objc } { Objc.send1(Objc.send(Objc.class(c"JSContext"), Objc.sel(c"alloc")), Objc.sel(c"initWithVirtualMachine:"), Objc.send(context, Objc.sel(c"virtualMachine"))) }
+pub fn context_of(context: u64) -> owl.world.jsc.Ctx needs { Objc } { Objc.send_context(context, Objc.sel(c"JSGlobalContextRef")) }
+/// An array of Foundation.
+pub fn list() -> u64 needs { Objc } { Objc.send(Objc.class(c"NSMutableArray"), Objc.sel(c"new")) }
+/// Gives the loader, which the context does not hold.
+pub fn listen(context: u64, state: u64) -> u64 needs { Objc, std.Unsafe } {
+    let class = Objc.class(c"OwlLoader")
+    if class == 0 {
+        class = Objc.class_new(Objc.class(c"NSObject"), c"OwlLoader", 0)
+        let _ = Objc.method(class, Objc.sel(c"context:fetchModuleForIdentifier:withResolveHandler:andRejectHandler:"), Objc.fetch_code(), c"v@:@@@@")
+        Objc.class_done(class)
+    }
+    // The address of the state lies in the object itself.
+    let o = Objc.instance(class, 8)
+    assert o != 0
+    std.ffi.MutPtr.from_raw<u64>(Objc.room(o)).write(state)
+    let _ = Objc.send1(context, Objc.sel(c"setModuleLoaderDelegate:"), o)
+    o
+}
+
+/// JavaScriptCore needs a module.
+@c_fn("owl_world_fetch")
+pub fn on_fetch(this: u64, cmd: u64, context: u64, name: u64, resolve: u64, reject: u64) {
+    provide { Objc, owl.world.jsc.Js, std.Unsafe } {
+        let h = owl.world.state.Home { at: std.ffi.Ptr.from_raw<u64>(Objc.room(this)).read() }
+        let n = letters(Objc.send(name, Objc.sel(c"toString")))
+        if take(h, n) is .Some(x) {
+            hand_over(context, x, n, resolve, reject)
+            return
+        }
+        // An array retains what is in it. First this, then the question: the answer may come at once.
+        let s = h.get().waiting
+        for x in [name, resolve, reject] { Objc.send_add(s, Objc.sel(c"addObject:"), x) }
+        want(h, n)
+    }
+}
+/// The module, if it is here. It is given away once.
+fn take(h: owl.world.state.Home, name: str) -> Option<Source> needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let key = "m $name"
+    let v = owl.world.jsc.get(s.c, s.desk, key)
+    let text = owl.world.jsc.Js.is_text(s.c, v)
+    if !text && !owl.world.jsc.Js.is_object(s.c, v) { return .None }
+    owl.world.jsc.set(s.c, s.desk, key, owl.world.jsc.Js.flag(s.c, true))
+    if text { .Some(.Text(owl.world.jsc.text(s.c, v))) } else { .Some(.Lost(owl.world.jsc.as_str(owl.world.jsc.text(s.c, owl.world.jsc.get(s.c, v, "message"))))) }
+}
+pub fn keep(h: owl.world.state.Home, name: str, x: Source) needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    owl.world.jsc.set(s.c, s.desk, "m $name", match x { .Text(b) => owl.world.jsc.make_text(s.c, b), .Lost(why) => owl.world.jsc.error(s.c, why) })
+}
+/// Has a module fetched, once.
+pub fn want(h: owl.world.state.Home, name: str) needs { owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let key = "m $name"
+    if !owl.world.jsc.Js.is_undefined(s.c, owl.world.jsc.get(s.c, s.desk, key)) { return }
+    owl.world.jsc.set(s.c, s.desk, key, owl.world.jsc.Js.flag(s.c, true))
+    let _ = owl.world.natives.owl(h, "want", [owl.world.jsc.make_text(s.c, name)])
+}
+
+/// Runs a JSScript that is no module, and gives what it gives.
+pub fn evaluate(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Objc, owl.world.jsc.Js } {
+    let v = if code == 0 { 0u64 } else { Objc.send1(context, Objc.sel(c"evaluateJSScript:"), code) }
+    if v == 0 { return .None }
+    let f = Objc.send_value(v, Objc.sel(c"JSValueRef"))
+    // What cannot be read gives no function.
+    if owl.world.jsc.Js.is_object(context_of(context), f) { .Some(f) } else { .None }
+}
+/// A JSScript, or 0 and why there is none. `kind`: 0 a script, 1 a module.
+pub fn script(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) needs { Objc } {
+    let u = text(url)
+    let address = Objc.send1(Objc.class(c"NSURL"), Objc.sel(c"URLWithString:"), u)
+    Objc.release(u)
+    if address == 0 { return (0, "bad address") }
+    let s = text(source)
+    let e: [u64; 1] = [0]
+    let x = Objc.send_script(Objc.class(c"JSScript"), Objc.sel(c"scriptOfType:withSource:andSourceURL:andBytecodeCache:inVirtualMachine:error:"), kind, s, address, 0,
+        Objc.send(context, Objc.sel(c"virtualMachine")), mut e)
+    Objc.release(s)
+    if x != 0 { return (x, "") }
+    (0, if e[0] == 0 { "the module could not be read" } else { letters(Objc.send(e[0], Objc.sel(c"localizedDescription"))) })
+}
+fn hand_over(context: u64, x: Source, name: str, resolve: u64, reject: u64) needs { Objc } {
+    let value = Objc.class(c"JSValue")
+    // The first letter says what kind of error it is, see `lostWhy` in `net.js`.
+    let (s, why) = match x {
+        .Text(b) => { let (s, w) = script(context, b, name, 1); (s, "\u{1}$w") }
+        .Lost(w) => { let b: [u8] = w; (0u64, if b.len > 0 && b[0] < 4 { w.clone() } else { "\u{3}$w" }) }
+    }
+    let v = if s != 0 { Objc.send2(value, Objc.sel(c"valueWithObject:inContext:"), s, context) } else {
+        let t = text(why)
+        let v = Objc.send2(value, Objc.sel(c"valueWithNewErrorFromMessage:inContext:"), t, context)
+        Objc.release(t)
+        v
+    }
+    let _ = Objc.send1(if s != 0 { resolve } else { reject }, Objc.sel(c"callWithArguments:"), Objc.send1(Objc.class(c"NSArray"), Objc.sel(c"arrayWithObject:"), v))
+}
+
+/// Gives a module to all who wait for it, or keeps it until somebody does.
+pub fn deliver(h: owl.world.state.Home, name: str, x: Source) needs { Objc, owl.world.jsc.Js, std.Unsafe } {
+    let s = h.get()
+    let count = Objc.sel(c"count")
+    let at = Objc.sel(c"objectAtIndex:")
+    // What is told here may ask for more modules, so those who wait are taken out before.
+    let all = s.waiting
+    s.waiting = list()
+    h.put(s)
+    let now: Vec<u64> = []
+    for i in 0..Objc.send(all, count) / 3 {
+        let mine = letters(Objc.send(Objc.send_index(all, at, i * 3), Objc.sel(c"toString"))) == name
+        if mine { now.push(i) } else { for k in 0u64..3 { Objc.send_add(s.waiting, Objc.sel(c"addObject:"), Objc.send_index(all, at, i * 3 + k)) } }
+    }
+    for i in now { hand_over(s.context, x, name, Objc.send_index(all, at, i * 3 + 1), Objc.send_index(all, at, i * 3 + 2)) }
+    Objc.release(all)
+    if now.len() == 0 { keep(h, name, x) }
+}
+/// Runs a module. The answer is its promise.
+pub fn run(h: owl.world.state.Home, source: [u8], url: str) -> owl.world.jsc.Val needs { Objc, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let context = h.get().context
+    let (s, why) = script(context, source, url, 1)
+    if s == 0 { fail owl.world.jsc.Refused { why: "\u{1}$why" } }
+    let v = Objc.send1(context, Objc.sel(c"evaluateJSScript:"), s)
+    if v == 0 { fail owl.world.jsc.Refused { why: "the module gave nothing" } }
+    Objc.send_value(v, Objc.sel(c"JSValueRef"))
+}
