@@ -21,11 +21,14 @@ if [ "${1:-}" = test ]; then
     for f in main agent; do sed 's/"0\.1\.0"/"0.1.0 TEST BUILD"/' $f.blood > "$2/src/$f.blood"; done
     cp "$2/target/release/libowl_wire.a" "$2/src/wire/lib/"
     cd "$2/src"
+    blood pkg fetch
     exec blood build owl.main -o ../owl-engine
 fi
 cargo build --release --locked --manifest-path wire/Cargo.toml
 mkdir -p wire/lib bin
 cp "${CARGO_TARGET_DIR:-wire/target}"/release/libowl_wire.a wire/lib/
+# The packages of package.lock, by their checksums. Nothing is fetched when they are there.
+blood pkg fetch
 blood build owl.main -o bin/owl-engine
 # Notes for debuggers have such paths too. Not from the library before: that breaks parts of it.
 strip -S bin/owl-engine 2>/dev/null

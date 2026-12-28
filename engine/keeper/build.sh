@@ -22,6 +22,8 @@ cp keeper/*.blood "$to/src/keeper/"
 mv "$to/src/keeper/package.blood" "$to/src/"
 cp "${CARGO_TARGET_DIR:-$to/target}/release/libowl_wire.a" "$to/src/wire/lib/"
 cd "$to/src"
+# The packages of package.lock, by their checksums. Nothing is fetched when they are there.
+blood pkg fetch
 blood build owl.keeper.program.main -o "$to/owl-keeper"
 strip -S "$to/owl-keeper" 2>/dev/null
 if [ "$(uname)" = Darwin ]; then codesign --force --sign - "$to/owl-keeper"; fi
