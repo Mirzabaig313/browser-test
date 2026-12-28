@@ -12,6 +12,7 @@ It is here and not fetched, because pages could end the engine or hold it up. Ch
 | `live.blood` (new), a line each in `tree.blood`, `modes.blood`, `foreign.blood` | The parser told nobody that a script had ended | It stops there, takes what `document.write` gives and goes on |
 | `piece.blood` (new), `dom.blood` | The tree is only for Blood | The same tree as one row of numbers and two texts, which JavaScript builds nodes from; not more than a million nodes |
 | `decode.blood`, `input.blood` | Decoding always turned line ends into LF and told nobody of errors | `Decoder.plain` leaves line ends and tells of errors, for `TextDecoder` and scripts |
+| `patch.blood` (new), a line or two in `tree.blood`, `modes.blood`, `foreign.blood` | `<template for>` was like any other template | What is in it is read by the rules of the place that it is for |
 | `encode.blood` (new) | Only decoding | Encoding too, for forms and addresses in old encodings |
 
 When a newer marrow has these, use it again in `package.blood` and delete this folder.

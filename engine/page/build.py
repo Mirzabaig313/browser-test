@@ -52,8 +52,16 @@ with open(here + "/code.blood", "w") as f:
 blood = os.environ.get("BLOOD", "blood")
 if not mac:
     subprocess.run(["bash", here + "/linux/build.sh", os.environ.get("TARGET", here + "/linux/target")], check=True)
-subprocess.run([blood, "build", "owl.world.main", "-o", out], cwd=here, check=True)
+env = dict(os.environ)
+if not mac:
+    sys.path.insert(0, here + "/linux"); sys.dont_write_bytecode = True
+    import order
+    made = os.path.abspath(os.environ.get("TARGET", here + "/linux/target")) + "/tools"; env.update(order.tools(made))
+subprocess.run([blood, "build", "owl.world.main", "-o", out], cwd=here, env=env, check=True)
+if not mac:
+    if os.path.exists(made + "/said"): print("page process:", open(made + "/said").read(), flush=True)
+    else: print("page process: BUILT WITHOUT THE ORDER OF THE CODE, each page takes about 14 MB more." + ("" if order.linker() else " The linker lld is missing: install lld-19 beside clang-19."), flush=True)
 # Notes for debuggers have paths of this computer. A Mac runs no changed program without a new signature; this one names nobody.
-subprocess.run(["strip", "-S", "-x", out], check=True, stderr=subprocess.DEVNULL)
+if not os.environ.get("OWL_NAMES"): subprocess.run(["strip", "-S", "-x", out], check=True, stderr=subprocess.DEVNULL)
 # Hardened runtime: macOS ends a process that runs memory which it wrote itself. `page.plist` has the one exception.
 if mac: subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", "--entitlements", here + "/page.plist", out], check=True, stderr=subprocess.DEVNULL)

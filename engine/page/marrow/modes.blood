@@ -21,14 +21,14 @@ priv fn tb_process(mut t: Tree, k: Kind) {
         if !again { break }
     }
     let n = tb_adjusted_current(t)
-    t.tok.allow_cdata = n != 0 && t.d.namespace_of(n) != .Html
+    t.tok.allow_cdata = n != 0 && tb_content_ns(t, n) != .Html
 }
 
 priv fn tb_in_foreign(t: Tree, k: Kind) -> bool {
     if t.b.open.len() == 0 || k == .Eof { return false }
     let n = tb_adjusted_current(t)
     let x = dm_node(t.d, n)
-    if x.ns == .Html { return false }
+    if x.ns == .Html { return t.b.within.len() != 0 && tb_content_ns(t, n) != .Html && !(k == .End && t.tok.name == N_TEMPLATE) } // owl: `<template for>` in SVG
     let chars = k == .Text || k == .Null
     if tb_math_text_point(t, n) {
         if chars { return false }
@@ -186,7 +186,12 @@ priv fn tb_in_head(mut t: Tree, k: Kind) -> bool {
                     t.b.frameset_ok = false
                     t.b.mode = .InTemplate
                     t.b.templates.push(.InTemplate)
-                    let _ = tb_insert_token(mut t)
+                    let n = tb_insert_token(mut t)
+                    let ns = tb_patch_ns(mut t, n)
+                    if ns != .Html {
+                        t.b.within.push((n, ns))
+                        tb_switch_template(mut t, .InBody)
+                    }
                     return false
                 }
                 N_HEAD => return false,

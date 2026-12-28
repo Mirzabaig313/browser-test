@@ -43,6 +43,11 @@ pub struct Builder {
     /// Active formatting elements; 0 is a marker.
     priv afe: Vec<u32> = []
     priv templates: Vec<Mode> = []
+    /// owl: `<template for>` whose content belongs into SVG or MathML, and which that is.
+    priv within: Vec<(u32, Ns)> = []
+    /// owl: the instructions that may mark a place for one, and how many of them were looked at.
+    priv marks: Vec<u32> = []
+    priv marks_read: u64 = 0
     priv head: u32 = 0
     priv form: u32 = 0
     /// Fragment parsing context element, or 0.
@@ -416,6 +421,7 @@ priv fn tb_insert_misc(mut t: Tree, k: Kind, parent: u32) {
     }
     let (p, before) = tb_place(t, 0)
     dm_link(mut t.d, p, n, before)
+    if k == .Pi { t.b.marks.push(n) } // owl: see `patch.blood`
 }
 
 // ---- active formatting elements ----

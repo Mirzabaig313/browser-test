@@ -1,0 +1,77 @@
+/// owl: `<template for=x>`. Its content goes to the place that `<?marker name=x>` or `<?start name=x>` marks. JavaScript puts it there (`build.js`);
+/// here it only matters whether that place is in SVG or MathML, because then the content is read by other rules.
+/// https://html.spec.whatwg.org/multipage/scripting.html#prepare-content-patching
+namespace marrow
+
+/// So many instructions are looked at in one page. Strangers can have as many as they like, and as many templates.
+priv const MOST_READ: u64 = 5_000_000
+
+/// Whose rules hold for what is in this element: its own, or those of the place that a template is for.
+@inline
+priv fn tb_content_ns(t: Tree, n: u32) -> Ns {
+    let i = t.b.within.len()
+    while i > 0 {
+        i -= 1
+        let (e, ns) = t.b.within[i]
+        if e == n { return ns }
+    }
+    t.d.namespace_of(n)
+}
+
+/// Is this SVG or MathML because of a `<template for>`? Tags of HTML do not lead out of it, they are left out.
+priv fn tb_within(t: Tree) -> bool {
+    if t.b.within.len() == 0 { return false }
+    let i = t.b.open.len()
+    while i > 0 {
+        i -= 1
+        let e = t.b.open[i]
+        if tb_html_point(t, e) || tb_math_text_point(t, e) { return false }
+        if t.d.namespace_of(e) == .Html { return tb_content_ns(t, e) != .Html }
+    }
+    false
+}
+
+priv fn tb_patch_ns(mut t: Tree, n: u32) -> Ns {
+    if t.b.marks.len() == 0 { return .Html }
+    let k = dm_find_attr(t.d, n, N_FOR)
+    if k == NEED { return .Html }
+    let want = dm_attr_value(t.d, k).to_vec()
+    for i in 0..t.b.marks.len() {
+        t.b.marks_read += 1
+        if t.b.marks_read > MOST_READ { return .Html }
+        let m = t.b.marks[i]
+        if m == 0 { continue }
+        let target = t.d.name(m)
+        if (target != "marker" && target != "start") || !says_name(t.d.data(m), want) { continue }
+        t.b.marks[i] = 0
+        let p = t.d.parent(m)
+        if p == 0 { return .Html }
+        // What is in a template hangs in a node of its own, and what is in a fragment in one for all of it.
+        if t.d.kind(p) == .Fragment { p = dm_node(t.d, p).extra }
+        if t.b.context != 0 && t.b.open.len() != 0 && p == t.b.open[0] { p = t.b.context }
+        if p == 0 || tb_html_point(t, p) || tb_math_text_point(t, p) { return .Html }
+        return tb_content_ns(t, p)
+    }
+    .Html
+}
+
+/// Has it `name="..."` with this value? JavaScript reads it exactly; this decides only by which rules the content is read.
+priv fn says_name(s: [u8], want: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 5 < s.len {
+        if starts_ci(s, i, "name") && (i == 0 || is_ws(s[i - 1])) {
+            let j = i + 4
+            while j < s.len && (is_ws(s[j]) || s[j] == '=') { j += 1 }
+            if j < s.len && (s[j] == '"' || s[j] == '\'') {
+                let end = j + 1
+                while end < s.len && s[end] != s[j] { end += 1 }
+                let v = s[j + 1..end]
+                if v.len != want.len { return false }
+                for x in 0..v.len { if v[x] != want[x] { return false } }
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}

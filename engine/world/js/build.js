@@ -8,13 +8,13 @@ class Builder {
   /** `inside`: the element whose inside this is, as `h:div`, or null for a whole page. `live`: the document of the page. Its scripts run in between, and what they do is seen. */
   constructor(text, inside, quirks, scripts, root, live, roots) {
     const r = native.tParse(text, inside, quirks, scripts, numberOf(root));
-    this.k = r >> 2; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null; this.written = false;
+    this.k = r >> 2; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null; this.written = false; this.inside = inside; this.patch = null; this.root = root; this.into = null;
     // Has any element another registry than its document? Then we have to hear of each.
     this.regs = (tally.registries && (this.doc.o$x?.reg || root.o$x?.reg !== undefined)) || (r & 2) !== 0;
   }
   /** Where the next node goes. */
   place(kind, name) {
-    const p = nodeAt(Tw[0]); if (!this.live || (p !== endedHead && !this.written) || p.o$q !== 'head' || p.o$d !== document || p !== document.head) return p;
+    const p = nodeAt(Tw[0]); if (this.patch?.to === p) return p; if (!this.live || (p !== endedHead && !this.written) || p.o$q !== 'head' || p.o$d !== document || p !== document.head) return p;
     if (endedHead !== p) {
       if (kind !== 1 && kind !== 3 || kind === 1 && IN_HEAD.has(name) || document.body) return p;
       endedHead = p; const e = document.createElement('body'); preInsert(e, p.o$p, p.o$n);
@@ -22,18 +22,42 @@ class Builder {
     return document.body ?? p;
   }
   put(n) {
-    const p = this.place(n.o$t === 3 && !strip(n.o$s) ? 0 : n.o$t, n.o$q), prev = tally.watchers ? p.o$l : null;
-    link(n, p, null);
-    if (p.o$c) { connect(n); if (tally.watchers) record(p, 'childList', { added: [n], prev, next: null }); if (tally.waiting.length || tally.inserted.length) flush(); }
+    const p = this.place(n.o$t === 3 && !strip(n.o$s) ? 0 : n.o$t, n.o$q), next = this.before(p);
+    const prev = tally.watchers ? next ? next.o$v : p.o$l : null;
+    link(n, p, next);
+    if (p.o$c) { connect(n); if (tally.watchers) record(p, 'childList', { added: [n], prev, next }); if (tally.waiting.length || tally.inserted.length) flush(); }
     if (tally.shadows) slotsChanged(p, n);
   }
+  /** What is in a `<template for>` goes in front of this. */
+  before(p) { const { patch } = this; return patch !== null && patch.to === p && patch.end?.o$p === p ? patch.end : null; }
+  /**
+   * `<template for=x>`: what is in it goes to the place in the page that `<?marker name=x>` marks, or takes that of all from `<?start name=x>` to
+   * its `<?end>`. The template itself comes nowhere. `false`: there is no such place, and it is one like any other.
+   */
+  patches(e, scope) {
+    const name = attr(e, 'for'), doc = docOf(scope); if (!name || definitionIn(regOf(e) ?? null, 'template', attr(e, 'is'))) return false;
+    // From the body the head can be reached, but not by what only is put into a body.
+    if (this.inside === null && scope === doc.body) scope = scope.o$p;
+    // What goes to a place in the page, piece by piece, reaches what is there already.
+    const start = (scope === this.root && this.into !== null ? markIn(name, this.into) : null) ?? markIn(name, scope); if (start === null) return false;
+    let end = null, deep = 0; if (start.o$q === 'marker') end = start;
+    else for (let c = start.o$n; c; c = c.o$n) if (c.o$t === 7) { if (c.o$q === 'start') deep++; else if (c.o$q === 'end' && deep-- === 0) { end = c; break; } }
+    const to = start.o$p, at = to.o$t === 11 && !to.o$host ? this.inside : to.o$u === MATH ? `m:${to.o$q}` : ''; if (/^m:(annotation-xml|m[inos]|mtext)$/.test(at)) return false;
+    this.patch = { e, to, start, end, out: this.patch };
+    if (start !== end) {
+      const old = []; for (let c = start.o$n; c && c !== end; c = c.o$n) old.push(c);
+      const go = () => { for (const c of old) if (c.o$p) remove(c); }; if (old.length) whileClosed(doc, () => (this.doc === doc ? go() : whileClosed(this.doc, go)));
+    }
+    return true;
+  }
+  patched() { const { start, end, out } = this.patch; if (start.o$p) remove(start); if (end !== null && end.o$p) remove(end); this.patch = out; }
   /** Goes on until a script has to run, which comes back, or to the end. */
   run() {
     const live = this.live;
     reshape();
     for (;;) {
       // Which nodes to hear of: all of them, or those that can be custom elements. In a new fragment there is nobody yet who looks.
-      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.form || this.regs || (live && (this.written || endedHead !== null)) ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
+      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.patch !== null || this.form || this.regs || (live && (this.written || endedHead !== null)) ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
       seeNew(); if (live) reshape();
       if (r & 4) for (const id of native.tNewIds(this.k)) if (native.tId(numberOf(this.doc), id) !== 0) nameThe(id);
       switch (r & 3) {
@@ -41,21 +65,22 @@ class Builder {
         case 1: this.made(n); break;
         case 2: {
           const e = nodeAt(n);
+          if (this.patch?.e === e) { this.patched(); if (live) flush(); break; }
           if (e.o$hook?.kids) e.o$hook.kids(e);
           // Old pages begin a form between the rows of a table. The parser closes it at once, but the fields that follow belong to it.
           if (e.o$q === 'form' && !e.o$f && e.o$p && is(e.o$p, 'table', 'tbody', 'thead', 'tfoot', 'tr')) { this.form = e; this.table = e.closest('table'); } else if (e === this.table) this.form = this.table = null;
           if (live && e.o$t === 1 && e.o$q === 'script' && (e.o$u === HTML || e.o$u === SVG)) return e;
           break;
         }
-        case 3: this.to = numberOf(nodeAt(n).o$content ?? makeFragment(this.doc)); break;
+        case 3: this.to = this.patch?.e === nodeAt(n) ? numberOf(this.patch.to) : numberOf(nodeAt(n).o$content ?? makeFragment(this.doc)); break;
       }
     }
   }
   /** A node that has to be hung in here. */
   made(i) {
-    if (i === 0) { const [kind, name, a, b] = native.tRare(this.k); if (kind === 10) this.put(makeDoctype(this.doc, name, a, b)); else { const p = makeData(ProcessingInstruction, 7, this.doc, a); p.o$q = name; this.put(p); } return; }
+    if (i === 0) { const [kind, name, a, b] = native.tRare(this.k); if (kind === 10) this.put(makeDoctype(this.doc, name, a, b)); else { const p = makeData(ProcessingInstruction, 7, this.doc, a); p.o$q = name; noteMark(p); this.put(p); } return; }
     const w = Tw[i], kind = w & 15;
-    if (kind === 3) { const to = this.place(strip(native.tText(i)) ? 3 : 0), l = to.o$l; if (l !== null && l.o$t === 3 && to.o$t !== 9) { replaceData(l, l.o$s.length, 0, native.tText(i)); native.tFree(i); return; } }
+    if (kind === 3) { const to = this.place(strip(native.tText(i)) ? 3 : 0), next = this.before(to), l = next ? next.o$v : to.o$l; if (l !== null && l.o$t === 3 && to.o$t !== 9) { replaceData(l, l.o$s.length, 0, native.tText(i)); native.tFree(i); return; } }
     let e = makeObject(i, docOf(nodeAt(Tw[0])), false);
     if (kind !== 1) { this.put(e); return; }
     // The body is there already: this one only says more about it.
@@ -78,7 +103,10 @@ class Builder {
     const hook = e.o$hook?.attr; if (hook && e.o$a && e.o$i === i) for (let k = 0; k < e.o$a.length; k += 2) if (typeof e.o$a[k] === 'string') hook.call(e.o$hook, e, e.o$a[k], null, e.o$a[k + 1]);
     if (e.o$q === 'script') { more(e).parser = this.live; e.o$x.started = !this.live; }
     this.to = numberOf(e);
-    if (this.roots && e.o$q === 'template') { const to = nodeAt(Tw[0]); if (to.o$t === 1 && this.shadow(e, to)) return; }
+    if (e.o$q === 'template' && e.o$u === HTML && e.o$a) {
+      const to = nodeAt(Tw[0]);
+      if ((this.roots && to.o$t === 1 && this.shadow(e, to)) || (hasAttr(e, 'for') && this.patches(e, to))) return;
+    }
     if (this.form && isListed(e) && !e.closest('form')) more(e).form = this.form;
     this.put(e);
   }
@@ -99,15 +127,15 @@ const tellLoud = () => { for (const [tag, M] of [...htmlMakers, ...svgMakers]) {
 
 /** What HTML text is inside of an element: the parsing of a cell is not that of a list. */
 /** `at`: whose registry of custom elements it gets, when that is not the element. */
-const parseInside = (s, e, roots = false, at = e) => {
+const parseInside = (s, e, roots = false, at = e, into = null) => {
   const doc = e.o$content ? e.o$content.o$d : e.o$d, f = makeFragment(doc);
   if (!e.o$d.o$html) { parseXml(s, f, e); return f; }
   // Text without a sign of HTML is common, and needs no parser.
   if (!/[<&\0\r]/.test(s) && !FUSSY.has(e.o$q)) { if (s !== '') link(makeText(doc, s), f, null); return f; }
   const key = (e.o$u === HTML ? 'h:' : e.o$u === SVG ? 's:' : e.o$u === MATH ? 'm:' : 'x:') + e.o$q;
   // Custom elements in it are upgraded when it is where it belongs: whoever asked for it does that.
-  const reg = tally.registries ? at.o$x?.reg : undefined; if (reg !== undefined) more(f).reg = reg;
-  new Builder(s, key, e.o$d.o$quirks, !!e.o$d.o$view, f, false, roots).run();
+  const reg = tally.registries && !e.o$content ? at.o$x?.reg : undefined; if (reg !== undefined) more(f).reg = reg;
+  const point = key === 'm:annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(attr(e, 'encoding') ?? ''), b = new Builder(s, point ? 'h:div' : key, e.o$d.o$quirks, !!e.o$d.o$view, f, false, roots); b.into = into; if (point) b.inside = key; b.run();
   if (reg !== undefined) f.o$x.reg = undefined;
   return f;
 };
@@ -151,7 +179,7 @@ const writeHtml = (i, only, doc, o, out, root) => {
       }
     } else if (k === 3 || k === 4) { const p = Tp[i], name = isHtmlAt(p) ? nameAt(p) : ''; out.push(RAW.has(name) || (name === 'noscript' && doc.o$view) ? lettersAt(i) : quoteText(lettersAt(i))); }
     else if (k === 8) out.push('<!--', lettersAt(i), '-->');
-    else if (k === 7) out.push('<?', n.o$q, ' ', n.o$s, '>');
+    else if (k === 7) out.push('<?', n.o$q, ' ', n.o$s, '?>');
     else if (k === 10) out.push('<!DOCTYPE ', n.o$q, '>');
     while (i !== only && Tn[i] === 0) { i = Tp[i]; if (i === up) return; out.push('</', nameAt(i), '>'); }
     if (i === only) return;
@@ -199,7 +227,8 @@ const xmlOf = (n, ns, known) => {
 
 const XMLNAME = /[A-Za-z_:\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ufffd][\w:.\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ufffd]*/y, XMLWHOLE = new RegExp(`^${XMLNAME.source}$`);
 const parseXml = (s, to, context) => {
-  const doc = to.o$t === 9 ? to : to.o$d;
+  // What is in a template belongs to another document.
+  const own_ = () => to.o$t === 9 ? to : to.o$d; let doc = own_();
   // Which elements are open. What is in a template goes to its content.
   let i = 0; const top = to, open = [];
   const wrong = (why) => { const e = new Error(`${why} at letter ${i}`); e.xml = true; throw e; };
@@ -231,7 +260,7 @@ const parseXml = (s, to, context) => {
     if (s[i + 1] === '/') {
       i += 2; const n = name(); space(); if (s[i] !== '>') wrong('unfinished'); i++;
       const e = open[open.length - 1]; if (!e || (e.o$r ? e.o$r + ':' + e.o$q : e.o$q) !== n) wrong(`</${n}> closes nothing`);
-      open.pop(); const up = open[open.length - 1]; to = up ? up.o$content ?? up : top; names.pop(); childrenChanged(e); continue;
+      open.pop(); const up = open[open.length - 1]; to = up ? up.o$content ?? up : top; doc = own_(); names.pop(); childrenChanged(e); continue;
     }
     i++; const q = name(), list = [], here = new Map(names[names.length - 1]);
     if (to === top && top.o$t === 9 && top.documentElement) wrong('a second root');
@@ -256,7 +285,7 @@ const parseXml = (s, to, context) => {
     add(e);
     if (s[i] === '/') { i++; if (s[i] !== '>') wrong('unfinished'); i++; childrenChanged(e); continue; }
     if (s[i] !== '>') wrong('unfinished'); i++;
-    names.push(here); open.push(e); to = e.o$content ?? e;
+    names.push(here); open.push(e); to = e.o$content ?? e; doc = own_();
   }
   if (open.length) wrong(`<${open[open.length - 1].o$q}> is not closed`);
   if (top.o$t === 9 && !top.documentElement) wrong('there is no root');
@@ -330,7 +359,7 @@ class Document extends Node {
   createTextNode(s) { need(arguments, 1, 'createTextNode'); return makeText(this, str(s)); }
   createComment(s) { need(arguments, 1, 'createComment'); return makeData(Comment, 8, this, str(s)); }
   createCDATASection(s) { need(arguments, 1, 'createCDATASection'); s = str(s); if (this.o$html) fail('NotSupportedError', 'HTML has no CDATA'); if (s.includes(']]>')) fail('InvalidCharacterError', ']]> cannot be in CDATA'); return makeData(CDATASection, 4, this, s); }
-  createProcessingInstruction(t, s) { need(arguments, 2, 'createProcessingInstruction'); t = str(t); s = str(s); if (!XMLWHOLE.test(t) || s.includes('?>')) fail('InvalidCharacterError', 'this cannot be in a processing instruction'); const p = makeData(ProcessingInstruction, 7, this, s); p.o$q = t; return p; }
+  createProcessingInstruction(t, s) { need(arguments, 2, 'createProcessingInstruction'); return makeInstruction(this, str(t), str(s)); }
   createAttribute(k) { need(arguments, 1, 'createAttribute'); k = str(k); if (badName(k, true)) fail('InvalidCharacterError', `"${k}" is no name of an attribute`); return makeAttr(this, this.o$html ? lower(k) : k, null, null, ''); }
   createAttributeNS(ns, k) { need(arguments, 2, 'createAttributeNS'); const [u, p, l] = checkName(ns, k, true); return makeAttr(this, l, u, p, ''); }
   createEvent(kind) {
@@ -344,7 +373,7 @@ class Document extends Node {
   createTreeWalker(root, show, filter) { return walker(TreeWalker, root, show, filter ?? null); }
   get customElementRegistry() { return regFor(this); }
   importNode(n, deep = false) { asNode(n, 'the argument of importNode'); if (n.o$t === 9 || n.o$host) fail('NotSupportedError', 'this node cannot be taken over'); const c = copy(n, this, isObject(deep) ? !deep.selfOnly : !!deep, importReg(deep, this)); flush(); return c; }
-  adoptNode(n) { asNode(n, 'the argument of adoptNode'); if (n.o$t === 9) fail('NotSupportedError', 'a document cannot be taken over'); if (n.o$host) fail('HierarchyRequestError', 'a shadow root cannot be taken over'); if (n.o$t === 2) { if (n.o$el) n.o$el.removeAttributeNode(n); n.o$d = this; return n; } if (n.o$t === 11 && n.o$owner) return n; adopt(n, this); flush(); return n; }
+  adoptNode(n) { asNode(n, 'the argument of adoptNode'); if (n.o$t === 9) fail('NotSupportedError', 'a document cannot be taken over'); if (n.o$host) fail('HierarchyRequestError', 'a shadow root cannot be taken over'); if (n.o$t === 2) { if (n.o$el) n.o$el.removeAttributeNode(n); n.o$d = this; return n; } adopt(n, this); flush(); return n; }
   get styleSheets() { return sheetsOf(this); }
   get adoptedStyleSheets() { return this.o$adopted ??= []; }
   set adoptedStyleSheets(v) { this.o$adopted = [...v]; styleChanged(); }
@@ -413,7 +442,7 @@ const makeDocument = (isHtml, kind, like, Maker) => {
   return d;
 };
 /** Where templates keep what is in them: a document in which nothing runs. */
-const inertOf = (doc) => { if (!doc.o$view && doc.o$inert === undefined) return doc.o$inert = doc; return doc.o$inert ??= Object.assign(makeDocument(doc.o$html, doc.o$kind), { o$inert: undefined }); };
+const inertOf = (doc) => doc.o$inert !== undefined ? doc.o$inert : 'o$inert' in doc ? doc : doc.o$inert = Object.assign(makeDocument(doc.o$html, doc.o$kind, undefined, docMaker), { o$inert: undefined });
 class DOMImplementation {
   constructor() { illegal(); }
   createDocumentType(name, pub, sys) { need(arguments, 3, 'createDocumentType'); name = str(name); if (/[\0\t\n\f\r >]/.test(name)) fail('InvalidCharacterError', `"${name}" is no name`); return makeDoctype(this.o$d, name, str(pub), str(sys)); }

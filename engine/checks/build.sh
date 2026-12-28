@@ -11,7 +11,7 @@ stage() {
 part letters env TARGET="$T/letters" sh looks/build.sh
 part keeper-for-tests env CARGO_TARGET_DIR="$T/wire-test" sh keeper/build.sh "$out/test" test
 part keeper env CARGO_TARGET_DIR="$T/wire" sh keeper/build.sh "$out"
-# JavaScriptCore's headers need clang 19 on Linux.
+# JavaScriptCore's headers need clang 19 on Linux; lld puts the code in order, see page/linux/order.py.
 if [ "$(uname)" = Linux ] && ! { command -v clang++-19 && command -v ld.lld-19; } > /dev/null; then sudo apt-get update -q > /dev/null; sudo apt-get install -y -q clang-19 lld-19 > /dev/null; fi
 part page env TARGET="$T/page" python3 page/build.py "$out/owl-world"
 if [ "$(uname)" = Darwin ]; then part stage stage; fi

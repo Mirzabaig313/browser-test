@@ -184,8 +184,8 @@ priv fn tb_foreign(mut t: Tree, k: Kind) -> bool {
         }
         .Comment | .Pi => tb_insert_misc(mut t, k, 0)
         .Start => {
-            if tb_breaks_out(t) { return tb_break_out(mut t, k) }
-            let ns = t.d.namespace_of(tb_adjusted_current(t))
+            if tb_breaks_out(t) { return if tb_within(t) { false } else { tb_break_out(mut t, k) } }
+            let ns = tb_content_ns(t, tb_adjusted_current(t))
             if ns == .Svg { t.tok.name = svg_tag_name(t.tok.name) }
             tb_adjust_attrs(mut t, ns)
             let _ = tb_insert_as(mut t, t.tok.name, ns)
@@ -209,7 +209,7 @@ priv fn tb_svg_script(t: Tree, n: u32) -> bool {
 
 priv fn tb_foreign_end(mut t: Tree, k: Kind) -> bool {
     let name = t.tok.name
-    if name == N_BR || name == N_P { return tb_break_out(mut t, k) }
+    if name == N_BR || name == N_P { return if tb_within(t) { false } else { tb_break_out(mut t, k) } }
     let want: Vec<u8> = []
     nm_push_to(t.d.st.names, name, mut want)
     let i = t.b.open.len()
@@ -219,6 +219,11 @@ priv fn tb_foreign_end(mut t: Tree, k: Kind) -> bool {
     loop {
         if i == 0 { return false }
         let x = dm_node(t.d, t.b.open[i])
+        // owl: in a `<template for>` whose place is in SVG or MathML, and not beyond it.
+        if x.ns == .Html && tb_content_ns(t, t.b.open[i]) != .Html {
+            if name != N_TEMPLATE { return false }
+            break
+        }
         have.clear()
         nm_push_to(t.d.st.names, x.name, mut have)
         if have.len() == want.len() && starts_ci(have.view_of(), 0, lowered(want.view_of())) {
@@ -229,7 +234,7 @@ priv fn tb_foreign_end(mut t: Tree, k: Kind) -> bool {
             return false
         }
         i -= 1
-        if t.d.namespace_of(t.b.open[i]) == .Html { break }
+        if t.d.namespace_of(t.b.open[i]) == .Html && tb_content_ns(t, t.b.open[i]) == .Html { break }
     }
     {
         let mode = t.b.mode

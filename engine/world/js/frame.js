@@ -75,7 +75,7 @@ const withFrames = () => {
   /** Puts a document into the frame, instead of the one that was there. It knows its frame before anything is in it, because frames in it begin at once. */
   const setDoc = (box, d, head) => {
     const around_ = box.e.o$d; if (head) for (const [t, r] of rulesIn(head)) addRules(d, t, r, true); else if (tally.policed) inheritRules(d, around_);
-    if (box.doc !== null) { if (box.world) { quit(box); endWorld(box); } emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; }
+    if (box.doc !== null) { if (box.world || box.win) quit(box); if (box.world) endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; }
     // The window stays with the first document that follows the empty one, with all that was set on it.
     if (box.win !== null && !box.first) box.win = null;
     box.doc = d; d.o$box = box; d.o$from = box.e.o$d.o$base(); box.wait = 0; box.shut = !!box.up?.shut || (box.flags !== null && !box.flags.has('allow-same-origin'));
@@ -85,7 +85,7 @@ const withFrames = () => {
   const emptyDoc = (box) => { for (const b of boxes) if (b.up === box) dropBox(b); box.doc.o$box = undefined; box.doc.o$left = true; tally.loosened += 64; };
   const dropBox = (box) => {
     if (!boxes.delete(box)) return;
-    stopBox(box); if (box.world) quit(box); box.gone = true; endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; box.e.o$x.box = undefined;
+    stopBox(box); if (box.world || box.win) quit(box); box.gone = true; endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; box.e.o$x.box = undefined;
     letLoad(box); if (box.up === null) { nameFrames(); if (box.name) forgetName(box.name); }
   };
   const stopBox = (box) => { box.turn++; if (queued.size) later(nextQueued); if (box.asked) { letGo(box.asked); box.asked = 0; } };

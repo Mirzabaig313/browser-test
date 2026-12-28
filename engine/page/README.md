@@ -29,6 +29,7 @@ nothing else. Whoever signs the program anew has to keep both: `codesign --optio
 | `state.blood`, `frame.blood`, `sandbox.blood` | What is remembered, messages, the closing |
 | `stage.blood` | Loads `libowl_stage.dylib` (`../stage`), which draws canvases, when a page first asks for one. It has to lie beside this program |
 | `code.blood` | Written by `build.py`: the JavaScript, as Blood cannot take in a file |
+| `linux/order.py`, `order.txt` | The order of the code on Linux: the functions that run at the start stand side by side in the file. An empty page takes 14 MiB less that way. Needs lld-19; without it the build says so and goes on. After large changes: build with `OWL_NAMES=1`, then `order.py make PROGRAM` |
 | `marrow/` | Reads HTML. Changed, see its README |
 
 There is no Rust in it.

@@ -193,7 +193,7 @@ element('HTMLSlotElement', 'slot', 'name', {
   assign(...list) { for (const n of list) if (!(n instanceof Element || n instanceof Text)) throw new TypeError('only elements and texts can be given to a slot'); const mine = new Set([this]); for (const n of list) if (n.o$x?.manual) mine.add(n.o$x.manual); const was = [...new Set([...mine].map(rootOf))].flatMap((r) => slotsIn(r).filter((s) => mine.has(s))).map((s) => [s, assigned(s)]); for (const n of this.o$x?.given ?? []) more(n).manual = null; for (const n of list) { const old = more(n).manual; if (old && old !== this) old.o$x.given = old.o$x.given.filter((x) => x !== n); n.o$x.manual = this; } more(this).given = [...new Set(list)]; touch(); for (const [s, a] of was) { const b = assigned(s); if (a.length !== b.length || a.some((n, i) => n !== b[i])) signal(s); } },
 });
 W.HTMLSlotElement.prototype.o$hook = null;
-const Template = element('HTMLTemplateElement', 'template', 'shadowRootMode:e:::open|closed shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { return this.o$content; } });
+const Template = element('HTMLTemplateElement', 'template', 'shadowRootMode:e:::open|closed shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry htmlFor', { get content() { return this.o$content; } });
 Template.prototype.o$hook = {
   make(e) { const f = makeFragment(inertOf(e.o$d)); f.o$owner = e; e.o$content = f; },
   adopt(e, doc) { const to = inertOf(doc), f = e.o$content; if (f.o$t === 11 && !f.o$host && f.o$d !== to) { adoptIn(f, to); f.o$d = to; } },

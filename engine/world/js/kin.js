@@ -44,7 +44,7 @@ const withWorlds = () => {
   return (b, late) => {
     const { doc } = b, view = viewOf(b), mine = ++serial; let w = null, ports = 0;
     const shared = {
-      tally, policies, clan, view, box: b, doc, objects, asleep, blobs, channels, ends, cross, startWorker, joinShared, agentName, origin0, refused: b.refused ?? refused, top: W, boxes, frames: { openBox, dropBox, attrBox, goBox, stopBox, holdLoad, finishDoc, framesIn, boxNamed, viewOf, winOf },
+      tally, policies, clan, view, box: b, doc, objects, asleep, laterPlaces, blobs, channels, ends, cross, startWorker, joinShared, agentName, origin0, refused: b.refused ?? refused, top: W, boxes, frames: { openBox, dropBox, attrBox, goBox, stopBox, holdLoad, finishDoc, framesIn, boxNamed, viewOf, winOf },
       local: [localData, localStorage], session: [sessionData, sessionStorage], withCard: owl.withCard, memory: owl.memory, no3d: owl.no3d, stage: loadStage, isLate, needs3d, askAgent, noCard: () => { noCard(); },
       room: () => room, skew: () => skew, number: () => numberFor(b), hasCrew: () => crewed, endNumber: () => `f${mine}.${++ports}`, nextRequest,
       later(f) { tasks.push(() => { if (w !== null && w.over) return; tally.me = view; f(); }); },

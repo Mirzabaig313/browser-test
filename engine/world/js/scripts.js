@@ -140,11 +140,12 @@ const openAgain = (doc) => { if (!doc.o$html) fail('InvalidStateError', 'this is
 /** How much of a written text can be built now: up to where every element in it has its end. The rest waits for what follows. */
 const UNREAD = new Set('script style textarea title xmp iframe noembed noframes'.split(' '));
 const closedUntil = (s) => {
-  if (s.length > 65536 || !s.includes('</')) return 0; const open = [], tag = /<!--[^]*?-->|<![^>-][^>]*>|<(\/?)([a-z][^\s\/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>/gi; let good = 0, m;
+  if (s.length > 65536 || !/<\/|<body/i.test(s)) return 0; const open = [], tag = /<!--[^]*?-->|<![^>-][^>]*>|<(\/?)([a-z][^\s\/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>/gi; let good = 0, m;
   while ((m = tag.exec(s))) {
     if (m[2] !== undefined) {
       const name = lower(m[2]); if (m[1]) { const i = open.lastIndexOf(name); if (i >= 0) open.length = i; }
       else if (UNREAD.has(name)) { const end = new RegExp(`</${name}[\\s/>]`, 'gi'); end.lastIndex = tag.lastIndex; const e = end.exec(s); if (!e) return good; tag.lastIndex = e.index; open.push(name); }
+      else if (name === 'body') open.length = 0; // What follows goes to its end.
       else if (!VOID.has(name) && !m[0].endsWith('/>')) open.push(name);
     }
     if (open.length === 0) good = tag.lastIndex;
@@ -154,13 +155,21 @@ const closedUntil = (s) => {
 const writeOut = (doc) => {
   doc.o$due = false; if (doc.o$text === undefined) return;
   if (!doc.o$view && doc.o$box !== undefined && RUNS.test(doc.o$text)) { const w = liven(doc.o$box); if (w) { w.writeOut(doc); return; } }
-  // What comes after the first part goes to the end of the page, so that no script runs twice.
-  // A part without scripts whose elements are still open is built again with what follows.
-  const text = doc.o$text, on = doc.o$begun && doc.body; if (!text) return; doc.o$begun = closedUntil(text) === text.length || RUNS.test(text); doc.o$text = doc.o$begun ? '' : text; if (!on) for (const c of childrenOf(doc)) remove(c);
-  const b = on ? new Builder(text, 'h:body', doc.o$quirks, doc.o$view, on, doc.o$view, true) : new Builder(text, null, false, doc.o$view, doc, doc.o$view, true); if (!on) doc.o$quirks = b.quirks;
+  // What comes after the first part goes to the end of the page, so that no script runs twice. What is still open in it is built, and once more with what follows.
+  const text = doc.o$text, body = doc.o$begun ? doc.body : null; if (!text) return;
+  if (!body) { doc.o$begun = closedUntil(text) === text.length || RUNS.test(text); doc.o$text = doc.o$begun ? '' : text; doc.o$tail = undefined; for (const c of childrenOf(doc)) remove(c); writePart(doc, text, null); return; }
+  let n = RUNS.test(text) ? text.length : closedUntil(text); n = text.indexOf('<', n); if (n < 0) n = text.length;
+  if (doc.o$tail !== undefined) { for (let c = doc.o$tail ? doc.o$tail.o$n : body.o$f; c;) { const next = c.o$n; if (c.o$p === body) remove(c); c = next; } doc.o$tail = undefined; }
+  doc.o$text = text.slice(n); if (n > 0) writePart(doc, text.slice(0, n), body);
+  // A part for a place in the page cannot be taken back.
+  if (doc.o$text && !LATER.test(doc.o$text)) { doc.o$tail = body.o$l; writePart(doc, doc.o$text, body); }
+};
+const LATER = /<template\s[^>]*\bfor\b/i;
+const writePart = (doc, text, body) => {
+  const b = body ? new Builder(text, 'h:body', doc.o$quirks, doc.o$view, body, doc.o$view, true) : new Builder(text, null, false, doc.o$view, doc, doc.o$view, true); if (!body) doc.o$quirks = b.quirks;
   if (doc.o$view) { const at = builders.length; builders.push(b); buildOn(at); } else b.run();
 };
-const closeAgain = (doc) => { if (doc.o$text === undefined) return; if (doc.o$view) later(() => { doc.o$text = undefined; later(() => { if (kin) kin.loaded(); else fire(W, 'load'); }); }); else { doc.o$text = undefined; const b = doc.o$box; if (b) { holdLoad(b); b.done = false; b.built = true; later(() => { if (b.doc === doc) finishDoc(b); }); } } };
+const closeAgain = (doc) => { if (doc.o$text === undefined) return; if (doc.o$text && doc.o$begun && LATER.test(doc.o$text) && doc.body) { const t = doc.o$text; doc.o$text = ''; writePart(doc, t, doc.body); } if (doc.o$view) later(() => { doc.o$text = undefined; later(() => { if (kin) kin.loaded(); else fire(W, 'load'); }); }); else { doc.o$text = undefined; const b = doc.o$box; if (b) { holdLoad(b); b.done = false; b.built = true; later(() => { if (b.doc === doc) finishDoc(b); }); } } };
 
 // ---- From the first element to `load`
 

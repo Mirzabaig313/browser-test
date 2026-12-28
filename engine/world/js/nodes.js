@@ -322,7 +322,7 @@ const checkInsert = (node, parent, child, replacing) => {
   const t = parent.o$t;
   if (t !== 1 && t !== 9 && t !== 11) fail('HierarchyRequestError', 'this node can have no children');
   // Only a node that has something in it can hold its new parent.
-  if (parent === node || node.o$f || node.o$x) for (let p = parent; p; p = p.o$p ?? p.o$host ?? p.o$owner) if (p === node) fail('HierarchyRequestError', 'a node cannot be put into itself');
+  if (parent === node || node.o$f || node.o$x || node.o$content) for (let p = parent; p; p = p.o$p ?? p.o$host ?? p.o$owner) if (p === node) fail('HierarchyRequestError', 'a node cannot be put into itself');
   if (child && child.o$p !== parent) fail('NotFoundError', 'the node before which to insert is no child of this node');
   const k = node.o$t;
   if (k === 9 || k === 2) fail('HierarchyRequestError', 'this node cannot be put into another one');
@@ -518,8 +518,9 @@ const adopt = (top, doc) => {
 const adoptIn = (top, doc, old) => {
   const t = numberOf(top);
   for (let i = t; i > 0; i = afterAt(i, t)) {
-    const n = objects[i]; if (n === undefined) continue;
+    let n = objects[i]; if (n === undefined) { if (!tally.registries || old === undefined || objects[Tp[i]]?.o$x?.reg === undefined || (Tw[i] & 15) !== 1) continue; n = nodeAt(i); }
     if (clan !== null) dressFor(n, doc); n.o$d = doc; if (n.o$t !== 1) continue;
+    if (old === undefined && n.o$content) n.o$hook?.adopt?.(n, doc);
     if (old !== undefined) {
     if (tally.registries) moveReg(n, old, doc);
     if (n.o$x?.attrs) for (const a of n.o$x.attrs.values()) a.o$d = doc;
@@ -530,10 +531,10 @@ const adoptIn = (top, doc, old) => {
   }
 };
 
-const copyOne = (n, doc, fall, up) => {
+const copyOne = (n, doc, fall) => {
   switch (n.o$t) {
     case 1: {
-      const c = makeElement(doc, n.o$q, n.o$u, n.o$r, n.o$x?.is ?? null, false, tally.registries ? copyReg(n, doc, fall, up) : undefined); if (n.o$x?.keep) more(c).keep = c.o$x.reg === null;
+      const c = makeElement(doc, n.o$q, n.o$u, n.o$r, n.o$x?.is ?? null, false, tally.registries ? copyReg(n, doc, fall) : undefined); if (n.o$x?.keep) more(c).keep = true;
       if (n.o$a) { if (c.o$ce || c.o$hook?.attr) for (let i = 0; i < n.o$a.length; i += 2) putAttr(c, n.o$a[i], n.o$a[i + 1]); else { c.o$a = n.o$a.slice(); const id = attr(c, 'id'); if (id) native.tSetId(c.o$i, id); } }
       if (c.o$a) for (let i = 0; i < c.o$a.length; i += 2) if (typeof c.o$a[i] === 'string' && c.o$a[i].startsWith('on')) attrHandler(c, c.o$a[i], c.o$a[i + 1]);
       n.o$hook?.copy?.(n, c); if (tally.policed && hasAttr(n, 'style')) { isShut(n); if (n.o$x?.shut !== undefined) more(c).shut = n.o$x.shut; } if (n.o$x?.nonce) more(c).nonce = n.o$x.nonce;
@@ -542,7 +543,7 @@ const copyOne = (n, doc, fall, up) => {
     case 2: return makeAttr(doc, n.o$q, n.o$u, n.o$r, n.value);
     case 3: return makeText(doc, n.o$s);
     case 4: return makeData(CDATASection, 4, doc, n.o$s);
-    case 7: { const c = makeData(ProcessingInstruction, 7, doc, n.o$s); c.o$q = n.o$q; return c; }
+    case 7: { const c = makeData(ProcessingInstruction, 7, doc, n.o$s); c.o$q = n.o$q; noteMark(c); return c; }
     case 8: return makeData(Comment, 8, doc, n.o$s);
     case 9: return makeDocument(n.o$html, n.o$kind, n);
     case 10: return makeDoctype(doc, n.o$q, n.o$pub, n.o$sys);
@@ -550,24 +551,26 @@ const copyOne = (n, doc, fall, up) => {
   }
 };
 /** `fall`: the registry for what has none, and undefined to leave it so. */
-const copy = (top, doc, deep, fall, up) => {
-  const first = copyOne(top, doc, fall, up); if (tally.policed) styledIn(doc);
+const copy = (top, doc, deep, fall) => {
+  const first = copyOne(top, doc, fall); if (tally.policed) styledIn(doc);
   if (first.o$t === 9) doc = first;
-  // A root without a registry stays without one: those in a template often are, and get theirs from whoever copies them.
-  const ofRoot = (s) => { const g = regOf(s); return g?.o$docs ? g : g === null ? registryAt(doc) === null ? undefined : null : doc.o$x?.reg ? null : undefined; };
+  // A root without a registry stays without one, and so does what is in it.
+  const ofRoot = (s) => { const g = s.o$x?.reg !== undefined ? s.o$x.reg : docOf(s).o$x?.reg; return g?.o$docs ? g : g === null || noReg(docOf(s)) ? noneIn(doc) : globalIn(doc); };
+  /** In an element that is to stay without one nothing takes `fall`. */
+  const fallFor = (n) => { if (fall && tally.registries) for (let p = n.o$p; p; p = p === top ? null : p.o$p) if (p.o$x?.keep && regOf(p) === null) return null; return fall; };
   const roots = (a, b) => {
     const s = a.o$x?.shadow;
-    if (s?.o$clonable) { const r = attachShadow(b, { mode: s.o$mode, clonable: true, serializable: s.o$serial, delegatesFocus: s.o$delegates, slotAssignment: s.o$manual ? 'manual' : 'named' }, ofRoot(s), !!s.o$x?.keep); r.o$declared = s.o$declared; for (let c = s.o$f; c; c = c.o$n) link(copy(c, doc, true, fall, r), r, null); }
+    if (s?.o$clonable) { const r = attachShadow(b, { mode: s.o$mode, clonable: true, serializable: s.o$serial, delegatesFocus: s.o$delegates, slotAssignment: s.o$manual ? 'manual' : 'named' }, ofRoot(s), !!s.o$x?.keep); if (s.o$x?.keep) more(r).keep = true; r.o$declared = s.o$declared; r.o$known ||= s.o$declared && s.o$known; for (let c = s.o$f; c; c = c.o$n) link(copy(c, doc, true), r, null); }
     if (deep && a.o$content) for (let c = a.o$content.o$f; c; c = c.o$n) link(copy(c, a.o$content.o$d, true), b.o$content, null);
   };
   if (top.o$t === 1) roots(top, first);
   if (!deep || top.o$t === 2) return first;
   // What no script has seen, Blood copies on its own.
-  const t = numberOf(top), plain = !tally.registries || (!docOf(top).o$x?.reg && !doc.o$x?.reg && (fall === undefined || fall === registryAt(doc))); let to = numberOf(first);
+  const t = numberOf(top), from = docOf(top), plain = !tally.registries || (!from.o$x?.reg && !doc.o$x?.reg && (fall ? fall === registryAt(doc) : from === doc || !noReg(from))); let to = numberOf(first);
   for (let i = Tf[t]; i > 0;) {
     const k = plain && objects[i] === undefined ? native.tCopy(i, tally.someCustom) : 0;
     if (k !== 0) { seeNew(); native.tPut(to, k, 0); } else {
-      const n = nodeAt(i), c = copyOne(n, doc, fall, objects[to]);
+      const n = nodeAt(i), c = copyOne(n, doc, fallFor(n));
       native.tPut(to, c.o$i, 0);
       if (n.o$t === 1) roots(n, c);
       if (Tf[i] !== 0) { i = Tf[i]; to = c.o$i; continue; }
@@ -624,7 +627,15 @@ const childNode = {
 const between = {
   get previousElementSibling() { let i = Tv[this.o$i]; while (i > 0 && (Tw[i] & 15) !== 1) i = Tv[i]; return nodeAt(i); },
   get nextElementSibling() { let i = Tn[this.o$i]; while (i > 0 && (Tw[i] & 15) !== 1) i = Tn[i]; return nodeAt(i); },
+  beforeHTMLUnsafe(s) { const f = besideText(this, html(s)); if (f) preInsert(f, this.o$p, this); },
+  afterHTMLUnsafe(s) { const f = besideText(this, html(s)); if (f) preInsert(f, this.o$p, this.o$n); },
+  replaceWithHTMLUnsafe(s) { const f = besideText(this, html(s)); if (f) replace(this, f, this.o$p); },
+  streamBeforeHTMLUnsafe() { return textSink((s) => this.beforeHTMLUnsafe(s)); },
+  streamAfterHTMLUnsafe() { return textSink((s) => this.afterHTMLUnsafe(s)); },
+  streamReplaceWithHTMLUnsafe() { return textSink((s) => this.replaceWithHTMLUnsafe(s)); },
 };
+/** Text as nodes for a place beside this one. `null`: it stands nowhere. */
+const besideText = (n, s) => { const p = n.o$p; return !p ? null : parseInside(s, p.o$t === 1 ? p : makeElement(docOf(n), 'body', HTML, null, null, false), true); };
 const parentNode = {
   get children() { const x = more(this); return x.elements ?? (x.elements = liveList(HTMLCollection, () => elementsOf(this))); },
   get firstElementChild() { let i = Tf[this.o$i]; while (i > 0 && (Tw[i] & 15) !== 1) i = Tn[i]; return nodeAt(i); },
@@ -659,7 +670,7 @@ const replaceData = (n, at, count, data) => {
   if (at + count > size) count = size - at;
   if (tally.watchers) record(n, 'characterData', { old });
   n.o$s = old.slice(0, at) + data + old.slice(at + count);
-  touch(); soiled(n.o$i);
+  touch(); soiled(n.o$i); if (n.o$t === 7) noteMark(n);
   if (tally.someRanges) for (const r of ranges()) {
     if (r.o$sn === n && r.o$so > at) r.o$so = r.o$so <= at + count ? at : r.o$so + data.length - count;
     if (r.o$en === n && r.o$eo > at) r.o$eo = r.o$eo <= at + count ? at : r.o$eo + data.length - count;
@@ -682,6 +693,8 @@ class CharacterData extends Node {
 }
 mix(CharacterData, childNode, between);
 define(CharacterData.prototype, Symbol.unscopables, { value: { __proto__: null, before: true, after: true, replaceWith: true, remove: true }, configurable: true });
+/** Text for a place in the page, piece by piece. It is read when all of it is there. */
+const textSink = (done) => { let all = ''; return new WritableStream({ write(s) { all += html(s); }, close() { done(all); } }); };
 class Text extends CharacterData {
   constructor(s = '') { return makeText(document, str(s)); }
   get nodeName() { return '#text'; }
@@ -705,7 +718,41 @@ class Text extends CharacterData {
   }
 }
 class CDATASection extends Text { get nodeName() { return '#cdata-section'; } }
-class ProcessingInstruction extends CharacterData { get nodeName() { return this.o$q; } get target() { return this.o$q; } get sheet() { return null; } }
+/** What an instruction says, read like attributes: a map, empty when any of it is not one. */
+const saidBy = (n) => {
+  const out = new Map(), s = n.o$s, one = /[ \t\r\n]*([^ \t\r\n="'<>&\/?]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')(?=[ \t\r\n]|$)/y;
+  while (one.lastIndex < s.length) {
+    const at = one.lastIndex, m = one.exec(s); if (m === null) return /[^ \t\r\n]/.test(s.slice(at)) ? new Map() : out;
+    const v = m[2] ?? m[3]; if (out.has(m[1]) || !XMLWHOLE.test(m[1]) || /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/.test(v)) return new Map();
+    out.set(m[1], v.replace(/&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([\da-fA-F]+));/g, (_, k, d, x) => k ? { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[k] : String.fromCodePoint(Math.min(parseInt(d ?? x, d ? 10 : 16), 0x10ffff))));
+  }
+  return out;
+};
+const saysNow = (n, all) => { setData(n, [...all].map(([k, v]) => `${k}="${v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}"`).join(' ')); };
+/** The instructions that mark a place for a later `<template for>`, by the name they had once: a page can have thousands. */
+const laterPlaces = kin ? kin.laterPlaces : new Map();
+const noteMark = (n) => { if (n.o$q !== 'marker' && n.o$q !== 'start') return; const k = saidBy(n).get('name'); if (!k) return; let all = laterPlaces.get(k); if (all === undefined) laterPlaces.set(k, all = []); if (!all.some((r) => r.deref() === n)) all.push(new WeakRef(n)); };
+/** The first of them in a tree that has this name. */
+const markIn = (name, scope) => {
+  const all = laterPlaces.get(name); if (all === undefined) return null; let first = null, gone = false;
+  for (const r of all) { const n = r.deref(); if (n === undefined) { gone = true; continue; } if (saidBy(n).get('name') === name && n !== scope && holds(scope, n) && (first === null || first.compareDocumentPosition(n) & 2)) first = n; }
+  if (gone) { const left = all.filter((r) => r.deref() !== undefined); if (left.length) laterPlaces.set(name, left); else laterPlaces.delete(name); }
+  return first;
+};
+const makeInstruction = (doc, t, s) => { if (!XMLWHOLE.test(t) || s.includes('?>')) fail('InvalidCharacterError', 'this cannot be in a processing instruction'); const p = makeData(ProcessingInstruction, 7, doc, s); p.o$q = t; noteMark(p); return p; };
+class ProcessingInstruction extends CharacterData {
+  constructor(t, s = '') { need(arguments, 1, 'ProcessingInstruction'); return makeInstruction(document, str(t), str(s)); }
+  get nodeName() { return this.o$q; }
+  get target() { return this.o$q; }
+  get sheet() { return null; }
+  hasAttributes() { return saidBy(this).size > 0; }
+  getAttributeNames() { return [...saidBy(this).keys()]; }
+  getAttribute(k) { need(arguments, 1, 'getAttribute'); return saidBy(this).get(str(k)) ?? null; }
+  hasAttribute(k) { need(arguments, 1, 'hasAttribute'); return saidBy(this).has(str(k)); }
+  setAttribute(k, v) { need(arguments, 2, 'setAttribute'); k = str(k); v = str(v); if (badName(k, true)) fail('InvalidCharacterError', `"${k}" is no name of an attribute`); saysNow(this, saidBy(this).set(k, v)); }
+  removeAttribute(k) { need(arguments, 1, 'removeAttribute'); const all = saidBy(this); if (all.delete(str(k))) saysNow(this, all); }
+  toggleAttribute(k, on) { need(arguments, 1, 'toggleAttribute'); k = str(k); if (badName(k, true)) fail('InvalidCharacterError', `"${k}" is no name of an attribute`); const all = saidBy(this), has = all.has(k); on = on === undefined ? !has : !!on; if (on === has) return on; if (on) all.set(k, ''); else all.delete(k); saysNow(this, all); return on; }
+}
 class Comment extends CharacterData { constructor(s = '') { return makeData(Comment, 8, document, str(s)); } get nodeName() { return '#comment'; } }
 const dataMaker = (C) => { const M = function (type, doc, s, i) { this.o$t = type; this.o$d = doc; this.o$i = i ?? newNumber(this, type, 0, 0); this.o$c = false; this.o$k = null; this.o$x = null; this.o$e = null; this.o$s = s; }; M.prototype = C.prototype; return M; };
 const TextMaker = dataMaker(Text), CommentMaker = dataMaker(Comment), dataMakers = new Map([[Comment, CommentMaker], ...[CDATASection, ProcessingInstruction].map((C) => [C, dataMaker(C)])]);
@@ -896,8 +943,8 @@ class Element extends Node {
     need(arguments, 2, 'insertAdjacentHTML');
     const w = lower(str(where)); let c = this;
     if (w === 'beforebegin' || w === 'afterend') { c = this.o$p; if (!c || c.o$t === 9) fail('NoModificationAllowedError', 'this element has no parent'); } else if (w !== 'afterbegin' && w !== 'beforeend') fail('SyntaxError', `"${where}" is no place`);
-    if (c.o$t !== 1 || (c.o$q === 'html' && c.o$u === HTML && c.o$d.o$html)) c = makeElement(this.o$d, 'body', HTML, null, null, false);
-    adjacent(this, w, parseInside(html(s), c));
+    const at = c; if (c.o$t !== 1 || (c.o$q === 'html' && c.o$u === HTML && c.o$d.o$html)) c = makeElement(this.o$d, 'body', HTML, null, null, false);
+    adjacent(this, w, parseInside(html(s), c, false, at));
   }
   get innerHTML() { return inside(this.o$content ?? this, this.o$d.o$html); }
   set innerHTML(s) { const to = this.o$content ?? this; const f = parseInside(s === null ? '' : html(s), this); replaceAll(f, to); }
@@ -909,6 +956,11 @@ class Element extends Node {
     replace(this, parseInside(s === null ? '' : html(s), p), this.o$p);
   }
   setHTMLUnsafe(s) { const to = this.o$content ?? this; replaceAll(parseInside(html(s), this, true), to); }
+  appendHTMLUnsafe(s) { preInsert(parseInside(html(s), this, true), this.o$content ?? this, null); }
+  prependHTMLUnsafe(s) { const to = this.o$content ?? this; preInsert(parseInside(html(s), this, true), to, to.o$f); }
+  streamHTMLUnsafe() { replaceAll(null, this.o$content ?? this); return this.streamAppendHTMLUnsafe(); }
+  streamAppendHTMLUnsafe() { return textSink((s) => { const to = this.o$content ?? this; preInsert(parseInside(s, this, true, this, to), to, null); }); }
+  streamPrependHTMLUnsafe() { return textSink((s) => this.prependHTMLUnsafe(s)); }
   getHTML(o) { return inside(this.o$content ?? this, this.o$d.o$html, o); }
   get customElementRegistry() { return regFor(this); }
   attachShadow(init) { need(arguments, 1, 'attachShadow'); return attachShadow(this, init); }
@@ -1071,6 +1123,11 @@ class ShadowRoot extends DocumentFragment {
   get innerHTML() { return inside(this, true); }
   set innerHTML(s) { replaceAll(parseInside(s === null ? '' : html(s), this.o$host, false, this), this); }
   setHTMLUnsafe(s) { replaceAll(parseInside(html(s), this.o$host, true, this), this); }
+  appendHTMLUnsafe(s) { preInsert(parseInside(html(s), this.o$host, true, this), this, null); }
+  prependHTMLUnsafe(s) { preInsert(parseInside(html(s), this.o$host, true, this), this, this.o$f); }
+  streamHTMLUnsafe() { replaceAll(null, this); return this.streamAppendHTMLUnsafe(); }
+  streamAppendHTMLUnsafe() { return textSink((s) => { preInsert(parseInside(s, this.o$host, true, this, this), this, null); }); }
+  streamPrependHTMLUnsafe() { return textSink((s) => this.prependHTMLUnsafe(s)); }
   getHTML(o) { return inside(this, true, o); }
   get activeElement() { return tally.focus && holdsAcross(this, tally.focus) ? retarget(tally.focus, this) : null; }
   get styleSheets() { return sheetsOf(this); }
@@ -1224,18 +1281,26 @@ const setReg = (n, r, keep) => {
   if (r !== null && r === registryAt(d)) { if (n.o$x) { n.o$x.reg = undefined; n.o$x.keep = false; } } else { more(n).reg = r; n.o$x.keep = !!keep; }
   if (r?.o$docs && !r.o$docs.some((w) => w.deref() === d)) r.o$docs.push(new WeakRef(d));
 };
+/** Has a document none, not even later? A frame gets its window, and with it a registry, when somebody asks for it. */
+const noReg = (doc) => registryAt(doc) === null && !doc.o$box;
+/** What to write at a node of this document that has the one of its window (or none, where there is no window), and what at one that has none. */
+const globalIn = (doc) => doc.o$x?.reg ? null : undefined, noneIn = (doc) => noReg(doc) ? undefined : null;
 /** A node came from `old` to `doc`. Registries of a window stay behind, those that pages made come along. */
 const moveReg = (n, old, doc) => {
   const x = n.o$x, r = x?.reg !== undefined ? x.reg : old.o$x?.reg;
-  if (r) { setReg(n, r); return; }
-  if (r === null && (x.keep || n.o$p?.o$x?.reg === null)) return;
-  if (doc.o$x?.reg) more(n).reg = null; else if (x) x.reg = undefined;
+  if (r?.o$docs) { setReg(n, r); return; }
+  if (x?.keep && (r === null || noReg(old))) { x.reg = null; return; }
+  let v = globalIn(doc);
+  // One without any takes that of what is around it, unless a page made that one.
+  if (n.o$t === 1 && (r === null || noReg(old))) { const p = n.o$p, q = p && (p.o$t !== 11 || p.o$host) ? p.o$x?.reg : undefined; if (q !== undefined) v = null; }
+  if (v === null) more(n).reg = null; else if (x) x.reg = undefined;
 };
-/** What a copy of a node gets, for `makeElement`. `fall`: in place of none. `up`: where the copy will be. */
-const copyReg = (n, doc, fall, up) => {
-  const r = regOf(n); if (r?.o$docs) return r;
-  if (r !== null) return doc.o$x?.reg ? null : undefined;
-  return fall === undefined || n.o$x?.keep || up?.o$x?.reg === null ? null : fall;
+/** What a copy of a node gets, for `makeElement`. `fall`: in place of none. */
+const copyReg = (n, doc, fall) => {
+  const old = docOf(n), x = n.o$x, r = x?.reg !== undefined ? x.reg : old.o$x?.reg;
+  if (r?.o$docs) return r;
+  if (r !== null && !noReg(old)) return globalIn(doc);
+  return !fall || x?.keep ? noneIn(doc) : fall.o$docs ? fall : globalIn(doc);
 };
 /** Something that a script gives as `customElementRegistry`. */
 const givenReg = (o, doc) => {
@@ -1357,7 +1422,7 @@ class CustomElementRegistry {
     let w = this.o$wait.get(name); if (!w) { let yes; const p = new Promise((y) => { yes = y; }); this.o$wait.set(name, w = { p, yes }); }
     return w.p;
   }
-  upgrade(n) { asNode(n, 'the argument of upgrade'); for (const e of [...(n.o$t === 1 ? [n] : []), ...everywhere(n)]) if (e.o$ce === 0 && isCustom(e)) tryUpgrade(e); flush(); }
+  upgrade(n) { asNode(n, 'the argument of upgrade'); for (const e of [...(n.o$t === 1 ? [n] : []), ...everywhere(n)]) if (e.o$ce === 0 && isCustom(e) && (!tally.registries || regOf(e) === this)) tryUpgrade(e); flush(); }
   /** Gives this registry to all from a node down that have none. */
   initialize(n) {
     asNode(n, 'the argument of initialize'); const t = numberOf(n);
