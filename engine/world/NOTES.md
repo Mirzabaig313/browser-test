@@ -124,6 +124,23 @@ Interpreted, like the scripts. `checks/wasm.py` runs small modules of our own (`
 - What a frame still lacks: `this` at the top of a plain script is the raw global and not `window` (`JSEvaluateScript` can be told, but then runs the script in the world where that object was made); scripts in XML documents don't run; its document is read whole and not in pieces; sizes in it are guessed; no `storage` events.
 - Check: `python3 -I checks/frames.py PROGRAM`.
 
+### What frames that are gone leave behind
+
+Each frame with scripts has its own context of JavaScriptCore, about 3 MB before any library. One object of it that something else still has keeps all of it.
+
+- What all frames of a page share (`tally`, lists of ranges, of waiting elements, of places) is made with `tally.row()` and `tally.weak()`, so that it has the classes of the page and not of one frame.
+  Whoever adds something there: take these two, and forget it in `emptyDoc` (`frame.js`) when it belongs to one document. The focus and the window of the last script were such cases.
+- `world/checks/frames.py left` opens 120 documents in one frame with a range, a query for the size of the window and a focus. Each document with a range or such a query left 3 MB behind before; now 120 take 1 to 2 MB more than 20.
+- A listener that a frame puts on the window around it, and never takes away, keeps the frame. That is as it should be: the listener can still be called.
+- **Not solved:** the whole Speedometer (ten rounds of 20 parts, a new frame each time) still grows by about 40 MB a round, from 192 to between 565 and 611 MB on GitHub's Linux. JavaScriptCore itself counts most of it:
+  335 MB after ten rounds, 196 of them outside its cells, such as the text of scripts. React, the news pages, charts and the dashboard alone stay level after two or three rounds. The editor made with CodeMirror
+  alone grows by about 10 MB a round: that is the smallest case (`?suites=Editor-CodeMirror&iterationCount=5`).
+- What was looked at there: a snapshot of the heap (`GCDebuggingSnapshot`) shows the closed windows only behind objects that were marked by the collector's "Output" step, which is the one for values of
+  `WeakMap`s and the like. Whoever has those keys is not named. Next steps: name the `WeakMap` by writing its cell for each value; try the editor's page without `MutationObserver`, `Selection` and `fetch`, one at a time;
+  look at functions that still wait for an answer (`AsyncFunctionGenerator` had no holder in the snapshot either).
+- Tried without effect on the whole test, and left out: asking the `WeakRef`s of ranges only when their own document changes. One that is asked keeps its object until the task is over, and ranges are asked at each
+  change, so the snapshot showed them first. Without them the same windows stay.
+
 ## Custom elements
 
 - Each element knows its state (`o$ce`: not looked at, will be upgraded, custom, failed, its constructor runs), and each definition the world that it came from, for errors and callbacks.
@@ -173,6 +190,7 @@ JavaScriptCore ends everything on the stack, our own code too, and runs no `fina
 4. **Service workers** are not defined, so pages can see that. The policy of a page is held against requests by the keeper, see `../keeper/README.md`.
 5. **Layout.** Sizes are stand-ins: hidden is 0, the window is as large as the keeper says (1280 × 800 without a word), all else is what it says or one line high. Files of style sheets are not fetched, so what only they hide is shown to the agent.
 6. `transitionend` and `animationend` never come. `DataTransfer`, `TouchEvent`, choosing files, IndexedDB and `crypto.subtle` other than `digest` are missing. Scripts in XHTML run after the whole page.
+7. `FinalizationRegistry` never calls back.
 
 ## What isn't safe yet
 

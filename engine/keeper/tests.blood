@@ -473,3 +473,19 @@ test "what is a file and no page" {
     assert !owl.keeper.shelf.is_file(200, head_of("text/html", "inline; filename=a.html"))
     assert !owl.keeper.shelf.is_file(404, head_of("text/html", "attachment"))
 }
+
+test "requests are forgotten with time" {
+    let c = owl.keeper.Count {}
+    let s: u64 = 1_000_000_000
+    c.back(100 * s, 200)
+    c.n = 600
+    c.back(109 * s, 200)
+    assert c.n == 600
+    c.back(115 * s, 200)
+    assert c.n == 400
+    // The five seconds that were left over count for the next time.
+    c.back(120 * s, 200)
+    assert c.n == 200
+    c.back(100_000 * s, 200)
+    assert c.n == 0
+}

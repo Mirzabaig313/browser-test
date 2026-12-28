@@ -25,12 +25,28 @@ got.push(typeof window.navigator.userAgent,e.contentWindow.name==='');e.contentW
     "/evil.html": (HTML, """<p id=p onclick="parent.did.push('click')">evil <a id=a href="javascript:parent.did.push('link')">x</a><img src=x onerror="parent.did.push('img')"><svg onload="parent.did.push('svg')"></svg><iframe src="javascript:parent.parent.did.push('address')"></iframe><iframe srcdoc="<script>parent.parent.did.push('inner')</script>"></iframe><script>parent.did.push('script');top.document.title='taken'</script><script src=evil.js></script><script type=module>parent.did.push('module')</script>"""), "/evil.js": ("text/javascript", "top.did.push('file')"),
     "/jail.html": (HTML, """<title>mine</title><script>var did=[]</script><iframe id=a sandbox='allow-same-origin' src=evil.html></iframe><iframe id=b sandbox='allow-scripts' src=evil.html></iframe><iframe id=c sandbox='allow-scripts' srcdoc="<script>parent.did.push('srcdoc')</script>"></iframe><iframe id=d sandbox src="javascript:parent.did.push('javascript')"></iframe><iframe id=x src='http://localhost:PORT/evil.html'></iframe>"""),
     "/loop.html": (HTML, """<script>const done=new Promise(y=>{const n=+location.search.slice(3);let i=0;const go=()=>{if(i++>=n)return y('done');const f=document.createElement('iframe');f.src='a.html?'+i;f.onload=()=>{f.contentWindow.big=new Array(20000).fill(i);f.contentDocument.body.append('x'.repeat(100000));f.remove();setTimeout(go)};document.body.append(f)};onload=go})</script><body>"""),
+    # Forty frames one after the other, each with twenty files of its own.
+    "/endless.html": (HTML, "<p>asks<script>(async()=>{for(let i=0;;i++)await fetch('/data.txt?e'+i).catch(()=>{})})()</script>"),
+    "/sheets.html": (HTML, "<link rel=stylesheet href='/big?css-7.1'><link rel=stylesheet href='/big?css-7.2'><link rel=stylesheet href='/big?css-7.3'><p id=p>sheets"),
+    "/down.html": (HTML, "<body><script>const e=document.createElement('iframe');e.src='down.html?'+(+location.search.slice(1)+1);document.body.append(e)</script>"),
+    "/live.html": (HTML, "<script>var x=1</script>"),
+    "/many.html": (HTML, """<script>const done=new Promise(y=>{let i=0,n=0;window.count=()=>{n++};const go=()=>{if(i++>=40)return y('loaded '+n);const f=document.createElement('iframe');f.src='files.html?'+i;f.onload=()=>{f.remove();setTimeout(go,0)};document.body.append(f)};onload=go})</script><body>"""),
+    "/files.html": (HTML, "<script>for(let i=0;i<20;i++)document.write(`<script src='count.js?${location.search.slice(1)}.${i}'><\\/script>`)</script>"), "/count.js": ("text/javascript", "parent.count()"),
     "/hostile.html": (HTML, """<iframe id=s sandbox src=shut.html></iframe><iframe id=t sandbox='allow-scripts' srcdoc='<p>inline'></iframe><iframe id=o src='http://localhost:1/x'></iframe><iframe id=d src='data:text/html,<p>data'></iframe><iframe id=u sandbox src=b.html name=un></iframe>"""),
 }
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         p = self.path.split("?")[0]; body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(); seen.append((self.command, self.path, body, self.headers.get("cookie")))
+        if p in ("/hold", "/stays"):
+            # A connection that nobody answers, and an answer that stays open. Of one address there are six at a time, so the check uses two.
+            if p == "/stays": self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Access-Control-Allow-Origin", "*"); self.end_headers(); self.wfile.write(b"data: 1\n\n"); self.wfile.flush()
+            time.sleep(6); self.close_connection = True; return
+        if p == "/big":
+            kind, _, n = self.path.split("?")[1].partition("-"); b = b"/*" + b"x" * (int(n.split(".")[0]) * 1_000_000) + b"*/"; self.send_response(200); self.send_header("Content-Type", "text/" + kind); self.send_header("Content-Length", str(len(b))); self.end_headers()
+            try: self.wfile.write(b)
+            except OSError: pass
+            return
         kind, text = (HTML, "<p id=p>" + self.headers.get("content-type", "") + " " + body) if p == "/post.html" else FILES.get(p, (HTML, "nothing here")); b = text.encode("utf-8" if "utf-8" in kind else "latin-1")
         self.send_response(200); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(b)))
         if p == "/set.html": self.send_header("Set-Cookie", "from=frame; path=/")
@@ -41,6 +57,10 @@ s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); FILES["/jail.html"] = (HTML,
 def run(name, script=None, *more):
     p = subprocess.run([sys.argv[1], BASE + name, "--stats", "--log", "--seconds", "25", *(["--script", script] if script else []), *more], capture_output=True, text=True, timeout=60)
     return p.stdout.strip().replace(BASE, ""), p.stderr.replace(BASE, ""), next((json.loads(l) for l in p.stderr.splitlines() if l.startswith('{"ms"')), {})
+def quiet(name, script):
+    """Without `--log`: what does somebody hear who asked for nothing?"""
+    p = subprocess.run([sys.argv[1], BASE + name, "--stats", "--seconds", "25", "--script", script], capture_output=True, text=True, timeout=60)
+    return p.stdout.strip(), p.stderr, next((json.loads(l) for l in p.stderr.splitlines() if l.startswith('{"ms"')), {})
 def check(name, ok, seen=""):
     global bad; bad += not ok; print(("ok   " if ok else "BAD  ") + name + ("" if ok else f": {seen}"), flush=True)
 def says(name, page, script, want, part=lambda x: x):
@@ -81,6 +101,10 @@ if not ONLY or "text" in ONLY:
     out, _, _ = run("/hostile.html"); check("what the agent reads of closed ones", "(frame: http://localhost:1/x)" in out and "inline" in out and "never" not in out and "(frame: data:)" in out and "<p>data" not in out, out)
 if not ONLY or "loop" in ONLY:
     sizes = [run(f"/loop.html?n={n}", "done")[2].get("page_most_mb", 999) for n in (20, 400)]; check(f"made and dropped: 20 take {sizes[0]} MB, 400 take {sizes[1]} MB", 0 < sizes[1] < sizes[0] + 6)
+if not ONLY or "left" in ONLY:
+    # What the page knows of all frames together must hold none that is gone: a range, a query for the size of the window, the field with the focus.
+    code = """(async()=>{const e=document.createElement('iframe');document.body.append(e);for(let i=0;i<120;i++){const l=new Promise(y=>e.onload=y);e.srcdoc='<input id=i><p id=p>'+i+'</p><script>const r=document.createRange();r.setStart(p,0);matchMedia("(min-width:1px)").onchange=()=>1;i.focus()</'+'script>';await l}e.remove();return 'done'})()"""
+    sizes = [run("/form.html", code.replace("<120", f"<{n}"))[2].get("page_most_mb", 999) for n in (20, 120)]; check(f"left by the documents of one frame: 20 take {sizes[0]} MB, 120 take {sizes[1]} MB", 0 < sizes[1] < sizes[0] + 20)
 if not ONLY or "row" in ONLY:
     # One after the other with nothing between them but `load`: each must not hold the one before.
     code = """(async()=>{for(let i=0;i<200;i++){const e=document.createElement('iframe');e.srcdoc='<script>1</'+'script>';const l=new Promise(y=>e.onload=y);document.body.append(e);await l;e.contentWindow.big=new Array(2e4).fill(1.5);e.remove()}return 'done'})()"""
@@ -92,4 +116,26 @@ if not ONLY or "once" in ONLY:
     (a, _, few), (b, _, many) = run("/form.html", code % 20), run("/form.html", code % 200); check(f"200 in one script take {many.get('page_most_mb')} MB, 20 take {few.get('page_most_mb')}", "200 done" in b and many.get("page_most_mb", 999) < few.get("page_most_mb", 0) + 60, (a + b)[:200])
     out, err, _ = run("/form.html", """new Promise(y=>{window.said=[];const e=document.createElement('iframe');e.srcdoc='<script>const p=parent;p.said.push(1);frameElement.remove();p.said.push(document.createElement("p").localName);try{setTimeout(()=>p.said.push("no"))}catch(e){}p.said.push(2)</'+'script>';document.body.append(e);setTimeout(()=>y(said.join()),300)})""")
     check("a frame that removes itself runs to its end", "1,p,2" in out and "no" not in out, out[:200] + err[-300:])
+if not ONLY or "limits" in ONLY:
+    out, err, st = quiet("/many.html", "done"); check("forty frames one after the other, twenty files in each", "loaded 800" in out and st.get("limits") == [], (out[:200], err[-600:]))
+    seen.clear(); out, err, st = quiet("/form.html", "(async()=>{let good=0,not=0;for(let i=0;i<30;i++)await Promise.all(Array.from({length:50},(_,k)=>fetch('/data.txt?'+i+'.'+k).then(()=>good++,()=>not++)));return good+' '+not})()"); n = sum(x[1].startswith("/data.txt?") for x in seen)
+    check("a page that asks without end is stopped, and that is told", 590 <= n <= 1000 and f"{n} {1500 - n}" in out and "Limit: more than 600 requests for one document" in err and len(st.get("limits", [])) == 1, (n, out[:200], err[-600:]))
+    seen.clear(); out, err, st = quiet("/form.html", "(async()=>{let good=0,not=0;const one=async(j)=>{const e=document.createElement('iframe');e.src='/live.html?'+j;await new Promise(y=>{e.onload=y;document.body.append(e)});const w=e.contentWindow;if(w.fetch)await Promise.all(Array.from({length:400},(_,k)=>w.fetch('/data.txt?'+j+'.'+k).then(()=>good++,()=>not++)));e.remove()};for(let j=0;j<10;j++)await one(j);return good+' '+not})()"); n = sum(x[1].startswith("/data.txt?") for x in seen)
+    check("frames do not get around that", 2300 <= n <= 3400 and "Limit: more than 2400 requests for one page with its frames" in err, (n, out[:200], err[-600:]))
+    out, err, st = quiet("/down.html", "new Promise(y=>setTimeout(y,1200,1))"); check("too many frames in each other are told", "Limit: " in err and "frames in each other" in err, err[-600:])
+    # Each limit that a page can reach has to say so to somebody who did not ask.
+    for name, at, script, word in (
+        ("WebSockets", "/form.html", "for(let i=0;i<25;i++)new WebSocket('ws://'+location.host+'/hold?'+i);new Promise(y=>setTimeout(y,800,1))", "more than 20 WebSockets at a time"),
+        ("answers that stay open", "/form.html", "for(let i=0;i<16;i++)new EventSource((i%2?'http://localhost:'+location.port:'')+'/stays?'+i);new Promise(y=>setTimeout(y,2500,1))", "answers at a time that stay open"),
+        ("one large file", "/form.html", "fetch('/big?plain-34').then(r=>r.text()).then(t=>t.length,()=>'no')", "MB for one file"),
+        ("all files", "/form.html", "(async()=>{let n=0;for(let i=0;i<22;i++)try{n+=(await(await fetch('/big?plain-7.'+i)).arrayBuffer()).byteLength}catch{return n}return n})()", "more than 128 MB for one page"),
+        ("style sheets", "/sheets.html", "new Promise(y=>setTimeout(()=>y(p.offsetWidth),1500))", "MB in all of a page"),
+        ("sending", "/form.html", "fetch('/post.html',{method:'POST',body:new Uint8Array(34e6)}).catch(()=>1)", "MB to send at once"),
+        ("workers", "/form.html", "const u=URL.createObjectURL(new Blob(['setInterval(()=>{},50)']));for(let i=0;i<20;i++)new Worker(u);new Promise(y=>setTimeout(y,500,1))", "more workers at a time")):
+        out, err, st = quiet(at, script); check(f"told: {name}", any(word in x for x in st.get("limits", [])) and "Limit: " in err, (out[:200], err[-500:]))
+    # A page that asks without end, and another tab beside it.
+    p = subprocess.Popen([sys.argv[1], "--seconds", "4"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); seen.clear(); begun = time.time()
+    def call(name, **a): p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": a}}) + "\n"); p.stdin.flush(); return p.stdout.readline()
+    first = call("open", url=BASE + "/endless.html"); one = time.time(); other = call("open", url=BASE + "/top.html", new_tab=True); took = time.time() - one; p.stdin.close(); p.wait(10); n = sum("/data.txt?e" in x[1] for x in seen)
+    check("beside a page that asks without end another tab answers, and the agent hears why", "the top" in other and took < 3 and "Limit: more than 600 requests" in first + other and n <= 600 + 200 * (1 + (time.time() - begun) // 10), (n, round(took, 1), first[-500:], other[-500:]))
 sys.exit(bad > 0)

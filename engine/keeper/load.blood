@@ -121,6 +121,8 @@ pub struct Shared {
     pub notes: Vec<str> = []
     /// For the agent: what went wrong in pages, as a word of ours and the text of the page or its website.
     pub trouble: Vec<(str, str)> = []
+    /// Which limits refused something, see `Shared.over`. Taken by `Keeper.was_over`.
+    pub limits: Vec<str> = []
     /// None or one: refuses advertising and trackers.
     pub blocker: Vec<owl.keeper.blocker.Blocker> = []
     cache: owl.keeper.cache.Cache = owl.keeper.cache.Cache {}
@@ -136,6 +138,13 @@ pub struct Shared {
     pub full: bool = false
 }
 
+/// One of our own limits refused something. The agent, the script or whoever started the program always hears of it, each only once: a page that waits
+/// for what was refused looks as if it hung. `what` is a text of ours, without a word of the page.
+pub fn Shared.over(mut s: Shared, what: str) {
+    let t = "Limit: $what."
+    if s.limits.len() < LIMITS && !s.limits.contains(t) { s.limits.push(t) }
+}
+const LIMITS: u64 = 20
 const TROUBLES: u64 = 60
 const TROUBLE: u64 = 1000
 /// Often the same comes again with every picture.
@@ -154,6 +163,8 @@ pub enum Step { Nothing, Headers, Piece(u64), Done, Failed(str) }
 pub struct Load {
     /// It was ended because it is larger than one file may be.
     pub too_large: bool = false
+    /// Which limit that was, in words of ours.
+    pub limit: str = ""
     pub ask: Ask
     pub got: Got = Got {}
     /// The address that was asked for first.
@@ -296,7 +307,7 @@ pub fn Load.late(l: Load) -> str needs { owl.keeper.wire.Flow } { late(l.job) }
 /// Why nothing came, in words. The numbers are those of `Why` in `wire/src/fetch.rs`.
 priv fn Load.words(mut l: Load, code: i32) -> str needs { owl.keeper.wire.Flow } {
     let job = l.job
-    if code == -9 { l.too_large = true }
+    if code == -9 { l.too_large = true; l.limit = "more than ${l.most_wire() / 1_000_000} MB for one file, or ${l.most_plain() / 1_000_000} MB unpacked" }
     match code {
         -1 => "there is no website with this name"
         -2 => "the address is on this computer or in the local network, which is refused"

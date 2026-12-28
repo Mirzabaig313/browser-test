@@ -84,7 +84,10 @@ The agent gets at most 500 letters of a title, 4000 of an address and 1000 of a 
 **How large one file may be.** 8 MB as it comes and 16 MB unpacked for a page, a style sheet or a picture. 32 MB and 64 MB for what scripts fetch: scripts, `fetch`,
 XHR, models for 3D. Of such a file the keeper never holds more than about 4 MB: above that it goes to the page in pieces, and the wire reads no further
 while the page has 4 MB to take. With more than 32 MB in files that are not whole, they wait for each other. A file of over 16 MB that unpacks to more
-than a hundred times its size ends there. All files of a page together may have 128 MB. When a limit stops a file, `open` says so, and `problems` says which and why.
+than a hundred times its size ends there. All files of a page together may have 128 MB, and get 10 MB back
+every 10 s. A document may ask 600 times, and a page with all frames that it ever had 2,400 times, never more than 100 at the same time; both get 200 back every 10 s. So a page
+can stay open for hours, and one that asks without end is held to 20 requests and 1 MB a second. A refusal by any limit is always told, also without `--log`: on stderr as `Limit: …`, in
+`limits` of `--stats`, and in the next answer to an agent or a script. When a limit stops a file, `open` says so, and `problems` says which and why.
 60 such files in each of 12 tabs took 167 MB (`large.py`).
 
 **What a page is told.** One and the same text for everything that fails in the network or for the rules between websites. `--log` says the true reason.
@@ -102,6 +105,7 @@ is told to the first as sent, so that nothing goes out twice. A page that was fi
 website in the person's caches (`owl-page-NUMBER-NAME`); they go at the end, and those of a keeper that was killed at the next use of 3D.
 A page with the card may take 512 MB more than `memory_mb`: that much is what 3D may use on the card. Where the card has a process of its own, page and process count together.
 Whoever gives more with `--memory` gives it to 3D as well (`--memory 1500`: 1,000 MB on the card, 2,012 MB in all). Large scenes need that.
+On a Mac the keeper also weighs each page from outside, five times a second, and ends it above twice its limit: promises that call each other without end leave the page no moment to do so itself.
 Memory is looked at every 50 ms while a script runs, and before each pause. What only waits to be collected does not count. A page with workers loses those first, as a page is never
 ended for what its workers do; when it still takes too much 3 s later, it is ended itself. The agent reads which limit it was (`Limit: …`) and which switch allows more.
 What the card costs in safety is in `../stage/NOTES.md`. The library `libowl_stage.dylib` has to lie beside the page process; without it there is no canvas.

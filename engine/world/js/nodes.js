@@ -321,10 +321,10 @@ const byClass = (top, names) => {
 
 // ---- Changes of the tree
 
-const flush = () => { while (tally.inserted.length) runInserted(); while (tally.waiting.length) { const list = tally.waiting; tally.waiting = []; for (const e of list) { const q = e.o$x.queue; if (q) while (q.length) q.shift()(); } } };
+const flush = () => { while (tally.inserted.length) runInserted(); while (tally.waiting.length) { const list = tally.waiting; tally.waiting = tally.row(); for (const e of list) { const q = e.o$x.queue; if (q) while (q.length) q.shift()(); } } };
 /** Something a custom element has to hear. Each has a row of its own, and all in it is done before the next element: also what was there before a call within a call. */
 const react = (e, f) => { (more(e).queue ??= []).push(f); tally.waiting.push(e); };
-const runInserted = () => { const list = tally.inserted; tally.inserted = []; for (const [n, f] of list) if (n.o$c) f(n); };
+const runInserted = () => { const list = tally.inserted; tally.inserted = tally.row(); for (const [n, f] of list) if (n.o$c) f(n); };
 
 const checkInsert = (node, parent, child, replacing) => {
   const t = parent.o$t;
@@ -372,6 +372,7 @@ const toSleep = (root) => {
   asleep.set(root, { root, ref: new WeakRef(all), numbers });
 };
 const sweep = () => {
+  if (tally.someRanges) ranges();
   for (const g of asleep.values()) if (g.ref.deref() === undefined && native.tFree(g.root, true) === 1) { asleep.delete(g.root); for (const p of gauge?.pages.values() ?? []) if (p.roots.includes(g.root)) p.roots.splice(p.roots.indexOf(g.root), 1); }
   for (const root of native.tRoots()) {
     if (asleep.has(root)) continue;
@@ -739,7 +740,7 @@ const saidBy = (n) => {
 const saysNow = (n, all) => { setData(n, [...all].map(([k, v]) => `${k}="${v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}"`).join(' ')); };
 /** The instructions that mark a place for a later `<template for>`, by the name they had once: a page can have thousands. */
 const laterPlaces = kin ? kin.laterPlaces : new Map();
-const noteMark = (n) => { if (n.o$q !== 'marker' && n.o$q !== 'start') return; const k = saidBy(n).get('name'); if (!k) return; let all = laterPlaces.get(k); if (all === undefined) laterPlaces.set(k, all = []); if (!all.some((r) => r.deref() === n)) all.push(new WeakRef(n)); };
+const noteMark = (n) => { if (n.o$q !== 'marker' && n.o$q !== 'start') return; const k = saidBy(n).get('name'); if (!k) return; let all = laterPlaces.get(k); if (all === undefined) laterPlaces.set(k, all = tally.row()); if (!all.some((r) => r.deref() === n)) all.push(new WeakRef(n)); };
 /** The first of them in a tree that has this name. */
 const markIn = (name, scope) => {
   const all = laterPlaces.get(name); if (all === undefined) return null; let first = null, gone = false;

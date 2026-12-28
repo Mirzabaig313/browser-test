@@ -656,12 +656,15 @@ pub fn main() -> u8 {
                 p.note
             } else if code is .Some(c) { as_text(k.act(code_of(c), false)?) } else if html { as_text(k.ask("\"do\":\"html\"")?) } else { show(mut k, 0, 1_000_000_000)? }
         } catch { owl.keeper.Failed { text } => { bad = true; owl.keeper.rules.cut(one_line(text), FAULT) } }
+        let over = k.was_over()
         if stats {
+            let named: Vec<str> = []
+            for t in over { named.push(std.json.encode(t)) }
             let p = owl.keeper.child.usage(k.pid())
             let own = owl.keeper.child.usage(owl.keeper.child.System.getpid())
-            std.sys.Stdio.eprintln("{\"ms\":${(std.sys.Clock.now() - begun) / 1_000_000},\"page_mb\":${mb(p.now)},\"page_most_mb\":${mb(p.most)},\"page_cpu_ms\":${p.ms},\"keeper_most_mb\":${mb(own.most)},\"keeper_cpu_ms\":${own.ms},\"not_sent\":${not_sent(k)},\"page\":${k.stats}}")
+            std.sys.Stdio.eprintln("{\"ms\":${(std.sys.Clock.now() - begun) / 1_000_000},\"page_mb\":${mb(p.now)},\"page_most_mb\":${mb(p.most)},\"page_cpu_ms\":${p.ms},\"keeper_most_mb\":${mb(own.most)},\"keeper_cpu_ms\":${own.ms},\"not_sent\":${not_sent(k)},\"limits\":[${std.text.join(named, ",")}],\"page\":${k.stats}}")
         }
-        for t in k.was_over() { std.sys.Stdio.eprintln("owl-keeper: $t") }
+        for t in over { std.sys.Stdio.eprintln("owl-keeper: $t") }
         k.end()
         if bad { std.sys.Stdio.eprintln("owl-keeper: $text"); return 1 }
         std.sys.Stdio.write_out_no_sigpipe("$text\n") catch { _ => return 1 }

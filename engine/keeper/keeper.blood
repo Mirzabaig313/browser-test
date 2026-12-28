@@ -5,7 +5,14 @@ namespace owl.keeper
 const HOPS: u64 = 20
 /// Requests at a time for one page. How many of them go to one website at once is decided in `wire`: six, or all with HTTP/2.
 const RUNS: u64 = 100
+/// Requests of one document, and of a page with all documents that it ever had in frames. So a page that opens and closes frames gets what it needs.
+/// Every `BACK_TIME` it gets `BACK` of them back: a page may stay open for hours, and one that asks without end is held to that.
 const REQUESTS: u64 = 600
+const ALL_REQUESTS: u64 = 2400
+const BACK: u64 = 200
+const BACK_TIME: u64 = 10_000_000_000
+/// Notes for the log between two calls.
+const NOTES: u64 = 600
 /// Answers that come piece by piece and may stay open, WebSockets, and connections that a page may have opened ahead.
 const STREAMS: u64 = 10
 const SOCKETS: u64 = 20
@@ -13,8 +20,9 @@ const SOCKETS: u64 = 20
 const FRAMES: u64 = 50
 const DEEP: u64 = 8
 const AHEAD: u64 = 8
-/// Unpacked bytes for one page, and what of it may wait in pieces until the page takes it. Then the servers wait.
+/// Unpacked bytes for one page, what comes back of them every `BACK_TIME`, and what of it may wait in pieces until the page takes it. Then the servers wait.
 const BYTES: u64 = 128_000_000
+const BACK_BYTES: u64 = 10_000_000
 const WAITING: u64 = 4_194_304
 /// Bytes of forms and the like that wait or are on their way. Each is there up to four times while it begins.
 const UP: u64 = 33_554_432
@@ -26,6 +34,8 @@ const LOOK: u64 = 5_000_000
 const SOME: u64 = 1_000_000
 /// How often the memory of a page with a process for the card is looked at, in nanoseconds.
 const WEIGH: u64 = 200_000_000
+/// On Linux the engine for scripts ends endless promises itself.
+priv fn weighs_all() -> bool { if std.os.target() is .Linux { false } else { true } }
 /// Bytes of `localStorage` of one website and of all together.
 const STORE: u64 = 11_000_000
 const STORES: u64 = 50_000_000
@@ -42,8 +52,9 @@ const TURNS: u64 = 16
 /// Files for one picture, bytes of one of them and of all, how long all of it may take, and bytes of the picture.
 const FILES: u64 = 300
 const FILE: u64 = 10_000_000
-/// Bytes of all sheets of a page that measures itself.
+/// Bytes of all sheets of a page that measures itself, and what comes back of them.
 const SHEETS: u64 = 20_000_000
+const BACK_SHEETS: u64 = 2_000_000
 const ALL_FILES: u64 = 60_000_000
 const DRAWING: f64 = 30.0
 const WIDE: u64 = 4096
@@ -161,7 +172,33 @@ pub struct Options {
 }
 
 /// `theirs`: these are words of the page.
-pub struct Failed { pub text: str, pub theirs: bool = false }
+/// `limit`: one of ours refused it, see `Shared.over`.
+pub struct Failed { pub text: str, pub theirs: bool = false, pub limit: bool = false }
+
+/// Counts requests or bytes, and forgets some of them with time.
+@derive(Copy)
+pub struct Count { pub n: u64 = 0, pub at: u64 = 0 }
+pub fn Count.back(mut c: Count, now: u64, some: u64) {
+    if c.at == 0 || now < c.at { c.at = now; return }
+    let times = (now - c.at) / BACK_TIME
+    c.n -= std.num.min(c.n, times * some)
+    c.at += times * BACK_TIME
+}
+/// May this document ask for one more? Then it is counted. Otherwise why not. A page process that was taken over may name any document, so what is
+/// no document of its own counts for the page itself, and all of them have the second limit together.
+priv fn Page.asks(mut p: Page, who: u64, now: u64) -> str {
+    p.requests += 1
+    p.all.back(now, BACK)
+    if p.all.n >= ALL_REQUESTS { return "more than $ALL_REQUESTS requests for one page with its frames, and ${BACK * 6} more a minute" }
+    let own = p.asked
+    let i = p.frames.find_index({ d => d.n == who })
+    if i is .Some(n) { own = p.frames[n].asked }
+    own.back(now, BACK)
+    let is_full = own.n >= REQUESTS
+    if !is_full { own.n += 1; p.all.n += 1 }
+    if i is .Some(n) { p.frames[n].asked = own } else { p.asked = own }
+    if is_full { "more than $REQUESTS requests for one document, and ${BACK * 6} more a minute" } else { "" }
+}
 
 /// A request on its way for the page.
 struct Run {
@@ -196,7 +233,7 @@ struct Socket { id: u64, job: u64, at: owl.keeper.place.Place, who: u64 }
 
 /// A document that asks for something: the page itself, number 0, or one in a frame. What it is was learnt from the network and not from the
 /// page process. `above`: the document with the frame. `policy`: what it says about where it comes from. `csp`: what it may ask for.
-struct Doc { n: u64, above: u64, deep: u64, at: owl.keeper.place.Place, policy: str, csp: Vec<owl.keeper.policy.Csp> }
+struct Doc { n: u64, above: u64, deep: u64, at: owl.keeper.place.Place, policy: str, csp: Vec<owl.keeper.policy.Csp>, asked: Count = Count {} }
 
 pub struct Page {
     /// Where places in the last picture are on the page, for the mouse. Nothing: they are those of the window.
@@ -218,10 +255,13 @@ pub struct Page {
     runs: Vec<Run> = []
     sockets: Vec<Socket> = []
     requests: u64 = 0
+    /// Those of the document itself, and of the page with all its frames, as far as they count for the limits.
+    asked: Count = Count {}
+    all: Count = Count {}
     connects: u64 = 0
-    bytes: u64 = 0
+    bytes: Count = Count {}
     /// Of its style sheets alone.
-    sheets: u64 = 0
+    sheets: Count = Count {}
     /// Hosts of advertising and trackers, and how many requests to each were not sent.
     blocked: Vec<Blocked> = []
     /// How many files were stopped because they, or all together, are too large.
@@ -530,7 +570,7 @@ priv fn deliver_frame(mut p: Page, mut s: owl.keeper.load.Shared, move r: Run) n
     }
     let above = p.doc(r.who)
     if above is .None { why = "the document around it is gone" }
-    if p.frames.len() >= FRAMES { why = "more than $FRAMES frames in one page" }
+    if p.frames.len() >= FRAMES { why = "more than $FRAMES frames in one page"; s.over(why) }
     if why.len() > 0 { closed(mut p, mut s, r.id, r.load.first, why); return }
     p.framed += 1
     let n = p.framed
@@ -567,11 +607,11 @@ priv fn framed(j: std.json.Cursor, move body: Vec<u8>, p: Page, who: u64) -> owl
         let t = x.as_str() catch { _ => "" }
         if raw(x) != "null" && owl.keeper.policy.is_alone(.Some(owl.keeper.policy.words(t))) { fail Failed { text: "its `sandbox` makes it another website" } }
     }
-    if d.deep >= DEEP { fail Failed { text: "more than $DEEP frames in each other" } }
+    if d.deep >= DEEP { fail Failed { text: "more than $DEEP frames in each other", limit: true } }
     let waiting: u64 = 0
     for q in p.queue { if q.framed { waiting += 1 } }
     for r in p.runs { if r.framed { waiting += 1 } }
-    if p.frames.len() + waiting >= FRAMES { fail Failed { text: "more than $FRAMES frames in one page" } }
+    if p.frames.len() + waiting >= FRAMES { fail Failed { text: "more than $FRAMES frames in one page", limit: true } }
     let post = text(j, "method") == "POST"
     let kind = text(j, "kind")
     owl.keeper.load.Ask {
@@ -581,11 +621,11 @@ priv fn framed(j: std.json.Cursor, move body: Vec<u8>, p: Page, who: u64) -> owl
     }
 }
 
-const TOO_MUCH: str = "more than ${BYTES / 1_000_000} MB for one page"
+const TOO_MUCH: str = "more than ${BYTES / 1_000_000} MB for one page, and ${BACK_BYTES * 6 / 1_000_000} MB more a minute"
 
 /// What the page is told of a reason, which goes only to the log.
 priv fn hidden(mut s: owl.keeper.load.Shared, url: str, why: str) -> str {
-    if s.log && s.notes.len() < REQUESTS { s.notes.push("$url: $why") }
+    if s.log && s.notes.len() < NOTES { s.notes.push("$url: $why") }
     s.wrong("failed request: ${owl.keeper.rules.cut(why, 200)}", url)
     owl.keeper.load.NOT_TOLD.clone()
 }
@@ -646,14 +686,17 @@ priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.ke
                 .Headers => p.runs[i].since = std.sys.Clock.now()
                 .Piece(n) => {
                     // Counted as they come: many answers that are not whole yet are too much together, too.
-                    p.bytes += n
+                    // A picture is made in a few seconds, and nothing comes back for it.
+                    if !p.draws { p.bytes.back(std.sys.Clock.now(), BACK_BYTES) }
+                    p.bytes.n += n
                     if !fits(mut s, n, p.runs[i].load.got.body.len()) { return true }
-                    if p.draws && p.runs[i].load.got.body.len() + n > FILE { p.runs[i].load.give_up(mut s, "more than ${FILE / 1_000_000} MB"); p.runs[i].load.got.body = []; p.runs[i].over = .Some("more than ${FILE / 1_000_000} MB"); break }
+                    if p.draws && p.runs[i].load.got.body.len() + n > FILE { s.over("a file for a picture has more than ${FILE / 1_000_000} MB"); p.runs[i].load.give_up(mut s, "more than ${FILE / 1_000_000} MB"); p.runs[i].load.got.body = []; p.runs[i].over = .Some("more than ${FILE / 1_000_000} MB"); break }
                     if p.runs[i].load.ask.kind == .Style && !p.draws {
-                        p.sheets += n
-                        if p.sheets > SHEETS || p.runs[i].load.got.body.len() + n > FILE { p.runs[i].load.give_up(mut s, "too much for style sheets"); p.runs[i].load.got.body = []; p.runs[i].over = .Some("too much for style sheets"); break }
+                        p.sheets.back(std.sys.Clock.now(), BACK_SHEETS)
+                        p.sheets.n += n
+                        if p.sheets.n > SHEETS || p.runs[i].load.got.body.len() + n > FILE { s.over("more than ${FILE / 1_000_000} MB in one style sheet, or ${SHEETS / 1_000_000} MB in all of a page"); p.runs[i].load.give_up(mut s, "too much for style sheets"); p.runs[i].load.got.body = []; p.runs[i].over = .Some("too much for style sheets"); break }
                     }
-                    if p.bytes > (if p.draws { ALL_FILES } else { BYTES }) { p.runs[i].load.give_up(mut s, TOO_MUCH); p.runs[i].load.got.body = []; p.runs[i].load.too_large = true; p.runs[i].over = .Some(TOO_MUCH); break }
+                    if p.bytes.n > (if p.draws { ALL_FILES } else { BYTES }) { s.over(if p.draws { "more than ${ALL_FILES / 1_000_000} MB of files for one picture" } else { TOO_MUCH }); p.runs[i].load.give_up(mut s, TOO_MUCH); p.runs[i].load.got.body = []; p.runs[i].load.too_large = true; p.runs[i].over = .Some(TOO_MUCH); break }
                     p.runs[i].load.got.body.push_bytes(s.room.view_of()[0..n])
                     if p.runs[i].size { if measure(mut p.runs[i], false, mut s) { break }; continue }
                     if !p.runs[i].flows && p.runs[i].parts && p.runs[i].load.got.body.len() > BIG {
@@ -679,7 +722,7 @@ priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.ke
                         for r in p.runs { if r.flows && !r.big { flowing += 1 } }
                         // A file that only comes slowly is given whole, at its end: a scene asks for 70 pictures at once.
                         if flowing >= STREAMS && !stays { continue }
-                        if flowing >= STREAMS { p.runs[i].load.give_up(mut s, "too many answers that stay open"); p.runs[i].over = .Some("too many answers that stay open"); break }
+                        if flowing >= STREAMS { s.over("more than $STREAMS answers at a time that stay open"); p.runs[i].load.give_up(mut s, "too many answers that stay open"); p.runs[i].over = .Some("too many answers that stay open"); break }
                         p.runs[i].flows = true
                         let c = p.cookies_of(s.jar, p.runs[i].who)
                         let head = told(p.runs[i].id, p.runs[i].load.got, c, true)
@@ -709,7 +752,7 @@ priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.ke
             }
         }
         if p.runs[i].over is .Some(_) && p.runs[i].wanted {
-            if p.runs[i].load.too_large { p.large += 1 }
+            if p.runs[i].load.too_large { p.large += 1; if p.runs[i].load.limit.len() > 0 { s.over(p.runs[i].load.limit) } }
             // What is large is taken out before, so that it is not copied.
             let body: Vec<u8> = []
             let sent: Option<Vec<u8>> = .None
@@ -888,8 +931,10 @@ priv fn file(j: std.json.Cursor, p: Page, sheets: bool) -> owl.keeper.load.Ask f
 
 /// Opens a WebSocket. The browser's rules between websites do not hold for them, so the server is told who asks.
 priv fn connect(mut p: Page, mut s: owl.keeper.load.Shared, id: u64, j: std.json.Cursor, who: u64) needs { owl.keeper.wire.Flow, std.sys.Clock } fails { Failed } {
-    p.requests += 1
-    if p.sockets.len() >= SOCKETS || p.requests > REQUESTS || p.sockets.any({ x => x.id == id }) { fail Failed { text: "too many WebSockets" } }
+    let no = p.asks(who, std.sys.Clock.now())
+    if no.len() == 0 && p.sockets.len() >= SOCKETS { no = "more than $SOCKETS WebSockets at a time for one page" }
+    if no.len() > 0 { s.over(no); fail Failed { text: no } }
+    if p.sockets.any({ x => x.id == id }) { fail Failed { text: "this WebSocket is there already" } }
     let at = owl.keeper.place.read(text(j, "url")) catch { _ => fail Failed { text: "this is no address" } }
     let .Some(d) = p.doc(who) else { fail Failed { text: "the document that asks is gone" } }
     if owl.keeper.policy.gate(d.csp, .Ask, d.at).refuses(at, false) { fail Failed { text: owl.keeper.load.POLICY } }
@@ -1698,9 +1743,11 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     }
     // A page ends itself over its limit. It cannot while it waits for one long call to the card, so with such a process it is also looked at from here. A quarter more
     // is allowed, and it has to be so twice in a row: a page has time to let its workers go.
-    if k.pages[0].child.card > 0 && time - k.weighed > WEIGH {
+    // Nor can it on a Mac while promises call each other without end: there every page is looked at, and has twice its limit, as one with workers may have that for a moment.
+    if (k.pages[0].child.card > 0 || weighs_all()) && time - k.weighed > WEIGH {
         k.weighed = time
-        k.heavy = if k.takes() / 1_048_576 > (k.o.memory_mb + 512) * 5 / 4 { k.heavy + 1 } else { 0 }
+        let most = if k.pages[0].child.card > 0 { (k.o.memory_mb + 512) * 5 / 4 } else { (k.o.memory_mb + if k.pages[0].card { 512 } else { 0 }) * 2 }
+        k.heavy = if k.takes() / 1_048_576 > most { k.heavy + 1 } else { 0 }
         if k.heavy > 1 { k.heavy = 0; let t = k.over(true, false); if !k.limits.contains(t) { k.limits.push(t) }; k.close(); fail Failed { text: "the page took more memory than it may, and was ended" } }
     }
     // Time in which nobody listened is not the silence of the page.
@@ -1736,7 +1783,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     if again || now >= end || k.yields && k.post.more { return }
     let most = (end - now) / 1_000_000 + 1
     k.tell()
-    owl.keeper.child.wait(k.pages[0].child.ears(), owl.keeper.wire.Flow.bell(), k.post.ear(), if k.pages[0].child.card > 0 { std.num.min(most, WEIGH / 1_000_000) } else if k.pages[0].card { std.num.min(most, 500) } else { most })
+    owl.keeper.child.wait(k.pages[0].child.ears(), owl.keeper.wire.Flow.bell(), k.post.ear(), if k.pages[0].child.card > 0 || weighs_all() { std.num.min(most, WEIGH / 1_000_000) } else if k.pages[0].card { std.num.min(most, 500) } else { most })
 }
 
 /// Takes one message of the page, if one is there as a whole. It can be large, so there is no copy of it.
@@ -1787,8 +1834,8 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
         let what = text(j, "do")
         if what == "fetch" {
             k.pages[0].requests += 1
-            let ask = try { if k.pages[0].requests > FILES { fail Failed { text: "more than $FILES files for one picture" } }; file(j, k.pages[0], false)? }
-                catch { Failed { text: why } => { k.pages[0].child.say(went_wrong(id, why, ""), [], false); return } }
+            let ask = try { if k.pages[0].requests > FILES { fail Failed { text: "more than $FILES files for one picture", limit: true } }; file(j, k.pages[0], false)? }
+                catch { Failed { text: why, limit } => { if limit { k.shared.over(why) }; k.pages[0].child.say(went_wrong(id, why, ""), [], false); return } }
             k.pages[0].queue.push(Waiting { id, ask, pieces: false, who: 0, framed: false })
             return
         }
@@ -1798,20 +1845,22 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
         "fetch" | "frame" => {
             let is_frame = text(j, "do") == "frame"
             owl.keeper.wire.Flow.note("ask", text(j, "url"))
-            k.pages[0].requests += 1
             let ask = try {
-                if k.pages[0].requests > REQUESTS { fail Failed { text: "more than $REQUESTS requests for one page" } }
-                if k.pages[0].bytes > BYTES { k.pages[0].large += 1; fail Failed { text: TOO_MUCH } }
+                let no = k.pages[0].asks(who, std.sys.Clock.now())
+                if no.len() > 0 { fail Failed { text: no, limit: true } }
+                k.pages[0].bytes.back(std.sys.Clock.now(), BACK_BYTES)
+                if k.pages[0].bytes.n > BYTES { k.pages[0].large += 1; fail Failed { text: TOO_MUCH, limit: true } }
                 let up = m.body.len()
                 for q in k.pages[0].queue { if q.ask.body is .Some(b) { up += b.len() } }
                 for r in k.pages[0].runs { if r.load.ask.body is .Some(b) { up += b.len() } }
-                if up > UP { fail Failed { text: "more than ${UP / 1_000_000} MB to send at once" } }
+                if up > UP { fail Failed { text: "more than ${UP / 1_000_000} MB to send at once", limit: true } }
                 let body: Vec<u8> = []
                 std.mem.swap(mut body, mut m.body)
                 if is_frame { framed(j, body, k.pages[0], who)? }
                 else if text(j, "for") == "style" || text(j, "for") == "size" { if who != 0 { fail Failed { text: owl.keeper.load.NOT_TOLD.clone() } }; file(j, k.pages[0], true)? }
                 else { wanted(j, body, k.pages[0], who)? }
-            } catch { Failed { text: why } => {
+            } catch { Failed { text: why, limit } => {
+                if limit { k.shared.over(why) }
                 if is_frame { let url = text(j, "url"); closed(mut k.pages[0], mut k.shared, id, url, why); return }
                 let c = k.pages[0].cookies_of(k.shared.jar, who)
                 k.pages[0].child.say(went_wrong(id, why, c), [], false)
@@ -1953,7 +2002,7 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
             if what.len() > 0 { k.shared.wrong(what, text(j, "text")) }
             if k.o.log { std.sys.Stdio.eprintln("[${text(j, "level")}] ${owl.keeper.rules.cut(text(j, "text"), 4000)}") }
         }
-        "limit" => { let t = k.over(text(j, "kind") == "memory", yes(j, "worker")); if !k.limits.contains(t) { k.limits.push(t) } }
+        "limit" => if text(j, "kind") == "workers" { k.shared.over("the page wanted more workers at a time than it may have") } else if text(j, "kind") == "up" { k.shared.over("more than ${UP / 1_000_000} MB to send at once") } else if text(j, "kind") == "deep" { k.shared.over("more than $DEEP frames in each other") } else { let t = k.over(text(j, "kind") == "memory", yes(j, "worker")); if !k.limits.contains(t) { k.limits.push(t) } }
         "live" => {
             if !k.live { return }
             // As a text in a text, so that nothing which a page says can be taken for a line of ours.
@@ -1984,7 +2033,7 @@ priv fn Keeper.over(k: Keeper, memory: bool, worker: bool) -> str {
     let long = if s == s.floor() { "${s.to_u64()}" } else { "$s" }
     "Limit: $who was ended, because it ran for more than $long s without a pause${if worker { " (or all workers together for four times that)" } else { "" }}. owl-keeper --script-seconds ${(s * 4.0).ceil().to_u64()} allows four times as much; what would be enough is not known."
 }
-pub fn Keeper.was_over(mut k: Keeper) -> Vec<str> { let a = k.limits.clone(); k.limits.clear(); a }
+pub fn Keeper.was_over(mut k: Keeper) -> Vec<str> { let a = k.limits.clone(); k.limits.clear(); a.append_cloned(k.shared.limits); k.shared.limits.clear(); a }
 
 /// Is this script, which the page asks for, a sign that it will draw in 3D? Then it is opened with the card now and not when it has loaded and
 /// run all that. Only when nothing stands in the way of another opening: this is a guess, and the page does not wait for an answer about 3D.

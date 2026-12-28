@@ -99,6 +99,8 @@ pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Sy
     let u = d.tabs[d.now].user
     d.tabs[d.now].k.tell()
     std.mem.swap(mut d.post, mut d.tabs[d.now].k.post)
+    // Some of it lies with what all tabs of a user share.
+    let over = d.tabs[d.now].k.was_over()
     d.tabs[d.now].k.swap(mut d.users[u].home)
     d.users[u].home.swap_blocker(mut d.blocker)
     d.trouble.append_cloned(d.users[u].home.troubles())
@@ -106,7 +108,7 @@ pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Sy
     let a = d.tabs[d.now].k.was_asked()
     d.asked.append_cloned(a.0)
     d.more += a.1
-    for t in d.tabs[d.now].k.was_over() { d.said.push(t.clone()) }
+    d.said.append_cloned(over)
     if d.tabs[d.now].k.is_open() { d.tabs[d.now].at = d.tabs[d.now].k.url(); d.tabs[d.now].closed = "" }
     d.trim()
 }

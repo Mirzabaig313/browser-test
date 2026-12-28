@@ -36,6 +36,9 @@ const tally = kin ? kin.tally : {
   /** Shadow roots in this process. Without any, the way of an event is only a walk up. */
   shadows: 0,
   someRanges: false, rangeRefs: [], iterators: [],
+  /** A list and a `WeakRef` of the page, for all that the worlds of frames share. One that such a world made itself would hold its classes, and with them all of it,
+   * for as long as the page lives: 3 MB for each frame. */
+  row: () => [], weak: (x) => new WeakRef(x),
   /** With frames that have scripts: the window whose script runs now, or null for the page. */
   me: null,
 };

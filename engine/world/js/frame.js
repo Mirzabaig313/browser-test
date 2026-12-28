@@ -81,8 +81,8 @@ const withFrames = () => {
     box.doc = d; d.o$box = box; d.o$from = box.e.o$d.o$base(); box.wait = 0; box.shut = !!box.up?.shut || (box.flags !== null && !box.flags.has('allow-same-origin'));
     const at = box.e.o$d.o$url; d.o$referrer = /^https?:/.test(at) && d.o$url !== 'about:blank' ? plainUrl(at) : ''; if (live) live.went(box, d, fresh); touch();
   };
-  /** The document is in no frame any more. Those in it end. */
-  const emptyDoc = (box) => { for (const b of boxes) if (b.up === box) dropBox(b); box.doc.o$box = undefined; box.doc.o$left = true; tally.loosened += 64; };
+  /** The document is in no frame any more. Those in it end, and what the page knows of it is forgotten: one node or one window holds all of its world. */
+  const emptyDoc = (box) => { for (const b of boxes) if (b.up === box) dropBox(b); box.doc.o$box = undefined; box.doc.o$left = true; tally.loosened += 64; if (tally.focus !== null && docOf(tally.focus) === box.doc) tally.focus = null; if (tally.focusIn === box.doc) tally.focusIn = null; if (tally.me === box.view) tally.me = null; };
   const dropBox = (box) => {
     if (!boxes.delete(box)) return;
     stopBox(box); if (box.world || box.win) quit(box); box.gone = true; if (live) live.gone(box); endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; box.e.o$x.box = undefined;
@@ -145,7 +145,7 @@ const withFrames = () => {
       const old = d.o$url; if (url === old) return; d.o$url = url; if (live) live.inside(d); touch(); later(() => { if (box.doc === d && box.view && !box.shut) fire(box.view, 'hashchange', { oldURL: old, newURL: url }, HashChangeEvent); }); return;
     }
     stopBox(box); holdLoad(box); const { turn } = box, inTurn = (f) => { later(() => { if (box.turn === turn) f(); }); };
-    if (box.deep > DEEPEST) { log('warn', `a frame stays closed: more than ${DEEPEST} frames in each other`); inTurn(() => shutBox(box, url)); return; }
+    if (box.deep > DEEPEST) { say({ do: 'limit', kind: 'deep' }); log('warn', `a frame stays closed: more than ${DEEPEST} frames in each other`); inTurn(() => shutBox(box, url)); return; }
     if (/^about:srcdoc($|[?#])/.test(url)) { inTurn(() => { fillBox(box, text ?? attr(box.e, 'srcdoc') ?? '', 'text/html', around, url, 0); }); return; }
     if (/^about:blank($|[?#])/.test(url)) { inTurn(() => { fillBox(box, '', 'text/html', around, url, 0); }); return; }
     const near = /^blob:/.test(url) ? blobs.get(plainUrl(url)) : undefined;

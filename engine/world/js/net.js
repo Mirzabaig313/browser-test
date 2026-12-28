@@ -20,7 +20,7 @@ const send = (o, body, done) => {
   if (tally.policed && o.mode !== 'worker') running.set(id, { ...running.get(id), done: ledAway(o.mode === 'script' || o.for === 'script' ? 'script-src-elem' : 'connect-src', o.url, done) });
   // The keeper ends a page that says so much at once.
   marked(o);
-  if (body?.byteLength > 33554432) { later(() => arrived({ id, error: 'more than 32 MB to send at once' })); return id; }
+  if (body?.byteLength > 33554432) { if (!host) say({ do: 'limit', kind: 'up' }); later(() => arrived({ id, error: 'more than 32 MB to send at once' })); return id; }
   // A worker is not where the page is, and a page may name another address of its own.
   const from = o.from ?? ((host || kin) && document.o$url); delete o.from; if (from && /^https?:/.test(from)) o.referrer = /@/.test(from) ? native.urlSet(native.urlSet(from, 'password', '')[0], 'username', '')[0] : from;
   if (host && !o.policy && document.o$policy) o.policy = document.o$policy;

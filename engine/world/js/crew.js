@@ -19,7 +19,7 @@ const startWorker = (s, tell) => {
   const o = { ...s, alone: s.alone || s.url.startsWith('data:'), tell, over: false, box: 0, before: [], ids: new Map(), kids: new Map(), urls: new Set(), hears: new Set() };
   const post = (head, body, bytes) => { for (const id of head.ports ?? []) leavesFor(id, null); letter(o, head, body, bytes); };
   o.face = { send: (m) => { if (!o.over) sendOver(post, { crew: 'message' }, m); }, pass: post, join: (end) => sendOver(post, { crew: 'connect' }, { data: [0], all: [['port', end]], ports: [0] }), end: () => endWorker(o) };
-  if (crew.size >= MOST_WORKERS) { o.over = true; log('warn', `a page has at most ${MOST_WORKERS} workers at a time, so ${s.url.slice(0, 200)} did not start`); later(() => tell.error(null)); return o.face; }
+  if (crew.size >= MOST_WORKERS) { o.over = true; if (!host) say({ do: 'limit', kind: 'workers' }); log('warn', `a page has at most ${MOST_WORKERS} workers at a time, so ${s.url.slice(0, 200)} did not start`); later(() => tell.error(null)); return o.face; }
   crew.add(o); crewed = true;
   const done = (j, b) => {
     if (o.over) return; o.request = 0; const type = lower((j.head ?? []).find((h) => lower(h[0]) === 'content-type')?.[1] ?? '').split(';')[0].trim();

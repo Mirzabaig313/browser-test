@@ -1,8 +1,8 @@
 // ---- Ranges: https://dom.spec.whatwg.org/#ranges
 
 /** Ranges that somebody still has. They move with the document, so they are looked at with each change, but only when there are any. */
-const ranges = () => { if (!tally.someRanges) return []; const out = []; for (const w of tally.rangeRefs) { const r = w.deref(); if (r) out.push(r); } if (out.length < tally.rangeRefs.length) { tally.rangeRefs = out.map((r) => r.o$ref); if (!out.length && !tally.iterators.length) tally.someRanges = false; } return out; };
-const remember = (r) => { r.o$ref = new WeakRef(r); tally.rangeRefs.push(r.o$ref); tally.someRanges = true; };
+const ranges = () => { if (!tally.someRanges) return []; const out = []; for (const w of tally.rangeRefs) { const r = w.deref(); if (r) out.push(r); } if (out.length < tally.rangeRefs.length) { tally.rangeRefs = tally.rangeRefs.filter((w) => w.deref() !== undefined); if (!out.length && !tally.iterators.length) tally.someRanges = false; } return out; };
+const remember = (r) => { r.o$ref = tally.weak(r); tally.rangeRefs.push(r.o$ref); tally.someRanges = true; };
 
 /** -1, 0 or 1: is the place (a, i) before, at or after (b, j)? */
 const comparePlaces = (a, i, b, j) => {
@@ -290,7 +290,7 @@ class NodeIterator {
   detach() {}
 }
 expose(NodeFilter); expose(TreeWalker); expose(NodeIterator);
-const walker = (C, root, show = 0xffffffff, filter = null) => { asNode(root, 'the root'); if (filter !== null && !isObject(filter)) throw new TypeError('the filter is neither a function nor an object'); const w = bare(C); w.o$root = w.o$at = root; w.o$before = true; w.o$show = show >>> 0; w.o$filter = filter; w.o$busy = false; if (C === NodeIterator) { tally.iterators.push(new WeakRef(w)); tally.someRanges = true; } return w; };
+const walker = (C, root, show = 0xffffffff, filter = null) => { asNode(root, 'the root'); if (filter !== null && !isObject(filter)) throw new TypeError('the filter is neither a function nor an object'); const w = bare(C); w.o$root = w.o$at = root; w.o$before = true; w.o$show = show >>> 0; w.o$filter = filter; w.o$busy = false; if (C === NodeIterator) { tally.iterators.push(tally.weak(w)); tally.someRanges = true; } return w; };
 /** An iterator must not stand on something that goes away. */
 const iteratorsBefore = (n) => {
   if (!tally.iterators.length) return;
