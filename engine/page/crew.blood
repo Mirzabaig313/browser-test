@@ -150,13 +150,15 @@ pub fn post(to: u64, from: u64, text: owl.world.jsc.Str, r: owl.world.jsc.Room) 
     ring(mut x)
     let_go(to, x)
 }
+/// In the box of a worker the bell rings for more than letters: also when it has to end. So it goes on here, and only who looks for all of it afterwards,
+/// with the same lock, may silence it. A worker that was told to end just before it took a letter waited for ever, and its memory never came back.
 fn take(b: u64) -> Option<Letter> needs { Threads, owl.world.frame.Sys, owl.world.jsc.Js, std.Unsafe } {
     let x = hold(b)
     let l = x.first
-    if l == 0 { quiet(mut x); let_go(b, x); return .None }
+    if l == 0 { if x.page == 0 { quiet(mut x) }; let_go(b, x); return .None }
     let y = std.ffi.Ptr.from_raw<Letter>(l).read()
     x.first = y.next
-    if y.next == 0 { x.last = 0; quiet(mut x) }
+    if y.next == 0 { x.last = 0; if x.page == 0 { quiet(mut x) } }
     let_go(b, x)
     owl.world.jsc.Js.free(l)
     .Some(y)
@@ -451,6 +453,7 @@ pub fn answer(h: owl.world.state.Home, id: u64) -> owl.world.jsc.Val needs { Thr
     begins(b, 0)
     loop {
         let x = hold(b)
+        if x.first == 0 { quiet(mut x) }
         let_go(b, x)
         if x.stop != 0 { fail owl.world.jsc.Refused { why: "this worker is over" } }
         let .Some(l) = take(b) else { wait(b, -1); continue }
