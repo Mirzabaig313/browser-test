@@ -33,7 +33,7 @@ on:
         default: ''
         type: string
       patch:
-        description: A change to engine/ that is only tried here (git diff, gzip, base64)
+        description: A change to engine/ that is only tried here (git diff, xz or gzip, base64)
         default: ''
         type: string
 

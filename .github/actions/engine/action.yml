@@ -2,7 +2,7 @@
 name: Build the engine
 inputs:
   patch:
-    description: A change to engine/ that is only tried in this run (git diff, packed with gzip and base64)
+    description: A change to engine/ that is only tried in this run (git diff, packed with xz or gzip, and base64)
     default: ''
 runs:
   using: composite
@@ -12,7 +12,7 @@ runs:
       shell: bash
       env:
         PATCH: ${{ inputs.patch }}
-      run: printf %s "$PATCH" | base64 -d | gunzip > "$RUNNER_TEMP/try.patch"; git apply --stat "$RUNNER_TEMP/try.patch" | tail -40; git apply --include='engine/*' "$RUNNER_TEMP/try.patch"
+      run: python3 -I -c 'import base64,gzip,lzma,os,sys; b = base64.b64decode(os.environ["PATCH"]); sys.stdout.buffer.write((gzip if b[:2] == b"\x1f\x8b" else lzma).decompress(b))' > "$RUNNER_TEMP/try.patch"; git apply --stat "$RUNNER_TEMP/try.patch" | tail -40; git apply --include='engine/*' "$RUNNER_TEMP/try.patch"
     - name: Blood 0.0.23
       shell: bash
       run: bash engine/checks/blood.sh
