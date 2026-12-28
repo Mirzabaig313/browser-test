@@ -2,6 +2,9 @@
 /// `title=`, `testid=`, `xpath=`, joined with ` >> `, and `nth=0`, `visible=true`, `has-text=` behind them. The rules are those of Playwright, so that its
 /// scripts find the same elements.
 ///
+/// Lists and rules for roles, names and states are derived from Playwright, Copyright (c) Microsoft Corporation, under the Apache License 2.0
+/// (LICENSE-APACHE-2.0); changed: chosen from its files, written anew in a shorter form, and joined with code of our own.
+///
 /// This is JavaScript for the page. It goes there with the first question that needs it, so a page that is only read has nothing of it.
 namespace owl.keeper.find
 

@@ -74,7 +74,7 @@ fn points(t: str) -> f64 fails { owl.keeper.Failed } {
     if !(n >= 0.0 && n * k <= 2400.0) { fail wrong("a length is from 0 to 2400 points") }
     n * k
 }
-/// The sizes are those of Playwright, in inches.
+/// The sizes, in inches, are taken from Playwright, Copyright (c) Microsoft Corporation, under the Apache License 2.0 (LICENSE-APACHE-2.0).
 fn paper(name: str) -> [f64; 2] fails { owl.keeper.Failed } {
     let (w, h): (f64, f64) = match std.text.ascii_lower_str(name) {
         "" | "a4" => (8.27, 11.7), "letter" => (8.5, 11.0), "legal" => (8.5, 14.0), "tabloid" => (11.0, 17.0), "ledger" => (17.0, 11.0), "a0" => (33.1, 46.8), "a1" => (23.4, 33.1)
