@@ -214,8 +214,9 @@ pub struct Own {
     pub min_h: Len = AUTO
     pub max_w: Len = AUTO
     pub max_h: Len = AUTO
-    /// Width by height; 0: none.
+    /// Width by height; 0: none. `soft_ratio`: `auto` stands beside it, so a picture keeps its own, and it is always that of the inner box.
     pub ratio: f32 = 0.0
+    pub soft_ratio: bool = false
     pub border: [f32; 4] = [3.0, 3.0, 3.0, 3.0]
     pub border_ink: [Ink; 4] = [Ink.Current(1.0), Ink.Current(1.0), Ink.Current(1.0), Ink.Current(1.0)]
     pub radius: [Round; 4] = [Round {}, Round {}, Round {}, Round {}]
@@ -472,7 +473,7 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .MinHeight => s.o.min_h = as_len(v)
         .MaxWidth => s.o.max_w = as_len(v)
         .MaxHeight => s.o.max_h = as_len(v)
-        .AspectRatio => s.o.ratio = as_num(v)
+        .AspectRatio => { s.o.ratio = as_num(v); s.o.soft_ratio = match v { .Len(_) => true, _ => false } }
         .BorderTopWidth => s.o.border[0] = as_num(v)
         .BorderRightWidth => s.o.border[1] = as_num(v)
         .BorderBottomWidth => s.o.border[2] = as_num(v)
@@ -709,7 +710,7 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .MinHeight => .Len(s.o.min_h)
         .MaxWidth => .Len(s.o.max_w)
         .MaxHeight => .Len(s.o.max_h)
-        .AspectRatio => .Num(s.o.ratio)
+        .AspectRatio => if s.o.soft_ratio { .Len(px(s.o.ratio)) } else { .Num(s.o.ratio) }
         .BorderTopWidth => .Len(px(s.o.border[0]))
         .BorderRightWidth => .Len(px(s.o.border[1]))
         .BorderBottomWidth => .Len(px(s.o.border[2]))

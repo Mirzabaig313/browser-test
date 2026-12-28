@@ -110,12 +110,12 @@ What the card costs in safety is in `../stage/NOTES.md`. The library `libowl_sta
 Both take `double`, `button` (`left`, `right`, `middle`) and `keys`, held down meanwhile (`Shift Meta`).
 Places are those of the last picture, also when it shows an area, a part or twice the size; a place outside of the window is refused. When something else lies over an item, nothing is clicked and the answer says what lies there.
 
-**Pictures** (`--picture FILE`, tool `screenshot` with `full`, `part` and `item`: JPEG, or PNG with `png`; `--picture` always PNG). The page process packs the page as it is into one piece and draws nothing. For
+**Pictures** (`--picture FILE`, tool `screenshot` with `full`, `part`, `whole` and `item`: JPEG, or PNG with `png`; `--picture` always PNG). The page process packs the page as it is into one piece and draws nothing. For
 the picture a second page process starts, without the graphics card, gets that piece, and ends with the picture: when it fails, runs into a limit or takes longer than 30 s, the
 agent gets one line that says so, and the page goes on. It may ask only for pictures, style sheets and fonts (`file` in `keeper.blood`): with GET, nothing of its
 own in the request, by the policy of the page (`img-src`, `style-src`, `font-src`), the blocker and the rules for the local network. Cookies go only to the website of the page
 itself. What comes has to be a picture or a sheet by its first bytes or its type, so nothing else of another website gets there. Limits: 300 files,
-10 MB each, 60 MB together. A long page comes in parts of 1,568 points, 32 of them also in the next one. A frame of the same website is drawn with what is
+10 MB each, 60 MB together. A long page comes in parts of 1,568 points, 32 of them also in the next one, or with `whole` as one picture: up to 41 million points, 65,535 rows in a JPEG, and what is longer is cut and said. A frame of the same website is drawn with what is
 in it, also in other frames; one of another website stays empty.
 The process that draws writes the JPEG itself (`looks/jpeg.blood`), so the keeper never unpacks a picture.
 

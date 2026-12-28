@@ -118,7 +118,7 @@ const TOOLS: str = r#"{"tools":[
 {"name":"type","description":"Replaces the text of a numbered field, or picks a choice by its name.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"text":{"type":"string"},"submit":{"type":"boolean"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["item","text"]}},
 {"name":"mouse","description":"Moves the mouse to an item or a place, and from there by dx and dy. For hovering, scenes and drawings: use click for numbered items. Places count in the last picture. Without a place it goes on from where it is.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","minimum":0,"description":"Goes to this item without clicking"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"drag":{"type":"boolean","description":"Hold the button on the way"},"click":{"type":"boolean","description":"Click there"},"double":{"type":"boolean"},"button":{"type":"string"},"keys":{"type":"string","description":"As for click"},"wheel":{"type":"integer","description":"Turn the wheel there, down by this many points; less than 0 is up"}},"required":[]}},
 {"name":"press","description":"Presses a key where the last field was, such as Enter or Escape.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"answer":{"type":"string","description":"Only if the page will ask: says yes, or gives this text"}},"required":["key"]}},
-{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page in parts, of an item or an area.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean","description":"Exact, but larger than JPEG"},"save":{"type":"string","description":"Write a file instead: .jpg, .png"},"replace":{"type":"boolean"}},"required":[]}},
+{"name":"screenshot","description":"Gives a picture of the visible part of the page, of the full page (in parts, or whole), of an item or an area.","inputSchema":{"type":"object","properties":{"full":{"type":"boolean"},"part":{"type":"integer","minimum":1},"whole":{"type":"boolean","description":"The full page as one picture, however long: best with save"},"item":{"type":"integer","minimum":0,"description":"The number the item has in the page's text"},"area":{"type":"string","description":"x,y,width,height"},"marks":{"type":"boolean","description":"Show item numbers"},"large":{"type":"boolean","description":"Sharper"},"png":{"type":"boolean","description":"Exact, but larger than JPEG"},"save":{"type":"string","description":"Write a file instead: .jpg, .png"},"replace":{"type":"boolean"}},"required":[]}},
 {"name":"problems","description":"Gives and clears what went wrong in pages since the last time: console errors and warnings, script errors, failed requests. What stands in quotes is text of the page.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"before","description":"Sets a script that runs in every page from now on, before the page's own scripts. Empty code removes it.","inputSchema":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}},
 {"name":"tabs","description":"Lists the tabs with their state and memory.","inputSchema":{"type":"object","properties":{},"required":[]}},
@@ -285,13 +285,19 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
     let file: Option<str> = .None
     let of: Vec<str> = []
     if a is .Some(c) {
-        for name in ["changes", "paper"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, item, area, marks, large, png, save and replace" } } }
+        for name in ["changes", "paper"] { if (c.get_field(name) catch { _ => .None }) is .Some(_) { fail owl.keeper.Failed { text: "$name is not there yet: only full, part, whole, item, area, marks, large, png, save and replace" } } }
         w.item = c.opt_u64("item") catch { _ => fail owl.keeper.Failed { text: "item: a number is needed" } }
         if w.item is .Some(_) { of.push("item") }
         if (c.opt_str("area") catch { _ => fail owl.keeper.Failed { text: AREA } }) is .Some(t) { w.area = .Some(area_of(t)?); of.push("area") }
         if (c.opt_u64("part") catch { _ => fail owl.keeper.Failed { text: "part: a number is needed" } }) is .Some(n) { w.part = n; has_part = true }
         w.full = ((c.opt_bool("full") catch { _ => .None }) ?? false) || (has_part && w.item is .None)
-        if w.full { of.push("full") }
+        if (c.opt_bool("whole") catch { _ => .None }) ?? false {
+            if has_part { fail owl.keeper.Failed { text: "whole and part do not go together" } }
+            // No part: all of it in one.
+            w.full = true
+            w.part = 0
+            of.push("whole")
+        } else if w.full { of.push("full") }
         w.marks = (c.opt_bool("marks") catch { _ => .None }) ?? false
         w.large = (c.opt_bool("large") catch { _ => .None }) ?? false
         file = c.opt_str("save") catch { _ => fail owl.keeper.Failed { text: "save: the name of a file is needed" } }
@@ -308,7 +314,7 @@ fn screenshot(mut k: owl.keeper.Keeper, a: Option<std.json.Cursor>) -> str needs
         owl.keeper.wire.may_save(name, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }
     }
     if of.len() > 1 { fail owl.keeper.Failed { text: "${of[0]} and ${of[1]} do not go together" } }
-    if w.part < 1 { fail owl.keeper.Failed { text: "the first part is 1" } }
+    if has_part && w.part < 1 { fail owl.keeper.Failed { text: "the first part is 1" } }
     let p = k.picture(w)?
     if file is .Some(name) {
         let path = owl.keeper.wire.save(name, p.png, replace) catch { owl.keeper.wire.NoFile { text } => fail owl.keeper.Failed { text } }

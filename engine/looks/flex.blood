@@ -457,8 +457,10 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             far = std.f32.max(far, px + dx + (if shows { std.f32.max(z.over_x, z.w) } else { z.w }))
             low = std.f32.max(low, py + dy + (if shows { std.f32.max(z.over_y, z.h) } else { z.h }))
             // The first item gives the line of the box, one without text by its lower edge; items that share a line come first.
-            if n == 0 && (i == l.0 || x.align == 9 && !down && !on_line) { line = py + (if x.align == 11 && z.last_line != NO_LINE { z.last_line } else if z.line != NO_LINE { z.line } else { z.h }); on_line = x.align == 9 && !down }
-            last_line = py + (if z.last_line != NO_LINE { z.last_line } else if z.line != NO_LINE { z.line } else { z.h })
+            // Seen from the start of the box: with `-reverse` that is the last one.
+            let (is_back, on) = (way == 1 || way == 3, x.align == 9 && !down)
+            if n == (if wrap == 2 { lines.len() - 1 } else { 0 }) && (if is_back { on || !on_line } else { i == l.0 || on && !on_line }) { line = py + (if x.align == 11 && z.last_line != NO_LINE { z.last_line } else if z.line != NO_LINE { z.line } else { z.h }); on_line = on }
+            if (wrap != 2 || n == 0) && (!is_back || i == l.0) { last_line = py + (if z.last_line != NO_LINE { z.last_line } else if z.line != NO_LINE { z.line } else { z.h }) }
         }
         pos += sizes[n] + line_gap + line_more
     }

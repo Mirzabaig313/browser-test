@@ -1,6 +1,10 @@
-//! Where a word may part at the end of a line. The rules of the languages come with the system.
+//! Where a word may part at the end of a line. The rules of the languages come with the system; Linux has none of its own,
+//! so there they are part of this library, for those languages whose rules everybody may use.
 //!
 //! The library of the system is opened when the first page asks for it, so others pay nothing.
+
+// The way through the system is there on Linux too, but nobody goes it.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -65,6 +69,61 @@ fn load() -> Option<System> {
     }
 }
 
+/// The places in a word by the rules that are part of this library.
+#[cfg(target_os = "linux")]
+fn known(tongue: &[u8], word: &str, before: usize, to: &mut [u32]) -> Option<usize> {
+    use hypher::Lang;
+    if tongue.len() > 2 && tongue[2] != b'-' && tongue[2] != b'_' {
+        return None;
+    }
+    let way = match &tongue.get(..2)?.to_ascii_lowercase()[..] {
+        b"en" => Lang::English,
+        b"de" => Lang::German,
+        b"fr" => Lang::French,
+        b"es" => Lang::Spanish,
+        b"it" => Lang::Italian,
+        b"da" => Lang::Danish,
+        b"nl" => Lang::Dutch,
+        b"uk" => Lang::Ukrainian,
+        _ => return None,
+    };
+    // Two letters stay on each side, and shorter words are left whole.
+    if word.chars().count() < 5 {
+        return None;
+    }
+    let mut at = before;
+    let mut all: Vec<u32> = hypher::hyphenate_bounded(word, way, 2, 2)
+        .map(|x| {
+            at += x.len();
+            at as u32
+        })
+        .collect();
+    // The last piece ends where the word does.
+    all.pop();
+    let n = all.len().min(to.len());
+    for (t, x) in to.iter_mut().zip(all.iter().rev()) {
+        *t = *x;
+    }
+    Some(n)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn words_part() {
+        let mut to = [0u32; 32];
+        let mut of = |tongue: &[u8], word: &str| super::Parts::default().of(tongue, word, &mut to).map(|n| to[..n].to_vec());
+        assert_eq!(of(b"en-US", "extensive,"), Some(vec![5, 2]));
+        assert_eq!(of(b"en", "Extensive"), None);
+        assert_eq!(of(b"en", "four"), None);
+        assert_eq!(of(b"de", "Silbentrennung").map(|x| x.len()), Some(3));
+        assert_eq!(of(b"xx", "extensive"), None);
+        assert_eq!(of(b"eng", "extensive"), None);
+        assert!(of(b"fr", "«développement»").is_some_and(|x| x.iter().all(|i| "«développement»".is_char_boundary(*i as usize))));
+        assert_eq!(super::Parts::default().of(b"en", "extensive", &mut to[..1]), Some(1));
+    }
+}
+
 impl Parts {
     /// Writes the bytes of `word` before which it may part, from the last to the first.
     pub fn of(&mut self, tongue: &[u8], word: &str, to: &mut [u32]) -> Option<usize> {
@@ -79,6 +138,16 @@ impl Parts {
         if word.starts_with(|c: char| c.is_ascii_uppercase()) && !tongue[..tongue.len().min(2)].eq_ignore_ascii_case(b"de") {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        {
+            return known(tongue, word, before, to);
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.by_system(tongue, word, before, to)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn by_system(&mut self, tongue: &[u8], word: &str, before: usize, to: &mut [u32]) -> Option<usize> {
         if !self.asked {
             self.asked = true;
             self.system = load();

@@ -218,6 +218,18 @@ the first canvas in a frame 1 to 6 MB more. Frames of another website have no sc
 4. 2D: `filter`, layers, `color-mix()` and relative colours, Display P3 and float16, `lang`, `drawFocusIfNeeded`. Not to be added here.
 5. Other systems than macOS on Apple chips.
 
+## Linux, so far
+
+The library builds there and draws right, with Vulkan in software: Mesa's llvmpipe and SwiftShader. No real card was tried. The page process does not use it yet:
+these drivers write code and run it, which that process may never do, so the card gets a process of its own. A 2D canvas is missing (`src/without.rs` says so).
+
+- The cube of WebGPU: all points as on a Mac with llvmpipe, 99.99 % with SwiftShader. The same with WebGL: 99.96 % and 99.89 %.
+- On a Mac several samples for each point live in the card's fast memory only (`EXT_multisampled_render_to_texture`). ANGLE over Vulkan took new memory for that with
+  every picture: 10 GB in a short run. So there we keep the samples in an ordinary buffer and make points of them ourselves (`TILED`, `settle` in `gl.rs`): 79 MB.
+- `angle/build.sh` makes ANGLE for Linux from one fixed commit, a7c66904, the one of Chrome 159.0.8154.112. When Chrome repairs a hole in ANGLE, this needs a new commit
+  and a new build.
+- The large scene `plain`, 13 passes with 14,000 things, comes out right, but not within the 5 seconds that the card may work on one thing: with 60 it does.
+
 ## A 2D canvas on Linux: what our own painter lacks
 
 On a Mac Core Graphics draws the 2D canvas (`src/flat.rs`). On Linux there is none yet, and `getContext('2d')` gives `null`. The painter in
@@ -263,6 +275,9 @@ do its work. `mapAsync` of a page is not covered. Tests that need a real card ar
 `owl-stage` itself is under MIT or Apache-2.0, as you like, as the rest of the engine. Everything it is built from may be used with it: MIT, Apache-2.0, or a choice with one of them (wgpu, naga, image, png, gif, zune-jpeg, serde, half, objc2 …);
 Zlib only: foldhash, zlib-rs; ISC: libloading; Apache-2.0 only: codespan-reporting; BSD-3-Clause or Apache-2.0: moxcms, pxfm; Unicode-3.0 beside MIT: unicode-ident (only while building).
 `cargo metadata` gives the whole list. ANGLE (BSD) and JavaScriptCore come with macOS and are not shipped.
+
+Only in the build for Linux: ash, gpu-allocator, presser, allocator-api2 (MIT or Apache-2.0), ordered-float (MIT), spirv (Apache-2.0). The lock file also names
+crates for Windows and Android, which are never built.
 
 ## Joining with the page process
 

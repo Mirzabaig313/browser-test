@@ -2,6 +2,7 @@
 //! `host.rs` tells how to use it.
 mod border;
 mod check;
+#[cfg(target_os = "macos")]
 mod flat;
 mod gl;
 mod gpu;
@@ -9,13 +10,17 @@ pub mod host;
 mod jsc;
 mod lane;
 mod lean;
+#[cfg(target_os = "macos")]
 mod letters;
 mod memory;
 mod natives;
 mod parcel;
 mod picture;
+#[cfg(target_os = "macos")]
 mod quartz;
 mod shade;
+#[cfg(not(target_os = "macos"))]
+mod without;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,6 +32,8 @@ pub use parcel::Parcel;
 pub use picture::Picture;
 
 use jsc::{Held, Object};
+#[cfg(not(target_os = "macos"))]
+use without::{flat, letters};
 
 type Answer<T> = Result<T, String>;
 
@@ -194,7 +201,10 @@ impl Stage {
     pub fn rest(&mut self) -> Answer<()> {
         unsafe extern "C" {
             fn JSGarbageCollect(c: Ctx);
+            #[cfg(target_os = "macos")]
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+            #[cfg(target_os = "linux")]
+            fn malloc_trim(keep: usize) -> i32;
         }
         // SAFETY: the context is ours to use as long as the stage lives; the second takes no pointer of ours.
         unsafe { JSGarbageCollect(self.c) };
@@ -206,7 +216,10 @@ impl Stage {
             }
             s.gl.get()?.map_or(Ok(()), |g| g.rest())
         })?;
+        #[cfg(target_os = "macos")]
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        #[cfg(target_os = "linux")]
+        unsafe { malloc_trim(0) };
         Ok(())
     }
     /// Whether scripts wait for the graphics card: then `turn` should be called again soon.

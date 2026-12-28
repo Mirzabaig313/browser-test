@@ -20,7 +20,7 @@ case $group in
         g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
         [ "$(uname)" != Linux ] || { g cost 120 python3 -I page/checks/cost.py "$K" https://github.com/ https://en.wikipedia.org/wiki/Web_browser; cat "$X/cost.txt"; }
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
-  look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K" ;;
+  look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K"; [ ! -f $W/canvas.py ] || g canvas 300 python3 -I $W/canvas.py "$K" ;;
   net)  for p in 1 2 3; do b keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; b cuts 400 python3 -I wire/checks/cuts.py "$T"; b large-many 300 python3 -I wire/checks/large.py "$T" many; b ask 400 python3 -I wire/checks/ask.py "$T"; beside
         # These measure memory or are quick, so nothing runs beside them.
         g tabs 300 python3 -I wire/checks/tabs.py "$T"; for p in counted page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;

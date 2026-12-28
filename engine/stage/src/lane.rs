@@ -111,10 +111,17 @@ fn start<T: Driver>() -> Result<Thread<T>, String> {
     std::thread::Builder::new().name(T::NAME.into()).spawn(move || work(list, done)).map_err(|e| e.to_string())?;
     Ok(Thread { jobs, back })
 }
+/// What Metal makes on the way is let go at the end.
+fn pool<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| f());
+    #[cfg(not(target_os = "macos"))]
+    f()
+}
 fn work<T: Driver>(list: Receiver<Note<T>>, done: Sender<(Moved<T>, Result<(), String>)>) {
     let (mut here, mut result): (Option<Box<T>>, _) = (None, Ok(()));
     while let Ok(note) = list.recv() {
-        let on = objc2::rc::autoreleasepool(|_| match (note, &mut here) {
+        let on = pool(|| match (note, &mut here) {
             (Note::Take(x), _) => {
                 here = Some(x.0);
                 true

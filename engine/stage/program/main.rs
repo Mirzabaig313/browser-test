@@ -1,7 +1,17 @@
 //! Runs one page with the stage and nothing else: a small world of its own for tests and for measuring. The real document is elsewhere.
 mod files;
 mod jsc;
+#[cfg(target_os = "macos")]
 mod sandbox;
+#[cfg(not(target_os = "macos"))]
+mod sandbox {
+    pub fn close(_: &[String], _: Option<&str>) -> Result<(), String> {
+        Err("there is no --sandbox here yet".into())
+    }
+    pub fn check() -> String {
+        String::new()
+    }
+}
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -376,7 +386,12 @@ fn page(o: Options, begun: Instant) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
+fn pump(seconds: f64) {
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+}
 /// Late cleaning of JavaScriptCore happens in the run loop.
+#[cfg(target_os = "macos")]
 fn pump(seconds: f64) {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {

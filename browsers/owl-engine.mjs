@@ -1,6 +1,5 @@
 // The engine in engine/ of this repository, made by the people who made this benchmark. For Macs with Apple chips, and for Linux. An agent uses it over MCP:
-// it gives every page as text with numbers for links and fields, and clicks by these numbers. Pictures of a full page come in parts, which
-// counts as not offered here; it has no PDF.     OWL_ENGINE=path/to/owl-keeper
+// it gives every page as text with numbers for links and fields, and clicks by these numbers. It has no PDF.     OWL_ENGINE=path/to/owl-keeper
 // On a person's Mac the system does not let it compile scripts while they run. The Macs of GitHub have that protection switched off, and it would
 // be faster there than it really is: so the compiler is off here by name.
 import { mcp } from '../drivers/mcp.mjs';
@@ -21,7 +20,7 @@ export default {
         if (!line) throw new Error(`the text of the page has no item "${name}"`);
         return +/^\[(\d+)/.exec(line)[1];
       };
-      return { go: url => show('open', { url }), js, click: async q => show('click', { item: await item(q) }), fill: async (q, t) => show('type', { item: await item(q), text: t }), shot: async full => full ? undefined : Buffer.from((await s.tool('screenshot', { png: true })).data, 'base64'), close: s.close };
+      return { go: url => show('open', { url }), js, click: async q => show('click', { item: await item(q) }), fill: async (q, t) => show('type', { item: await item(q), text: t }), shot: async full => Buffer.from((await s.tool('screenshot', full ? { png: true, whole: true } : { png: true })).data, 'base64'), close: s.close };
     };
     return { page, close: async () => { for (const s of all) await s.close() } };
   },

@@ -2,9 +2,13 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 
+#[cfg(target_os = "macos")]
 use objc2::rc::{Allocated, Retained};
+#[cfg(target_os = "macos")]
 use objc2::runtime::{AnyObject, NSObject};
+#[cfg(target_os = "macos")]
 use objc2::{class, define_class, msg_send};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
 pub type Ctx = *const c_void;
@@ -14,7 +18,7 @@ type Str = *mut c_void;
 pub type Native = extern "C" fn(Ctx, Object, Object, usize, *const Value, *mut Value) -> Value;
 type FreeBytes = extern "C" fn(*mut c_void, *mut c_void);
 
-#[link(name = "JavaScriptCore", kind = "framework")]
+#[cfg_attr(target_os = "macos", link(name = "JavaScriptCore", kind = "framework"))]
 unsafe extern "C" {
     fn JSStringCreateWithUTF8CString(s: *const c_char) -> Str;
     fn JSStringCreateWithCharacters(s: *const u16, n: usize) -> Str;
@@ -184,8 +188,10 @@ pub fn limit(c: Ctx, seconds: f64, f: extern "C" fn(Ctx, *mut c_void) -> bool) {
 
 /// Gives the source of a module for its address.
 pub type Loader = fn(&str) -> Result<String, String>;
+#[cfg(target_os = "macos")]
 static LOADER: std::sync::OnceLock<Loader> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "macos")]
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "OwlStageTestLoader"]
@@ -215,6 +221,7 @@ define_class!(
     }
 );
 
+#[cfg(target_os = "macos")]
 unsafe fn script(context: &AnyObject, source: &str, url: &str) -> Result<Retained<AnyObject>, String> {
     unsafe {
         let machine: Retained<AnyObject> = msg_send![context, virtualMachine];
@@ -226,11 +233,13 @@ unsafe fn script(context: &AnyObject, source: &str, url: &str) -> Result<Retaine
     }
 }
 
+#[cfg(target_os = "macos")]
 pub struct Context {
     object: Retained<AnyObject>,
     _delegate: Retained<Delegate>,
     pub c: Ctx,
 }
+#[cfg(target_os = "macos")]
 impl Context {
     pub fn new(loader: Loader) -> Context {
         let _ = LOADER.set(loader);
@@ -254,10 +263,30 @@ impl Context {
         }
     }
 }
+#[cfg(target_os = "macos")]
 unsafe fn msg_send_ref(o: &AnyObject) -> *mut c_void {
     // The type of the answer is an opaque C struct that objc2 does not know.
     unsafe {
         let f: unsafe extern "C" fn(*const AnyObject, objc2::runtime::Sel) -> *mut c_void = std::mem::transmute(objc2::ffi::objc_msgSend as *const c_void);
         f(o, objc2::sel!(JSGlobalContextRef))
+    }
+}
+
+/// On Linux only what C has: a module must be one file without `import`, and runs as an async function.
+#[cfg(not(target_os = "macos"))]
+pub struct Context {
+    pub c: Ctx,
+}
+#[cfg(not(target_os = "macos"))]
+impl Context {
+    pub fn new(_: Loader) -> Context {
+        unsafe extern "C" {
+            fn JSGlobalContextCreate(class: *const c_void) -> Ctx;
+        }
+        Context { c: unsafe { JSGlobalContextCreate(null()) } }
+    }
+    pub fn module(&self, source: &str, url: &str) -> Result<Value, String> {
+        let place = serde_json::to_string(url).map_err(|e| e.to_string())?;
+        run(self.c, &format!("(async()=>{{'use strict';{}\n}})()", source.replace("import.meta.url", &place)), url)
     }
 }

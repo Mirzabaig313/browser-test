@@ -147,7 +147,7 @@ fn Page.by_ratio_w(p: Page, b: u32, h: f32, whole: f32) -> f32 {
     let look = p.boxes[b.to_u64()].look
     let o = p.s.looks[look.to_u64()].own.to_u64()
     let s = p.sides(look, whole)
-    if p.s.owns[o].border_box { h * p.s.owns[o].ratio } else { std.f32.max(h - along(s), 0.0) * p.s.owns[o].ratio + across(s) }
+    if p.s.owns[o].border_box && !p.s.owns[o].soft_ratio { h * p.s.owns[o].ratio } else { std.f32.max(h - along(s), 0.0) * p.s.owns[o].ratio + across(s) }
 }
 
 /// The height that follows from a width.
@@ -155,7 +155,7 @@ fn Page.by_ratio_h(p: Page, b: u32, w: f32, whole: f32) -> f32 {
     let look = p.boxes[b.to_u64()].look
     let o = p.s.looks[look.to_u64()].own.to_u64()
     let s = p.sides(look, whole)
-    if p.s.owns[o].border_box { w / p.s.owns[o].ratio } else { std.f32.max(w - across(s), 0.0) / p.s.owns[o].ratio + along(s) }
+    if p.s.owns[o].border_box && !p.s.owns[o].soft_ratio { w / p.s.owns[o].ratio } else { std.f32.max(w - across(s), 0.0) / p.s.owns[o].ratio + along(s) }
 }
 
 /// How the width of a picture relates to its height, or 0.
@@ -163,7 +163,7 @@ fn Page.picture_ratio(p: Page, b: u32) -> f32 {
     let x = p.boxes[b.to_u64()]
     let o = p.s.looks[x.look.to_u64()].own.to_u64()
     let v = if x.kind == .Picture { p.views[x.data.to_u64()] } else { View {} }
-    if p.s.owns[o].ratio > 0.0 { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 && !v.stiff { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { -p.s.owns[o].ratio }
+    if p.s.owns[o].ratio > 0.0 && !p.s.owns[o].soft_ratio { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 && !v.stiff { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { std.f32.abs(p.s.owns[o].ratio) }
 }
 
 /// The size of a picture with its borders. What `q` says is fixed; the sides keep their relation if one is open.
@@ -173,8 +173,10 @@ fn Page.picture_size(p: Page, b: u32, q: Room, room: f32) -> (f32, f32) {
     let s = p.sides(x.look, q.whole_w)
     let (ex, ey) = (across(s), along(s))
     let v = if x.kind == .Picture { p.views[x.data.to_u64()] } else { View {} }
-    let ratio = if p.s.owns[o].ratio > 0.0 { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 && !v.stiff { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { -p.s.owns[o].ratio }
+    let ratio = if p.s.owns[o].ratio > 0.0 && !p.s.owns[o].soft_ratio { p.s.owns[o].ratio } else if v.w > 0.0 && v.h > 0.0 && !v.stiff { v.w / v.h } else if v.ratio > 0.0 { v.ratio } else { std.f32.abs(p.s.owns[o].ratio) }
     let (w, h) = (if q.w >= 0.0 { std.f32.max(q.w - ex, 0.0) } else { inner_size(p, o, p.s.owns[o].width, q.whole_w, ex, OPEN) }, if q.h >= 0.0 { std.f32.max(q.h - ey, 0.0) } else { inner_size(p, o, p.s.owns[o].height, q.whole_h, ey, OPEN) })
+    // `aspect-ratio` without `auto` is that of the box that `box-sizing` names; that of a picture is always its own.
+    let (rx, ry) = if p.s.owns[o].ratio > 0.0 && p.s.owns[o].border_box && !p.s.owns[o].soft_ratio { (ex, ey) } else { (0.0f32, 0.0f32) }
     let (min_w, max_w) = (inner_size(p, o, p.s.owns[o].min_w, q.whole_w, ex, 0.0), inner_size(p, o, p.s.owns[o].max_w, q.whole_w, ex, 1.0e30))
     let (min_h, max_h) = (inner_size(p, o, p.s.owns[o].min_h, q.whole_h, ey, 0.0), inner_size(p, o, p.s.owns[o].max_h, q.whole_h, ey, 1.0e30))
     // Without a picture, `img` is as large as nothing; others have a size of their own.
@@ -184,12 +186,12 @@ fn Page.picture_size(p: Page, b: u32, q: Room, room: f32) -> (f32, f32) {
     if (kind == .MaxContent || kind == .MinContent || kind == .FitContent) && v.w > 0.0 { max_w = v.w }
     if w >= 0.0 {
         if q.w < 0.0 { w = between(w, min_w, max_w) }
-        if h < 0.0 { h = between(if ratio > 0.0 { w / ratio } else if bare || v.h > 0.0 { v.h } else { 150.0 }, min_h, max_h) } else if q.h < 0.0 { h = between(h, min_h, max_h) }
+        if h < 0.0 { h = between(if ratio > 0.0 { std.f32.max((w + rx) / ratio - ry, 0.0) } else if bare || v.h > 0.0 { v.h } else { 150.0 }, min_h, max_h) } else if q.h < 0.0 { h = between(h, min_h, max_h) }
         return (w + ex, h + ey)
     }
     if h >= 0.0 {
         if q.h < 0.0 { h = between(h, min_h, max_h) }
-        w = between(if ratio > 0.0 { h * ratio } else if bare || v.w > 0.0 { v.w } else { 300.0 }, min_w, max_w)
+        w = between(if ratio > 0.0 { std.f32.max((h + ry) * ratio - rx, 0.0) } else if bare || v.w > 0.0 { v.w } else { 300.0 }, min_w, max_w)
         return (w + ex, h + ey)
     }
     w = v.w
@@ -198,7 +200,7 @@ fn Page.picture_size(p: Page, b: u32, q: Room, room: f32) -> (f32, f32) {
         w = if ratio > 0.0 && (room >= 0.0 || v.ratio > 0.0 && p.s.owns[o].width.unit == .Auto && p.t.node(x.node).space == .Svg) { std.f32.max(room - ex, 0.0) } else { 300.0 }
         h = if ratio > 0.0 { w / ratio } else { 150.0 }
     } else if ratio > 0.0 {
-        if w == 0.0 && h > 0.0 { w = h * ratio } else if h == 0.0 && w > 0.0 { h = w / ratio } else if p.s.owns[o].ratio > 0.0 && w > 0.0 { h = w / ratio }
+        if w == 0.0 && h > 0.0 { w = h * ratio } else if h == 0.0 && w > 0.0 { h = w / ratio } else if p.s.owns[o].ratio > 0.0 && w > 0.0 { h = std.f32.max((w + rx) / ratio - ry, 0.0) }
     }
     if ratio > 0.0 && w > 0.0 && h > 0.0 {
         // Both sides give way together.
@@ -685,9 +687,11 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
             let is_table = x.kind == .Table && p.s.owns[e].width.unit == .Auto
             // A box without a width of its own takes what is left; long words in it do not push it down.
             let need = (if auto { std.f32.min(p.hold_w(c, 0.0, w, extra), cw) } else if is_table { std.f32.min(p.wants(c).0, cw) } else { cw }) + z.m[1] + z.m[3]
+            // Boxes that fill the line leave no place, not even for something that needs no width.
+            let least = std.f32.max(need, 0.02)
             let high = 1.0f32
             for _ in 0u8..4 {
-                let slot = fl.slot(to + oy, high, need, ox + left, ox + left + w)
+                let slot = fl.slot(to + oy, high, least, ox + left, ox + left + w)
                 to = slot.y - oy
                 let wide = slot.right - slot.left
                 if auto { cw = p.hold_w(c, std.f32.max(wide - z.m[1] - z.m[3], need - z.m[1] - z.m[3]), w, extra) }
@@ -697,11 +701,13 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
                 let h = p.boxes[c.to_u64()].h
                 if h <= high { break }
                 high = h
-                let again = fl.slot(to + oy, high, need, ox + left, ox + left + w)
+                let again = fl.slot(to + oy, high, least, ox + left, ox + left + w)
                 if again.y == slot.y && again.right - again.left >= wide - 0.01 { break }
             }
         } else { p.lay(c, Room { w: cw, whole_w: w, whole_h: inner_h }, mut fl, ox + left_at, oy + to) }
         let r = p.boxes[c.to_u64()]
+        // Beside a first line with less room above its letters, the sign of an item pushes that line down.
+        if me.sign != 0 && line == NO_LINE && r.line != NO_LINE && me.kind == .Block { to += std.f32.max(p.pen(p.s.looks[me.look.to_u64()].text).up - r.line, 0.0) }
         let (dx, dy) = p.moved(x.look, w, inner_h)
         if r.holder != 0 { let by = p.moved_by(r.holder, w, inner_h); dx += by.0; dy += by.1 }
         p.boxes[c.to_u64()].x = left_at + dx

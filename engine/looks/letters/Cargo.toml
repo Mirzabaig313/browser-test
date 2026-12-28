@@ -25,6 +25,11 @@ jpeg-decoder = { version = "=0.3.2", default-features = false, features = ["plat
 image-webp = { version = "=0.2.5", optional = true }
 gif = { version = "=0.14.2", default-features = false, features = ["std"], optional = true }
 
+# Where words may part, by language; the system of Linux has no rules of its own (MIT or Apache-2.0). Only languages whose rules are free
+# to use as well: those named here are under the MIT licence or one that asks for no more.
+[target.'cfg(target_os = "linux")'.dependencies]
+hypher = { version = "=0.1.8", default-features = false, features = ["alloc", "english", "german", "french", "spanish", "italian", "danish", "dutch", "ukrainian"] }
+
 [features]
 default = ["png", "jpeg", "webp", "gif"]
 png = ["dep:png"]

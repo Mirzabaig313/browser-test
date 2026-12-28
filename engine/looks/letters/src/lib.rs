@@ -244,8 +244,12 @@ const DEEPEST: u32 = 8;
 const MOST_OPEN: usize = 200;
 
 /// Families of which these faces are used: the names of the files in `LINUX` in `letters.blood`. A test compares the two lists.
-const USED: [(&str, &str); 7] = [
+const USED: [(&str, &str); 8] = [
     ("Regular.ttf Bold.ttf Italic.ttf BoldItalic.ttf", "LiberationSans- LiberationSerif- LiberationMono- LiberationSansNarrow- Gelasio- NotoSans- NotoSerif- Roboto- OpenSans-"),
+    (
+        "Regular.ttf Bold.ttf Italic.ttf BoldItalic.ttf Light.ttf LightItalic.ttf Medium.ttf MediumItalic.ttf Semibold.ttf SemiboldItalic.ttf Black.ttf BlackItalic.ttf",
+        "Lato-",
+    ),
     ("Regular.ttc Bold.ttc", "NotoSansCJK- NotoSerifCJK-"),
     (".ttf -Bold.ttf -Oblique.ttf -BoldOblique.ttf", "DejaVuSans DejaVuSansMono"),
     (".ttf -Bold.ttf -Italic.ttf -BoldItalic.ttf", "DejaVuSerif"),

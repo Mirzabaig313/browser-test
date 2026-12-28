@@ -805,6 +805,7 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
     let (line, last_line, far, low) = (NO_LINE, NO_LINE, 0.0f32, 0.0f32)
     let first_row = 1000000i32
     for t in x.tiles { first_row = std.num.min(first_row, t.r) }
+    let on_line = false
     for i in 0u64..x.tiles.len() {
         let t = x.tiles[i]
         let c = t.b.to_u64()
@@ -842,7 +843,9 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         let shows = p.s.owns[e].over_x == looks.css.VISIBLE
         far = std.f32.max(far, p.boxes[c].x + (if shows { std.f32.max(y.over_x, y.w) } else { y.w }))
         low = std.f32.max(low, p.boxes[c].y + (if shows { std.f32.max(y.over_y, y.h) } else { y.h }))
-        if line == NO_LINE && t.r == first_row { line = p.boxes[c].y + (if y.line != NO_LINE { y.line } else { y.h }) }
+        // Those that share a line in the first row come before the others.
+        let on = word == 9 && !auto
+        if t.r == first_row && (line == NO_LINE || on && !on_line) { on_line = on; line = p.boxes[c].y + (if y.line != NO_LINE { y.line } else { y.h }) }
         last_line = p.boxes[c].y + (if y.last_line != NO_LINE { y.last_line } else if y.line != NO_LINE { y.line } else { y.h })
     }
     p.boxes[k].h = ih + ey

@@ -25,6 +25,8 @@ pub const BAR: u32 = 5
 pub const COLOR: u32 = 6
 /// A slider that the page draws itself.
 pub const HOLLOW: u32 = 7
+/// The sign of an item that stands in its first line.
+pub const SIGN: u32 = 8
 
 /// Nothing is said about this size. Sizes are never below nothing.
 pub const OPEN: f32 = -1.0
@@ -107,7 +109,7 @@ pub struct Box {
 
 /// The sign of an item of a list.
 @derive(Copy)
-pub enum Sign { Disc, Circle, Square, Text(u32), Picture(u32) }
+pub enum Sign { Disc, Circle, Square, Closed, Open, Text(u32), Picture(u32) }
 
 /// A picture or something else that has a size of its own: 0 where there is none.
 @derive(Copy)
@@ -498,8 +500,11 @@ fn Page.fill(mut p: Page, n: u32, look: u32, b: u32) needs { looks.letters.Lette
     if p.s.owns[own].item {
         if p.sign(n, look) is .Some(sign) {
             if p.s.texts[p.s.looks[look.to_u64()].text.to_u64()].list_inside {
-                let text: [u8] = match sign { .Disc => "• ", .Circle => "◦ ", .Square => "▪ ", _ => "" }
-                if sign is .Text(x) { let own = p.t.atoms.text(x).to_vec(); f.run.put(own.view_of(), look, p.text_of(look)) } else { f.run.put(text, look, p.text_of(look)) }
+                match sign {
+                    .Text(x) => { let own = p.t.atoms.text(x).to_vec(); f.run.put(own.view_of(), look, p.text_of(look)) }
+                    .Picture(_) => {}
+                    _ => p.sign_in_line(look, sign, mut f)
+                }
             } else { p.signs.push(sign); p.boxes[b.to_u64()].sign = (p.signs.len() - 1).to_u32() }
         }
     }
@@ -554,6 +559,27 @@ fn Page.letter_look(mut p: Page, look: u32, block: u32, up: u32) -> u32 {
     let t = t.laid_on(base, p.s.texts[u.text.to_u64()], mut p.s.kept)
     p.s.derive(look.to_u64() | 13 << 40, u.text.to_u64() | block.to_u64() << 32, t, only)
 }
+
+/// A disc or an arrow at the beginning of the first line. It does not change the height of the line.
+fn Page.sign_in_line(mut p: Page, look: u32, sign: Sign, mut f: Flow) needs { looks.letters.Letters } {
+    let t = p.text_of(look)
+    let up = p.pen(p.s.looks[look.to_u64()].text).m.up
+    let is_arrow = match sign { .Closed | .Open => true, _ => false }
+    let (wide, before, after) = if is_arrow { (steps(t.size * 0.66), 0.0f32, steps(t.size * 0.4)) } else { (dot_size(up) + 2.0, -1.0f32, t.size) }
+    let o = looks.css.Own { display: looks.css.INLINE_BLOCK, width: looks.css.px(wide), height: looks.css.px(up) }
+    o.margin = [looks.css.px(-up), looks.css.px(if t.rtl { before } else { after }), looks.css.px(0.0), looks.css.px(if t.rtl { after } else { before })]
+    let own = p.s.derive(look.to_u64() | 21 << 40, if is_arrow { 1 } else { 0 }, t, o)
+    let b = p.mark(own, 0, SIGN)
+    p.signs.push(sign)
+    p.boxes[b.to_u64()].sign = (p.signs.len() - 1).to_u32()
+    f.run.atom(b, own)
+}
+
+/// Sizes are whole parts of 1/64.
+fn steps(v: f32) -> f32 { std.f32.floor(v * 64.0) / 64.0 }
+
+/// How large the disc of an item is beside letters that reach `up`.
+pub fn dot_size(up: f32) -> f32 { std.f32.max(std.f32.floor((std.f32.floor(up * 2.0 / 3.0) + 1.0) / 2.0), 1.0) }
 
 fn Page.mark(mut p: Page, look: u32, n: u32, data: u32) -> u32 { let b = p.make(.Mark, look, n); p.boxes[b.to_u64()].data = data; b }
 
@@ -1086,7 +1112,7 @@ fn Page.field(mut p: Page, n: u32, look: u32, inner: looks.css.Text, text: [u8],
     let was_inline = looks.css.is_inline(o.display)
     o.display = if was_inline { looks.css.INLINE_FLEX } else { looks.css.FLEX }
     o.flex_way = 0
-    o.align_items = if height >= 0.0 && p.t.tag(n) != looks.word.SELECT { 2 } else { 8 }
+    o.align_items = if height >= 0.0 && (wraps || p.t.tag(n) != looks.word.SELECT) { 2 } else { 8 }
     o.justify_content = if center { 6 } else { 0 }
     o.over_x = looks.css.CLIP
     o.over_y = looks.css.CLIP
@@ -1142,7 +1168,47 @@ fn Page.option_words(p: Page, n: u32) -> Vec<u8> {
     text
 }
 
+/// How many options a list shows at once; 0 for one that opens.
+fn Page.rows_of(p: Page, n: u32) -> u32 {
+    let many = p.t.said(n, looks.word.MULTIPLE)
+    let size = std.f32.clamp(p.number(n, looks.word.SIZE, 0.0), 0.0, 1000.0).to_u32()
+    if size > 1 || size == 1 && many { size } else if many { 4 } else { 0 }
+}
+
+/// A list that stands open: its options one below the other, those of a group a little to the right under its name.
+fn Page.open_list(mut p: Page, n: u32, look: u32, rows: u32) -> u32 needs { looks.letters.Letters } {
+    let t = p.text_of(look)
+    let (text, widest, count): (Vec<u8>, f32, u32) = ([], 0.0, 0)
+    let c = p.t.after(n, n)
+    let left = p.t.steps()
+    while c != 0 && count < 1000 {
+        left -= 1
+        let g = p.t.tag(c)
+        if g == looks.word.OPTION || g == looks.word.OPTGROUP {
+            let line: Vec<u8> = []
+            if g == looks.word.OPTION && p.t.tag(p.t.shown_up(c)) == looks.word.OPTGROUP { line.push_bytes("\u{A0}\u{A0}\u{A0}\u{A0}") }
+            if g == looks.word.OPTION { let w = p.option_words(c); line.push_bytes(w.view_of()) } else if p.t.value(c, looks.word.LABEL) is .Some(v) { line.push_bytes(v) }
+            widest = std.f32.max(widest, p.width_of(t, line.view_of()))
+            if count > 0 { text.push_bytes("\n") }
+            text.push_bytes(line.view_of())
+            count += 1
+        }
+        c = p.t.after(c, n)
+    }
+    // Two points beside the words, one below them, and a bar where the system shows one.
+    let pen = p.pen(p.s.looks[look.to_u64()].text)
+    let high = std.f32.max(pen.m.up + pen.m.down + pen.m.gap, t.size * 1.2) + t.zoom
+    let o = p.own_of(look)
+    for i in [1u64, 3] { if o.padding[i] == looks.css.px(4.0 * t.zoom) { o.padding[i] = looks.css.px(2.0 * t.zoom) } }
+    let own = p.s.derive(look.to_u64() | 15 << 40, 0, t, o)
+    let inner = t
+    inner.line = looks.css.px(high)
+    p.field(n, own, inner, text.view_of(), std.f32.ceil(widest) + (if p.f.on_linux() { 15.0 } else { 0.0 }), high * rows.to_f32(), false, true)
+}
+
 fn Page.select(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
+    let rows = p.rows_of(n)
+    if rows > 0 { return p.open_list(n, look, rows) }
     let (chosen, first, widest, count) = (0u32, 0u32, 0.0f32, 0u32)
     let t = p.text_of(look)
     let c = p.t.after(n, n)
@@ -1187,7 +1253,7 @@ fn Page.sign(mut p: Page, n: u32, look: u32) -> Option<Sign> {
     if name[0] == '"' { let own = name[1..name.len].to_vec(); return .Some(.Text(p.t.atoms.add(own.view_of()))) }
     match looks.atoms.pick("none disc circle square disclosure-closed disclosure-open", name) {
         .Some(0) => .None, .Some(1) => .Some(.Disc), .Some(2) => .Some(.Circle), .Some(3) => .Some(.Square)
-        .Some(4) => .Some(.Text(p.t.atoms.add("▸ "))), .Some(_) => .Some(.Text(p.t.atoms.add("▾ ")))
+        .Some(4) => .Some(.Closed), .Some(_) => .Some(.Open)
         .None => {
             let kind = name.to_vec()
             let text: Vec<u8> = []

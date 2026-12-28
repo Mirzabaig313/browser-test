@@ -249,7 +249,8 @@ priv fn View.choose(mut v: View, whole: bool, part: u64, mark: u32, area: [f64; 
     let room = std.f32.min(WIDE.to_f32() / w.to_f32(), std.f32.sqrt(MOST_POINTS.to_f32() / (w * high).to_f32()))
     v.scale = std.f32.min(std.f32.max(std.f32.min(v.scale, room), 1.0), WIDE.to_f32() / w.to_f32())
     let wide = scaled(w, v.scale)
-    let most = MOST_POINTS / wide
+    // A JPEG counts its rows in 16 bits.
+    let most = std.num.min(MOST_POINTS / wide, if v.small { 65535 } else { MOST_POINTS })
     if scaled(high, v.scale) > most { high = (most.to_f32() / v.scale).floor().to_u64(); v.is_cut = true }
     v.wide = wide
     v.high = scaled(high, v.scale)

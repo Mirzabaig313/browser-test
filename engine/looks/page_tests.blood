@@ -12,6 +12,8 @@ fn page(sheet: str, parts: [(u32, str, str, str)]) -> looks.lay.Page {
     for x in parts {
         let n = t.element(.Html, x.1)
         if x.2.len > 0 { t.set_attr(n, "class", x.2) }
+        // Lists stand open here and show three options.
+        if x.1 == "select" { t.set_attr(n, "size", "3") }
         if x.3.len > 0 { let w = t.text(x.3); let _ = t.put(n, w, 0) }
         last.truncate(x.0.to_u64() + 1)
         let _ = t.put(last[x.0.to_u64()], n, 0)
@@ -178,6 +180,38 @@ test "an empty item is as tall as its sign, but only outside" {
         assert place(mut p, 0) == "0 0 800 20"
         assert place(mut p, 1) == "0 20 800 0"
         assert place(mut p, 2) == "0 20 800 30"
+    }
+}
+
+test "the sign of an item pushes a first line with less room down" {
+    provide { looks.letters.Letters } {
+        let p = page(".l{display:list-item;font-size:10px;line-height:40px;list-style-type:disc}.n{list-style-type:none}.t{line-height:20px}", [(0, "div", "l", ""), (1, "div", "t", "a"), (0, "div", "l n", ""), (1, "div", "t", "a")])
+        assert place(mut p, 0) == "0 0 800 30"
+        assert place(mut p, 1) == "0 10 800 20"
+        assert place(mut p, 2) == "0 30 800 20"
+    }
+}
+
+test "an element at the upper edge of its line takes along what is in it" {
+    provide { looks.letters.Letters } {
+        let p = page("div{line-height:20px;font-size:10px}b,i{display:inline-block;width:10px;height:60px}i{height:10px}span{line-height:0}.t{vertical-align:top}", [(0, "div", "", ""), (1, "b", "", ""), (1, "span", "t", ""), (2, "i", "", ""), (1, "span", "", ""), (2, "i", "", "")])
+        assert place(mut p, 3) == "10 0 10 10"
+        assert place(mut p, 5) == "20 50 10 10"
+    }
+}
+
+test "a list that stands open is as tall as its rows" {
+    provide { looks.letters.Letters } {
+        let p = page("select{font-size:10px;width:80px}div{line-height:20px;font-size:10px}", [(0, "div", "", ""), (1, "select", "", ""), (2, "option", "", "a"), (2, "option", "", "b")])
+        assert place(mut p, 1) == "0 0 80 41"
+    }
+}
+
+test "in a turned row the item seen first gives the line" {
+    provide { looks.letters.Letters } {
+        let p = page("div{line-height:20px;font-size:10px}b{display:inline-block;width:10px;height:60px}p{display:inline-flex;align-items:start;margin:0}.r{flex-direction:row-reverse}i{display:block;width:10px;height:10px}.h{height:30px}", [(0, "div", "", ""), (1, "b", "", ""), (1, "p", "", ""), (2, "i", "", ""), (2, "i", "h", ""), (1, "p", "r", ""), (2, "i", "", ""), (2, "i", "h", "")])
+        assert place(mut p, 2) == "10 50 20 30"
+        assert place(mut p, 5) == "30 30 20 30"
     }
 }
 

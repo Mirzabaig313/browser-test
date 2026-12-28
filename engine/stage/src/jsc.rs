@@ -26,7 +26,8 @@ struct ClassDefinition {
     others: [*const c_void; 9],
 }
 
-#[link(name = "JavaScriptCore", kind = "framework")]
+// On Linux the program that uses this library has JavaScriptCore in it.
+#[cfg_attr(target_os = "macos", link(name = "JavaScriptCore", kind = "framework"))]
 unsafe extern "C" {
     fn JSStringCreateWithUTF8CString(s: *const c_char) -> Str;
     fn JSStringCreateWithCharacters(s: *const u16, n: usize) -> Str;

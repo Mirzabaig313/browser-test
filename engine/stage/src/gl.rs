@@ -15,7 +15,7 @@ use crate::picture::{How, Part, Picture};
 type Answer<T> = Result<T, String>;
 type Function = *const c_void;
 
-#[link(name = "System")]
+#[cfg_attr(target_os = "macos", link(name = "System"))]
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
     fn dlsym(lib: *mut c_void, name: *const c_char) -> Function;
@@ -136,6 +136,11 @@ const FIRST: &[(&str, &str)] = &[
 ];
 const KINDS: &[&str] = &["Buffers", "Textures", "Framebuffers", "Renderbuffers", "VertexArrays", "Samplers", "Queries", "TransformFeedbacks"];
 
+/// Whether the samples of a canvas need no memory: so it is on Metal. The part of ANGLE for Vulkan has the same extension, but it took new
+/// memory for every picture and gave none back: 10 GB in a few seconds, with ANGLE of Chrome 131. There a canvas has samples in memory, and what
+/// is read from it is made from them first: see `settle`.
+const TILED: bool = cfg!(target_os = "macos");
+
 struct Context {
     context: *mut c_void,
     version: i32,
@@ -146,6 +151,8 @@ struct Context {
     /// (GL_EXT_multisampled_render_to_texture) they exist only in the small memory of the graphics chip while it draws. Chrome and
     /// Safari do the same. So wherever OpenGL says 0 for the canvas, it must be exchanged: see `canvas_command`.
     canvas: [u32; 3],
+    /// Where its samples lie in memory: a framebuffer for the finished colours, and the samples.
+    finished: [u32; 2],
     depth: bool,
     stencil: bool,
     /// Whether the colours in it are multiplied with alpha.
@@ -158,9 +165,14 @@ struct Context {
     sizes: HashMap<(u8, u32), HashMap<u32, u64>>,
 }
 impl Context {
-    /// What the canvas takes in this size. The samples are not in memory.
+    /// Whether its samples lie in memory.
+    fn many(&self) -> bool {
+        !TILED && self.samples > 1
+    }
+    /// What the canvas takes in this size.
     fn bytes(&self, size: (i32, i32)) -> u64 {
-        size.0 as u64 * size.1 as u64 * (4 + if self.stencil { 5 } else if self.depth { 4 } else { 0 })
+        let n = if self.many() { self.samples } else { 1 };
+        size.0 as u64 * size.1 as u64 * (4 + if self.many() { 4 * n } else { 0 } + n * if self.stencil { 5 } else if self.depth { 4 } else { 0 })
     }
 }
 pub struct Gl {
@@ -258,7 +270,13 @@ impl Gl {
     /// `folder` holds libEGL.dylib and libGLESv2.dylib. Without one: the ANGLE that macOS has for Safari, which Apple does not document.
     pub fn new(folder: &str) -> Answer<Gl> {
         unsafe {
-            let path = if folder.is_empty() { SYSTEM.to_string() } else { format!("{folder}/libEGL.dylib") };
+            let path = if cfg!(target_os = "macos") {
+                if folder.is_empty() { SYSTEM.to_string() } else { format!("{folder}/libEGL.dylib") }
+            } else if folder.is_empty() {
+                return Err("ANGLE is not there".into());
+            } else {
+                format!("{folder}/libEGL.so")
+            };
             let path = CString::new(path).map_err(|_| "bad path")?;
             let lib = dlopen(path.as_ptr(), 2);
             if lib.is_null() {
@@ -275,8 +293,9 @@ impl Gl {
                 others: Default::default(), fences: HashMap::new(), last_fence: 0, points: 1 << 27, marks: vec![], paced: None, asleep: false, unmade: vec![], ran: None, watched: None,
             };
             let open: extern "C" fn(i32, *mut c_void, *const i32) -> *mut c_void = std::mem::transmute(g.function("eglGetPlatformDisplayEXT")?);
-            // ANGLE's platform, on Metal.
-            g.display = open(0x3202, null_mut(), [0x3203, 0x3489, NONE].as_ptr());
+            // ANGLE's platform, on Metal or on Vulkan without a screen.
+            let how: &[i32] = if cfg!(target_os = "macos") { &[0x3203, 0x3489, NONE] } else { &[0x3203, 0x3450, 0x348F, 0x34A5, NONE] };
+            g.display = open(0x3202, null_mut(), how.as_ptr());
             let start: extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32 = std::mem::transmute(g.function("eglInitialize")?);
             if g.display.is_null() || start(g.display, null_mut(), null_mut()) == 0 {
                 return Err("ANGLE did not start".into());
@@ -349,7 +368,7 @@ impl Gl {
                 return Err(self.egl_error("no context"));
             }
             self.contexts.push(Context {
-                context, version, alpha: on("alpha"), canvas: [0; 3], depth: on("depth"), stencil: on("stencil"), multiplied: on("premultipliedAlpha"), samples: if on("antialias") { 4 } else { 1 },
+                context, version, alpha: on("alpha"), canvas: [0; 3], finished: [0; 2], depth: on("depth"), stencil: on("stencil"), multiplied: on("premultipliedAlpha"), samples: if on("antialias") { 4 } else { 1 },
                 size: (0, 0), errors: vec![], sizes: HashMap::new(),
             });
         }
@@ -370,17 +389,54 @@ impl Gl {
         for e in ["GL_EXT_multisampled_render_to_texture", "GL_OES_packed_depth_stencil", "GL_OES_depth24", "GL_EXT_discard_framebuffer", "GL_EXT_texture_storage", "GL_OES_rgb8_rgba8"] {
             self.request(e);
         }
+        if !TILED {
+            // WebGL 1 has these only as extensions.
+            self.request("GL_ANGLE_framebuffer_blit");
+            self.request("GL_ANGLE_framebuffer_multisample");
+        }
         let mut names = [0u32; 3];
         for (n, f) in names.iter_mut().zip(["glGenFramebuffers", "glGenTextures", "glGenRenderbuffers"]) {
             let f: extern "C" fn(i32, *mut u32) = unsafe { std::mem::transmute(self.function(f)?) };
             f(1, n);
         }
         self.contexts[id].canvas = names;
+        if self.contexts[id].many() {
+            for (n, f) in ["glGenFramebuffers", "glGenRenderbuffers"].iter().enumerate() {
+                let f: extern "C" fn(i32, *mut u32) = unsafe { std::mem::transmute(self.function(f)?) };
+                f(1, &mut self.contexts[id].finished[n]);
+            }
+        }
         self.bind_frame(0x8D40, names[0])?;
         // Not every version of OpenGL has each extension, and then asking is a mistake. That is not the page's.
         self.take_errors(id);
         self.contexts[id].errors.clear();
         Ok(())
+    }
+    /// Before something is read from the framebuffer in use. When it is a canvas with samples in memory, its colours are made from them, and the
+    /// reading goes there. Gives whether it did, and then `unsettle` must follow.
+    fn settle(&self, id: usize) -> Answer<bool> {
+        let c = &self.contexts[id];
+        let second = c.version == 2;
+        // The page may have set `readBuffer(NONE)`: then reading is an error, which ANGLE finds.
+        if !c.many() || self.int(0x8CAA) as u32 != c.canvas[0] || second && self.int(0x0C02) == 0 {
+            return Ok(false);
+        }
+        let (draw, cut) = (self.int(0x8CA6), self.int(0x0C11));
+        self.bind_frame(0x8CA9, c.finished[0])?;
+        let blit: extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) = unsafe { std::mem::transmute(self.function(if second { "glBlitFramebuffer" } else { "glBlitFramebufferANGLE" })?) };
+        let (on, off): (extern "C" fn(i32), extern "C" fn(i32)) = unsafe { (std::mem::transmute(self.function("glEnable")?), std::mem::transmute(self.function("glDisable")?)) };
+        off(0x0C11);
+        let (w, h) = c.size;
+        blit(0, 0, w, h, 0, 0, w, h, 0x4000, 0x2600);
+        if cut != 0 {
+            on(0x0C11);
+        }
+        self.bind_frame(0x8CA9, draw as u32)?;
+        self.bind_frame(0x8CA8, c.finished[0])?;
+        Ok(true)
+    }
+    fn unsettle(&self, id: usize) -> Answer<()> {
+        self.bind_frame(0x8CA8, self.contexts[id].canvas[0])
     }
     fn bind_frame(&self, target: i32, name: u32) -> Answer<()> {
         let f: extern "C" fn(i32, u32) = unsafe { std::mem::transmute(self.function("glBindFramebuffer")?) };
@@ -414,6 +470,7 @@ impl Gl {
                 f($($v),*)
             }};
         }
+        let store_many = match (TILED, second) { (true, _) => "glRenderbufferStorageMultisampleEXT", (_, true) => "glRenderbufferStorageMultisample", _ => "glRenderbufferStorageMultisampleANGLE" };
         self.take_errors(id);
         // What the page has bound is bound again afterwards.
         let (texture, render, draw) = (self.int(0x8069), self.int(0x8CA7), self.int(0x8CA6));
@@ -426,7 +483,16 @@ impl Gl {
         self.contexts[id].canvas[1] = colors;
         call!("glBindTexture", (0x0DE1, colors) as fn(i32, u32));
         call!(if second { "glTexStorage2D" } else { "glTexStorage2DEXT" }, (0x0DE1, 1, if alpha { 0x8058 } else { 0x8051 }, w, h) as fn(i32, i32, i32, i32, i32));
-        if samples > 1 {
+        if self.contexts[id].many() {
+            let [finished, many] = self.contexts[id].finished;
+            self.bind_frame(target, finished)?;
+            call!("glFramebufferTexture2D", (target, 0x8CE0, 0x0DE1, colors, 0) as fn(i32, i32, i32, u32, i32));
+            self.bind_frame(target, frame)?;
+            call!("glBindRenderbuffer", (0x8D41, many) as fn(i32, u32));
+            call!(store_many, (0x8D41, samples, if alpha { 0x8058 } else { 0x8051 }, w, h) as fn(i32, i32, i32, i32, i32));
+            call!("glFramebufferRenderbuffer", (target, 0x8CE0, 0x8D41, many) as fn(i32, i32, i32, u32));
+            call!("glBindRenderbuffer", (0x8D41, render) as fn(i32, i32));
+        } else if samples > 1 {
             call!("glFramebufferTexture2DMultisampleEXT", (target, 0x8CE0, 0x0DE1, colors, 0, samples) as fn(i32, i32, i32, u32, i32, i32));
         } else {
             call!("glFramebufferTexture2D", (target, 0x8CE0, 0x0DE1, colors, 0) as fn(i32, i32, i32, u32, i32));
@@ -436,7 +502,7 @@ impl Gl {
             // Never more than the page asked for: a test of depth must pass where there is none.
             let (format, place) = match (depth, stencil) { (true, true) => (0x88F0, 0x821A), (true, false) => (0x81A6, 0x8D00), _ => (0x8D48, 0x8D20) };
             if samples > 1 {
-                call!("glRenderbufferStorageMultisampleEXT", (0x8D41, samples, format, w, h) as fn(i32, i32, i32, i32, i32));
+                call!(store_many, (0x8D41, samples, format, w, h) as fn(i32, i32, i32, i32, i32));
             } else {
                 call!("glRenderbufferStorage", (0x8D41, format, w, h) as fn(i32, i32, i32, i32));
             }
@@ -703,6 +769,8 @@ impl Gl {
         let mut w = Words::new(words);
         while w.more() {
             let op = w.next();
+            const READING: [u32; 4] = [Op::copyTexImage2D as u32, Op::copyTexSubImage2D as u32, Op::copyTexSubImage3D as u32, Op::blitFramebuffer as u32];
+            let settled = READING.contains(&op) && self.settle(id)?;
             if let Some(r) = self.canvas_command(id, op, &mut w) {
                 r?;
             } else if op < Op::Count as u32 {
@@ -713,6 +781,9 @@ impl Gl {
                 }
             } else {
                 self.run_list(op as usize - Op::Count as usize, version, &mut w)?;
+            }
+            if settled {
+                self.unsettle(id)?;
             }
             if w.short {
                 return Err("the list of commands is too short".into());
@@ -1233,6 +1304,7 @@ impl Gl {
             self.fault(id, INVALID_OPERATION);
             return Ok(());
         }
+        let settled = self.settle(id)?;
         match room {
             Ok(r) => {
                 let f: extern "C" fn(i32, i32, i32, i32, i32, i32, i32, *mut i32, *mut i32, *mut i32, *mut c_void) = unsafe { std::mem::transmute(self.function("glReadPixelsRobustANGLE")?) };
@@ -1243,6 +1315,9 @@ impl Gl {
                 let f: extern "C" fn(i32, i32, i32, i32, i32, i32, *mut c_void) = unsafe { std::mem::transmute(self.function("glReadPixels")?) };
                 f(a[0], a[1], a[2], a[3], a[4], a[5], at as *mut c_void);
             }
+        }
+        if settled {
+            self.unsettle(id)?;
         }
         Ok(())
     }

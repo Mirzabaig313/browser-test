@@ -65,7 +65,7 @@ audio:not([controls]) { display: none }
 fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px groove #c0c0c0; min-width: min-content }
 legend { padding: 0 2px }
 li, summary { display: list-item }
-details > summary:first-of-type { list-style-type: disclosure-closed }
+details > summary:first-of-type { list-style: inside disclosure-closed }
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
 input, textarea, select, button {
   display: inline-block; font: 13.3333px Arial; color: fieldtext; letter-spacing: normal; word-spacing: normal; line-height: normal;
@@ -106,4 +106,6 @@ pub const OLD_SHEET: str = r#"
 table { font-size: medium; font-weight: normal; font-style: normal; font-variant: normal; line-height: normal; white-space: normal; text-align: start }
 form { margin-bottom: 1em }
 input:not([type=image]), textarea, select { box-sizing: border-box }
+img[align=left i] { margin-right: 3px }
+img[align=right i] { margin-left: 3px }
 "#

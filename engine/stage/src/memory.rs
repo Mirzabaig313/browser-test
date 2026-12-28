@@ -8,6 +8,7 @@ unsafe extern "C" {
     fn munmap(at: *mut c_void, n: usize) -> i32;
 }
 const LARGE: usize = 1 << 20;
+const ALONE: i32 = if cfg!(target_os = "macos") { 0x1002 } else { 0x22 };
 
 /// `#[global_allocator] static MEMORY: owl_stage::Memory = owl_stage::Memory;` in the program that uses the stage.
 pub struct Memory;
@@ -17,8 +18,8 @@ unsafe impl GlobalAlloc for Memory {
         if l.size() < LARGE || l.align() > 16384 {
             return unsafe { System.alloc(l) };
         }
-        // 3: read and write, 0x1002: private, without a file. The memory is empty.
-        let p = unsafe { mmap(std::ptr::null_mut(), l.size(), 3, 0x1002, -1, 0) };
+        // 3: read and write; private, without a file. The memory is empty.
+        let p = unsafe { mmap(std::ptr::null_mut(), l.size(), 3, ALONE, -1, 0) };
         if p as isize == -1 { std::ptr::null_mut() } else { p as *mut u8 }
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
@@ -29,7 +30,15 @@ unsafe impl GlobalAlloc for Memory {
     }
 }
 
+/// Memory of this program as the kernel counts it, without what lies in files: now, and at most with them, in bytes.
+#[cfg(target_os = "linux")]
+pub fn footprint() -> (u64, u64) {
+    let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.trim().trim_end_matches(" kB").parse::<u64>().ok()).unwrap_or(0) << 10;
+    (line("RssAnon:") + line("RssShmem:"), line("VmHWM:"))
+}
 /// Memory of this program as macOS counts it, graphics memory included: now and at most, in bytes.
+#[cfg(target_os = "macos")]
 pub fn footprint() -> (u64, u64) {
     unsafe extern "C" {
         fn proc_pid_rusage(pid: i32, flavor: i32, room: *mut u64) -> i32;

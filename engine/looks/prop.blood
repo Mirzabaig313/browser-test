@@ -1331,12 +1331,13 @@ fn Desk.read(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) fails { Wrong } {
         .InsetBlock => d.two(.Top, .Bottom, 1)?
         .InsetInline => d.two(.InsetStart, .InsetEnd, 1)?
         .AspectRatio => {
-            let _ = d.r.word("auto")
+            let soft = d.r.word("auto")
             if d.r.is_done() { d.say(p, .Num(0.0)); return }
             let x = d.number()?
             let y = if d.r.sign('/') { d.number()? } else { 1.0 }
-            let _ = d.r.word("auto")
-            d.say(p, .Num(if x > 0.0 && y > 0.0 { x / y } else { 0.0 }))
+            soft = d.r.word("auto") || soft
+            let v = if x > 0.0 && y > 0.0 { x / y } else { 0.0 }
+            d.say(p, if soft && v > 0.0 { .Len(px(v)) } else { .Num(v) })
         }
         .Border => { let s: [u64; 4] = [0, 1, 2, 3]; d.sides(s[0..4])? }
         .BorderBlock => { let s: [u64; 2] = [0, 2]; d.sides(s[0..2])? }

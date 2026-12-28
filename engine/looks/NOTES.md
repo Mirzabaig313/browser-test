@@ -152,6 +152,13 @@ element goes up to the next. Over a page of 165,000 points this is the differenc
 - `was_moved(n, old)`, `was_ordered(parent)` and `was_freed(n)` tell the page what a script did to the tree.
 - A picture whose address nobody has answered has no size of its own; one that was answered without a picture is a broken one.
 - Hyphens (`hyphens: auto`) come from CoreFoundation, which is opened while the program runs. A sandbox that forbids that gives a page without hyphens, not an error.
+  Linux has no rules of its own, so there they are part of `letters` (crate `hypher`): English, German, French, Spanish, Italian, Danish, Dutch, Ukrainian. Rules of other
+  languages are under licences that ask for more than MIT does, so words of those stay whole.
+- A letter that comes closer to the space after it makes its word narrower, not the space: it counts at the end of a line and for the element around the word too.
+- An element with `vertical-align: top` or `bottom` takes all that is in it along (`EdgeGroup` in `lines.blood`): the group has a height of its own, and goes to its edge
+  when the line is as tall as it will be.
+- An inline element without anything to draw has the frame of what stands in it, unless an element in it has other letters, a margin or stands higher or lower.
+- The sign of an item (`list-style`) never makes a line taller, but when it stands beside a line with less room above its letters, it pushes that line down.
 - Fallback fonts depend on the kind of the first font and on the language, as in Chrome.
 
 ### Tests of web-platform-tests
@@ -251,7 +258,8 @@ No wrong results of the compiler were found.
 
 - The fonts are those that Chrome takes there: Liberation for the usual names, DejaVu for the system's own font, Noto for other scripts, by the table `LINUX` in `letters.blood`.
 - `owl_letters_ready()` lists the folders of fonts and opens what is needed often. Call it before the process gives up its right to open files.
-- Fields are as wide as the font says (its average width), and a bar to scroll with takes 15 points where `scrollbar-gutter` asks for it. On macOS it lies over the page.
+- Fields are as wide as the font says (its average width), and a bar to scroll with takes 15 points where `scrollbar-gutter` asks for it, 10 if it is `thin`. On macOS it lies over the page.
+- Sizes of letters are cut to whole 64ths of a point: text of 14.4 points is set at 14.39. Over a line of 80 letters that is half a point, enough for another word.
 - `checks/drawn/known.txt` is from a Mac. On Linux about 60 of its tests fail because of other fonts, with the old layout as well as with the new one: compare
   two states of the layout on the same system, not one with that list.
 
@@ -268,6 +276,7 @@ No wrong results of the compiler were found.
   widths of PingFang.
 - Upright text and other writing modes, masonry, `flex-wrap: balance`, buttons and marks for scrolling.
 - `::first-line`, `font-variant-east-asian`; joined letters (ligatures, Arabic) across the borders of elements, kerning does go across.
+- A word that is spread over several elements has no hyphens of its own (`hyphens: auto`).
 - `@font-face` files that differ only in `font-stretch` are not told apart; an axis for the width is used.
 - `@scope` without a root in brackets, and the rule that the nearer scope wins.
 - The places of lines that a clamp hides are not those of Chrome.
@@ -277,6 +286,6 @@ No wrong results of the compiler were found.
 ## Licence
 
 Own code. The Rust part uses `read-fonts`, `harfrust`, `wuff` and `memmap2` (MIT or Apache 2.0) in exact versions, and for pictures `png`, `jpeg-decoder`, `image-webp` and
-`gif` (MIT or Apache 2.0). The tables in
+`gif` (MIT or Apache 2.0). On Linux `hypher` (MIT or Apache 2.0) with rules of words under the MIT licence, the English ones under a notice as free. The tables in
 `classes.blood` are made from the Unicode Character Database (Unicode licence). The formulas for blending and for the three means of a blur are those of the W3C
 documents "Compositing and Blending" and "Filter Effects".

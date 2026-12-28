@@ -80,6 +80,8 @@ pub fn Desk.hints(mut d: Desk, mut t: looks.tree.Tree, n: u32, screen: Screen) {
     let g = t.tag(n)
     if e.space == .Svg { d.svg_hints(mut t, n); return }
     if g == 0 { return }
+    // A button that is a picture takes the attributes of one.
+    if g == looks.word.INPUT && t.value(n, looks.word.TYPE) is .Some(v) { if looks.atoms.pick("image", v) is .Some(_) { g = looks.word.IMG } }
     let is_cell = g == looks.word.TD || g == looks.word.TH
     if e.len == 0 && !is_cell && g != looks.word.CANVAS && g != looks.word.TR && g != looks.word.TBODY && g != looks.word.THEAD && g != looks.word.TFOOT { return }
     let is_picture = g == looks.word.IMG || g == looks.word.VIDEO
@@ -114,7 +116,7 @@ pub fn Desk.hints(mut d: Desk, mut t: looks.tree.Tree, n: u32, screen: Screen) {
         }
     }
     if t.value(n, looks.word.ALIGN) is .Some(v) {
-        let w = looks.atoms.pick("left right center middle justify top bottom absmiddle texttop absbottom", v) ?? 9
+        let w = looks.atoms.pick("left right center middle justify top bottom absmiddle texttop absbottom", v) ?? 10
         if g == looks.word.IMG || is_table || is_frame {
             if w < 2 { d.say(.Float, .Word(w + 1)) }
             if is_table && w == 2 { d.say(.MarginLeft, .Len(AUTO)); d.say(.MarginRight, .Len(AUTO)) }

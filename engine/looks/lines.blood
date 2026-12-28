@@ -286,6 +286,8 @@ fn Page.finish(mut p: Page, b: u32, block: u32, mut r: Run) needs { looks.letter
             continue
         }
         if x.kind == ATOM || x.kind == ASIDE { plain = false; if x.kind == ASIDE && p.is_float(x.a) { even = false }; p.append(b, x.a) }
+        // Whoever asks for the frame of a `<br>` needs how tall its letters are.
+        if x.kind == LINE_END { let _ = p.pen(p.s.looks[x.look.to_u64()].text) }
         let level = if back { if x.kind == ATOM { ways[x.b.to_u64()] } else { base } } else { 0 }
         p.toks.push(Tok { kind: x.kind, look: x.look, a: x.a, whole: x.whole, level, breaks: x.kind == ATOM && marks[x.b.to_u64() + 3] && p.wraps_after(r.items, i, open, t.wraps) })
     }
@@ -387,7 +389,12 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
                     let k = p.joined(p.toks.len())
                     if k > 0 && p.tail_at.to_u64() == k - 1 && p.toks[k - 1].kind == WORD && p.same_letters(p.toks[k - 1].look, t) { looks.words.put_letter(p.tail, mut two) }
                 }
-                w = p.f.space(pen.how, if two.len() > 0 { two.view_of() } else { before }, after) * t.size
+                let none = text[0..0]
+                w = p.f.space(pen.how, none, after) * t.size
+                // What the letter before gives way belongs to its word: it counts at the end of a line too.
+                let by = (p.f.space(pen.how, if two.len() > 0 { two.view_of() } else { before }, none) - p.f.space(pen.how, none, none)) * t.size
+                let k = p.tail_at.to_u64()
+                if by != 0.0 && k < p.toks.len() && p.toks[k].kind == WORD && p.joined(p.toks.len()) == k + 1 { p.toks[k].w += by } else { w += by }
             }
             p.toks.push(Tok { kind: if t.keep_spaces { SPACE } else { BLANK }, look: x.look, level, w: w + t.letter + t.word, breaks: t.wraps, hangs: t.keep_spaces && t.wraps && !t.break_spaces })
             at += 1
@@ -437,7 +444,8 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         if looks.words.is_wide_space(ends_with) && t.wraps { if !t.break_spaces { p.toks[z].hangs = true } else if to < text.len { p.toks[z].breaks = true } }
         if t.wraps && t.break_all && !is_break && to < text.len && !marks[to] && text[to] != ' ' && looks.words.parts_all(ends_with, looks.words.letter_at(text, to).0) { p.toks[z].breaks = true }
         if t.line_mode == 4 && t.wraps && to < text.len { p.toks[z].breaks = true }
-        if p.toks[z].parts { let kept: u32 = if piece.len >= 12 { 4 } else { 2 }; for _ in 0..kept { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
+        // In a narrow column a long word parts more than once.
+        if p.toks[z].parts { for _ in 0u64..std.num.min(std.num.max(piece.len / 4, 1), 8) * 2 { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
         if is_break {
             if ends_with == 0xAD { p.add_hyphen(x.look, t, level) } else { p.toks[z].breaks = true }
         }
@@ -509,7 +517,7 @@ fn Page.part_word(mut p: Page, i: u64, tongue: [u8], room: f32) -> bool needs { 
         let end = c
         end.a = z
         end.w = std.f32.max(c.w - w, 0.0)
-        // A long word may part once more.
+        // A long word may part again.
         end.parts = i + 4 < p.toks.len() && p.toks[i + 3].idle && p.toks[i + 4].idle && cut + 5 <= word.len()
         if end.parts && !p.whole_words.contains(z) { p.whole_words.insert(z, (at + cut.to_u32(), len - cut.to_u32())) }
         p.toks[i + 2] = end
@@ -609,7 +617,10 @@ fn Page.add_word(mut p: Page, text: [u8], look: u32, face: u32, t: looks.css.Tex
         p.whole_words.insert(a, (p.whole_text.len().to_u32(), text.len.to_u32()))
         p.whole_text.push_bytes(text)
     }
-    p.toks.push(Tok { kind: WORD, look, a, level, w, parts, shuts: if level % 2 == 0 { looks.words.empty_halves(p.tail) } else { 0 }, east: looks.words.is_east(looks.words.letter_at(text, 0).0) })
+    let shuts = if level % 2 == 0 { looks.words.empty_halves(p.tail) } else { 0 }
+    // Only a sign that fills a whole square has an empty half to give.
+    if shuts > 0 { let one: Vec<u8> = []; looks.words.put_letter(p.tail, mut one); if !p.fills_square(h, one.view_of()) { shuts = 0 } }
+    p.toks.push(Tok { kind: WORD, look, a, level, w, parts, shuts, east: looks.words.is_east(looks.words.letter_at(text, 0).0) })
 }
 
 /// Is this sign as wide as it is tall? In Korean fonts and some others it is narrower, and has no empty half to give.
@@ -745,7 +756,26 @@ priv struct Level {
     from: f32 = 0.0
     to: f32 = -1.0
     ended: bool = false
+    /// It stands at the upper (3) or lower (4) edge of the line, with all that is in it.
+    edge: u8 = 0
+    /// Its place in the list of those, plus 1, also for what is in it; and how far it lies below the line of that one.
+    group: u32 = 0
+    deep: f32 = 0.0
 }
+
+/// What moves together to an edge of the line: how far it reaches above and below its own line.
+@derive(Copy)
+priv struct EdgeGroup { edge: u8, up: f32 = 0.0, down: f32 = 0.0, some: bool = false }
+
+/// Makes the line, or the group that something belongs to, as tall as it needs.
+fn grow(mut up: f32, mut down: f32, mut groups: Vec<EdgeGroup>, group: u32, a: f32, b: f32) {
+    if group == 0 { up = std.f32.max(up, a); down = std.f32.max(down, b); return }
+    let g = groups[group.to_u64() - 1]
+    groups[group.to_u64() - 1] = EdgeGroup { edge: g.edge, up: if g.some { std.f32.max(g.up, a) } else { a }, down: if g.some { std.f32.max(g.down, b) } else { b }, some: true }
+}
+
+/// How far below the line of the block the line of the group lies.
+fn EdgeGroup.way(g: EdgeGroup, up: f32, down: f32) -> f32 { if g.edge == 3 { g.up - up } else { down - g.down } }
 
 /// The outer size of a box in a line, and how far down in it the line lies.
 @derive(Copy)
@@ -762,6 +792,8 @@ fn Page.lay_atom(mut p: Page, b: u32, whole: f32, whole_h: f32) -> AtomSize need
     let d = p.s.owns[o].display
     let cut = p.s.owns[o].over_y != looks.css.VISIBLE && p.s.owns[o].over_y != looks.css.CLIP && (d == looks.css.INLINE_BLOCK || d == looks.css.INLINE)
     let line = if d == looks.css.INLINE_BLOCK || d == looks.css.INLINE { if x.last_line != NO_LINE || x.kind == .Block { x.last_line } else { x.line } } else { x.line }
+    // Fields with several lines stand with their foot on the line, as all that scrolls.
+    if x.node != 0 && (p.t.tag(x.node) == looks.word.TEXTAREA || p.t.tag(x.node) == looks.word.SELECT && p.rows_of(x.node) > 0) { cut = true }
     // The field of a colour stands a little below the line.
     let line = if x.kind == .Mark && x.data == COLOR { x.h - 6.0 } else { line }
     let small = x.kind == .Mark && (x.data == TICK || x.data == DOT || x.data == SLIDER || x.data == HOLLOW || x.data == EMPTY && !p.s.owns[o].plain_look)
@@ -893,9 +925,9 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
         // What was parted for another width becomes whole again.
         if p.parted.len() > 0 { for i in p.lines[k].at..p.lines[k].at + p.lines[k].len { if p.parted.lookup(i) is .Some(c) {
             p.toks[i.to_u64()] = c
-            let more = p.parted.contains(i + 2)
-            if more { p.parted.remove(i + 2) }
-            for n in 1u64..(if more { 5 } else { 3 }) { p.toks[i.to_u64() + n] = Tok { kind: WORD, look: c.look, level: c.level, soft: true, gone: true, idle: true } }
+            let times: u32 = 1
+            while p.parted.contains(i + 2 * times) { p.parted.remove(i + 2 * times); times += 1 }
+            for n in 1u64..(2 * times + 1).to_u64() { p.toks[i.to_u64() + n] = Tok { kind: WORD, look: c.look, level: c.level, soft: true, gone: true, idle: true } }
             p.parted.remove(i)
         } } }
     }
@@ -1018,6 +1050,11 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
         i = to
         for j in waiting { p.put_float(p.toks[j].a, sizes[j - at], y + oy, mut fl, ox, oy, whole) }
         waiting.clear()
+        // `<br clear=all>`: what follows begins below the floating boxes.
+        for j in was_i..to {
+            let c = p.toks[j]
+            if c.kind == LINE_END && c.a != 0 && p.t.tag(c.a) == looks.word.BR { let side = p.own_of(c.look).clear; if side != 0 { y = std.f32.max(y, fl.edge(side) - oy) } }
+        }
         // The lines behind the last one that shows keep their places, but nothing of them is drawn or counted.
         if closed {
             let shows = p.own_of(block).over_y == looks.css.VISIBLE
@@ -1157,8 +1194,13 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
     let (up, down) = if quirky { (0.0f32, 0.0f32) } else { (pen.up, pen.down) }
     all.clear()
     let around: u32 = 0
+    let groups: Vec<EdgeGroup> = []
     for l in open {
         let l = l
+        // The edges of this line are not those of the one before.
+        l.group = if around > 0 { all[around.to_u64() - 1].group } else { 0 }
+        if l.edge != 0 { groups.push(EdgeGroup { edge: l.edge }); l.group = groups.len().to_u32() }
+        l.shift = l.deep
         l.whole_start = false
         l.up = around
         l.from = 0.0
@@ -1166,12 +1208,12 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
         l.ended = false
         all.push(l)
         around = all.len().to_u32()
-        if !quirky { up = std.f32.max(up, l.pen.up - l.shift); down = std.f32.max(down, l.pen.down + l.shift) }
+        if !quirky { grow(mut up, mut down, mut groups, l.group, l.pen.up - l.shift, l.pen.down + l.shift) }
     }
-    let edges = false
+    let edges = groups.len() > 0
     for i in from..to {
         let c = p.toks[i]
-        let (shift, own) = if around > 0 { let a = all[around.to_u64() - 1]; (a.shift, a.pen) } else { (0.0f32, pen) }
+        let (shift, own, group) = if around > 0 { let a = all[around.to_u64() - 1]; (a.shift, a.pen, a.group) } else { (0.0f32, pen, 0u32) }
         // Until the places are known, `x` keeps the element around and `y` the shift.
         p.toks[i].x = around.to_f32()
         match c.kind {
@@ -1180,7 +1222,9 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                 let q = p.pen(l.text)
                 let size = if around > 0 { p.text_of(all[around.to_u64() - 1].look).size } else { t.size }
                 let e = l.own.to_u64()
-                let s = shift + (match p.s.owns[e].valign {
+                let edge = if p.s.owns[e].valign == 3 || p.s.owns[e].valign == 4 { p.s.owns[e].valign } else { 0 }
+                if edge != 0 { groups.push(EdgeGroup { edge }); group = groups.len().to_u32(); edges = true }
+                let s = if edge != 0 { 0.0 } else { shift + (match p.s.owns[e].valign {
                     1 => size / 5.0 + 1.0
                     2 => -(size / 3.0 + 1.0)
                     255 => -p.s.kept.steps(p.s.owns[e].lift, q.up + q.down)
@@ -1189,29 +1233,29 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                     6 => -own.m.up + q.m.up
                     7 => own.m.down - q.m.down
                     _ => 0.0
-                })
+                }) }
                 let (dx, dy) = p.moved(c.look, whole, whole_h)
                 let holds = p.s.owns[e].position != looks.css.STATIC || p.s.owns[e].moves != 0
                 let (bx, by, holder) = if around > 0 { let a = all[around.to_u64() - 1]; (a.dx, a.dy, a.holder) } else { (0.0f32, 0.0f32, 0u32) }
-                all.push(Level { look: c.look, node: c.a, shift: s, pen: q, whole_start: c.whole, dx: bx + dx, dy: by + dy, holder: if holds { c.a } else { holder }, up: around })
+                all.push(Level { look: c.look, node: c.a, shift: s, pen: q, whole_start: c.whole, dx: bx + dx, dy: by + dy, holder: if holds { c.a } else { holder }, up: around, edge, group, deep: s })
                 around = all.len().to_u32()
                 p.toks[i].x = around.to_f32()
-                if !quirky { up = std.f32.max(up, q.up - s); down = std.f32.max(down, q.down + s) }
+                if !quirky { grow(mut up, mut down, mut groups, group, q.up - s, q.down + s) }
             }
             CLOSES => if around > 0 { if c.whole { all[around.to_u64() - 1].ended = true }; around = all[around.to_u64() - 1].up }
             WORD => {
-                if quirky { up = std.f32.max(up, own.up - shift); down = std.f32.max(down, own.down + shift) }
+                if quirky { grow(mut up, mut down, mut groups, group, own.up - shift, own.down + shift) }
                 let l = p.s.looks[c.look.to_u64()].text.to_u64()
                 if p.s.texts[l].line.unit == .Auto && !c.gone {
                     let face = p.f.all[c.a.to_u64()].line
-                    if face != own.face { let m = p.f.metrics(face, p.s.texts[l].size); let half = std.f32.floor(m.gap / 2.0); up = std.f32.max(up, m.up + half - shift); down = std.f32.max(down, m.down + m.gap - half + shift) }
+                    if face != own.face { let m = p.f.metrics(face, p.s.texts[l].size); let half = std.f32.floor(m.gap / 2.0); grow(mut up, mut down, mut groups, group, m.up + half - shift, m.down + m.gap - half + shift) }
                 }
                 p.toks[i].y = shift
             }
             SPACE | BLANK | LINE_END => {
                 p.toks[i].y = shift
                 if quirky && c.kind == LINE_END { ending = .Some((own.up - shift, own.down + shift)) }
-                if quirky && c.kind != LINE_END && i > first && i < last { up = std.f32.max(up, own.up - shift); down = std.f32.max(down, own.down + shift) }
+                if quirky && c.kind != LINE_END && i > first && i < last { grow(mut up, mut down, mut groups, group, own.up - shift, own.down + shift) }
             }
             ATOM => {
                 let a = sizes[i - at]
@@ -1232,14 +1276,14 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                     _ => -a.line
                 })
                 p.toks[i].y = y
-                up = std.f32.max(up, -y)
-                down = std.f32.max(down, y + a.h)
+                grow(mut up, mut down, mut groups, group, -y, y + a.h)
             }
             _ => {}
         }
     }
     if is_empty && ending is .Some(e) { up = std.f32.max(up, e.0); down = std.f32.max(down, e.1) }
     if edges {
+        for g in groups { let extra = std.f32.max(g.up + g.down - up - down, 0.0); if g.edge == 3 { down += extra } else { up += extra } }
         for round in 0u8..2 {
             for i in from..to {
                 if p.toks[i].kind != ATOM { continue }
@@ -1249,6 +1293,17 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                 if round == 1 { p.toks[i].y = if v == 3 { -up } else { down - h }; continue }
                 let extra = std.f32.max(h - up - down, 0.0)
                 if v == 3 { down += extra } else { up += extra }
+            }
+        }
+        // Now the edges are known, and the groups go there.
+        if groups.len() > 0 {
+            for e in 0u64..all.len() { if all[e].group != 0 { all[e].shift += groups[all[e].group.to_u64() - 1].way(up, down) } }
+            for i in from..to {
+                let c = p.toks[i]
+                let e = c.x.to_u32().to_u64()
+                if e == 0 || c.kind == OPENS || c.kind == CLOSES || c.kind == ASIDE || all[e - 1].group == 0 { continue }
+                if c.kind == ATOM { let v = p.s.owns[p.s.looks[c.look.to_u64()].own.to_u64()].valign; if v == 3 || v == 4 { continue } }
+                p.toks[i].y += groups[all[e - 1].group.to_u64() - 1].way(up, down)
             }
         }
     }

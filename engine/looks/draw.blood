@@ -1167,10 +1167,11 @@ fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { 
     let t = p.text_of(x.look)
     let pen = p.pen(p.s.looks[x.look.to_u64()].text)
     let up = pen.m.up
-    let base = if x.line != NO_LINE { x.line } else { e.b[0] + e.p[0] + up }
+    let inside = x.kind == .Mark
+    let base = if inside { x.h } else if x.line != NO_LINE { x.line } else { e.b[0] + e.p[0] + up }
     let (left, right) = (e.b[3] + e.p[3], x.w - e.b[1] - e.p[1])
     let third = std.f32.floor(up * 2.0 / 3.0)
-    let size = std.f32.max(std.f32.floor((third + 1.0) / 2.0), 1.0)
+    let size = dot_size(up)
     match p.signs[x.sign.to_u64()] {
         .Text(a) => {
             let text = p.t.atoms.text(a).to_vec()
@@ -1196,8 +1197,21 @@ fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { 
             let at = spot(s.m, looks.geom.Rect.sized(if t.rtl { right + 7.0 } else { left - w - 7.0 }, base - h, w, h))
             p.show_file(mut d, a, at, at.r, looks.path.Radii {})
         }
+        .Closed | .Open => {
+            let size = t.size * 0.66
+            let a = if inside { 0.0 } else if t.rtl { right + t.size * 0.4 } else { left - size - t.size * 0.4 }
+            let b = base - size
+            let path = looks.path.Path {}
+            if p.signs[x.sign.to_u64()] is .Open {
+                path.start(a, b + 0.07 * size); path.line(a + 0.5 * size, b + 0.93 * size); path.line(a + size, b + 0.07 * size)
+            } else if t.rtl {
+                path.start(a + size, b); path.line(a + 0.14 * size, b + 0.5 * size); path.line(a + size, b + size)
+            } else { path.start(a, b); path.line(a + 0.86 * size, b + 0.5 * size); path.line(a, b + size) }
+            d.l.place = s.m
+            d.l.fill_path(path, plain(t.color))
+        }
         kind => {
-            let a = if t.rtl { right + third + 8.0 - size } else { left - third - 8.0 }
+            let a = if inside { 1.0 } else if t.rtl { right + third + 8.0 - size } else { left - third - 8.0 }
             let at = spot(s.m, looks.geom.Rect.sized(a, base - up + std.f32.floor(3.0 * (up - third) / 2.0), size, size))
             let round = looks.path.Radii.all(at.r.w() / 2.0)
             d.l.place = at.m

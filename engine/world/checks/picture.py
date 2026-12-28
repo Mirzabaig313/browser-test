@@ -126,7 +126,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         path, other = self.path.split("?")[0], self.headers.get("host", "").startswith("localhost")
         SEEN.append((other or self.server.server_port != PORTS[0], path, self.headers.get("cookie", ""), self.headers.get("sec-fetch-mode", "")))
         kind, body, more = {
-            "/plain": ("text/html", PLAIN, []), "/closed": ("text/html", PLAIN, [("content-security-policy", "img-src 'none'")]), "/slow": ("text/html", b"<title>Slow</title><p>still here<img src=/late.png>", []),
+            "/plain": ("text/html", PLAIN, []), "/tall": ("text/html", TALL, []), "/closed": ("text/html", PLAIN, [("content-security-policy", "img-src 'none'")]), "/slow": ("text/html", b"<title>Slow</title><p>still here<img src=/late.png>", []),
             "/others": ("text/html", OTHERS % self.server.server_port, [("set-cookie", "own=1")]), "/red.png": ("image/png", png(50, 50, (255, 0, 0)), []), "/late.png": ("image/png", png(50, 50, (255, 0, 0)), []),
             "/framed": ("text/html", FRAMED % self.server.server_port, []), "/f/in": ("text/html", INNER, []), "/f/red.png": ("image/png", png(50, 50, (255, 0, 0)), []),
             "/f/in.css": ("text/css", b"body{margin:0;background:#0f0}img{display:block}button{position:absolute;left:200px;top:20px;width:40px;height:40px;border:0;background:#fa0}iframe{position:absolute;left:0;top:100px;width:100px;height:50px;border:0}", []),
@@ -151,6 +151,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 PLAIN = b"""<!doctype html><title>Plain</title><style>body{margin:0}div{height:100px}img{display:block}button{position:absolute;left:200px;top:300px;width:90px;height:40px;background:#00f;border:0;padding:0}</style>
 <div style="background:#0f0"></div><img src=/red.png><button></button><div style="height:4850px"></div><div style="background:#ff0">the end</div>"""
+TALL = b"""<!doctype html><title>Tall</title><style>body{margin:0}</style><div style="height:100000px;background:#0f0"></div>"""
 OTHERS = b"""<!doctype html><title>Others</title><style>body{margin:0}img{display:block;width:50px;height:50px}</style><body><script>const at='http://localhost:%d/';for(const p of ['red','secret','kept'])document.write('<img src='+at+p+'.png>')</script>"""
 
 
@@ -217,6 +218,11 @@ def main():
         w, h, of = points(b)
         check("the last part", b and h == 5100 - 3 * 1536 and of(900, h - 5) == (255, 255, 0) and of(900, h - 105) == (255, 255, 255) and "Next" not in t, (e, t, h))
         check("no part after it", a.call("screenshot", part=5)[:2] == (True, "no picture could be taken: there are only 4 parts. The page itself is as it was"), "")
+        e, t, b = a.call("screenshot", whole=True)
+        w, h, of = points(b)
+        check("the full page as one picture", b and (w, h) == (1280, 5100) and t == "" and of(5, 5) == (0, 255, 0) and of(5, 120) == (255, 0, 0) and of(900, 2500) == (255, 255, 255) and of(900, 5095) == (255, 255, 0) and of(900, 4995) == (255, 255, 255), (e, t, w, h))
+        check("whole and part", a.call("screenshot", whole=True, part=1)[:2] == (True, "whole and part do not go together"), "")
+        check("whole and item", a.call("screenshot", whole=True, item=0)[:2] == (True, "item and whole do not go together"), "")
         e, t, b = a.call("screenshot", item=0)
         w, h, of = points(b)
         check("an item", b and (w, h) == (98, 48) and of(1, 1) == (255, 255, 255) and of(5, 5) == (0, 0, 255), (e, t, w, h))
@@ -245,6 +251,13 @@ def main():
         check("what came since gets a number after the others", b and t == "Number 1 is new since the page was read. The others are the same.", (e, t))
         check("the old number and the new one work", not a.call("screenshot", item=0)[0] and points(a.call("screenshot", item=1)[2])[:2] == (94, 48), "")
         a.call("open", url=at + "plain")
+        a.call("open", url=at + "tall")
+        e, t, b = a.call("screenshot", whole=True)
+        check("a page that is too tall for one picture: as much as goes, and that is said", b and struct.unpack(">II", b[16:24]) == (1280, 32031) and t == "Only the first 32031 of 100000 points are in it: a picture cannot be longer.", (e, t, b and b[:24]))
+        a.call("open", url=at + "tall", view="390x844")
+        e, t, b = a.call("screenshot", whole=True, png=False)
+        check("a tall and narrow one as JPEG", b and b[:4] == b"\xff\xd8\xff\xe0" and struct.unpack(">HH", b[163:167])[1] >= 390 and struct.unpack(">HH", b[163:167])[0] == 65535 and "Only the first 65535 of 100000" in t, (e, t, b and b[160:168]))
+        a.call("open", url=at + "plain", view="desktop")
         before = a.call("read")[1]
         check("the page has not changed", a.call("read")[1] == before, "")
         SEEN.clear()

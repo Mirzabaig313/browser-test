@@ -342,7 +342,7 @@ impl Gpu {
     /// The graphics card, before a script asks for it.
     pub fn adapter() -> Answer<Adapter> {
         let mut d = InstanceDescriptor::new_without_display_handle();
-        d.backends = Backends::METAL;
+        d.backends = if cfg!(target_os = "macos") { Backends::METAL } else { Backends::VULKAN };
         let instance = Instance::new(d);
         wait(instance.request_adapter(&RequestAdapterOptions::default())).map_err(|e| e.to_string())
     }

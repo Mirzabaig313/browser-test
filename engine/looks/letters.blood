@@ -289,7 +289,7 @@ const FOLDER: str = "/System/Library/Fonts/"
 /// `-*` stands for the four usual faces. After `;` comes what is taken when nothing before it is installed.
 priv struct There { family: u32, names: str, files: str }
 
-const LINUX: [There; 59] = [
+const LINUX: [There; 60] = [
     There { family: 0, names: "times,times new roman,liberation serif,serif,-webkit-standard", files: "LiberationSerif-*;DejaVuSerif.ttf|DejaVuSerif-Bold.ttf" }
     There { family: 1, names: "helvetica,arial,liberation sans,sans-serif", files: "LiberationSans-*;DejaVuSans.ttf|DejaVuSans-Bold.ttf" }
     There { family: 4, names: "courier,courier new,liberation mono", files: "LiberationMono-*;DejaVuSansMono.ttf|DejaVuSansMono-Bold.ttf" }
@@ -309,6 +309,7 @@ const LINUX: [There; 59] = [
     There { family: 306, names: "ubuntu mono", files: "UbuntuMono-R.ttf|UbuntuMono-B.ttf|UbuntuMono-RI.ttf|UbuntuMono-BI.ttf" }
     There { family: 307, names: "roboto", files: "Roboto-*" }
     There { family: 308, names: "open sans", files: "OpenSans-*" }
+    There { family: 309, names: "lato", files: "Lato-*|Lato-Light.ttf|Lato-LightItalic.ttf|Lato-Medium.ttf|Lato-MediumItalic.ttf|Lato-Semibold.ttf|Lato-SemiboldItalic.ttf|Lato-Black.ttf|Lato-BlackItalic.ttf" }
     There { family: 17, names: "noto sans cjk jp", files: "NotoSansCJK-Regular.ttc#0|NotoSansCJK-Bold.ttc#0" }
     There { family: 21, names: "noto sans cjk kr", files: "NotoSansCJK-Regular.ttc#1|NotoSansCJK-Bold.ttc#1" }
     There { family: 28, names: "noto sans cjk sc", files: "NotoSansCJK-Regular.ttc#2|NotoSansCJK-Bold.ttc#2" }
@@ -644,7 +645,7 @@ pub struct Metrics { pub up: f32, pub down: f32, pub gap: f32 }
 /// How far a font reaches above and below its line, in whole points.
 pub fn Fonts.metrics(f: Fonts, face: u32, size: f32) -> Metrics {
     let x = f.faces[face.to_u64()]
-    let size = size * x.scale
+    let size = size * x.scale * f.fit(size)
     let get = [x.up, x.down, x.gap]
     for i in 0u64..3 { if x.sides[i] >= 0.0 { get[i] = x.sides[i] } }
     let (up, down) = (std.f32.floor(get[0] * size + 0.5), std.f32.floor(get[1] * size + 0.5))
@@ -836,18 +837,22 @@ pub fn Fonts.is_emoji(mut f: Fonts, face: u32) -> bool needs { Letters } { face 
 /// Small ones are drawn larger than the text, as the system does it; from 24 points on they have its size.
 pub fn emoji_size(size: f32) -> f32 { if size <= 16.0 { size * 1.25 } else if size < 24.0 { 12.0 + size / 2.0 } else { size } }
 
+/// On Linux letters are set at sizes in whole 64ths of a point, cut off below that: the part of the size that is left.
+fn Fonts.fit(f: Fonts, size: f32) -> f32 { if f.system == 2 && size > 0.0 && size < 10000.0 { std.f32.floor(size * 64.0) / (size * 64.0) } else { 1.0 } }
+
 /// The number of a word, which is shaped when it is new.
 pub fn Fonts.word(mut f: Fonts, h: How, text: [u8]) -> u32 needs { Letters } {
     let (face, back) = (h.face, h.back)
     let x = f.faces[face.to_u64()]
     let weight = if x.has_weight { std.f32.clamp(h.weight, x.low, x.top) } else { h.weight }
     let made = h.weight >= 600.0 && if x.has_weight { x.top < 600.0 } else { x.weight < 600.0 }
-    // Only few fonts change with the size.
-    let more = if x.colors == 1 && f.is_emoji(face) && h.size > 0.0 { emoji_size(h.size) / h.size } else { 1.0 }
-    let scale = x.scale * more
+    // Only few fonts change with the size. On macOS small signs are drawn larger than the text, on Linux not.
+    let more = if f.system != 2 && x.colors == 1 && f.is_emoji(face) && h.size > 0.0 { emoji_size(h.size) / h.size } else { 1.0 }
+    let scale = x.scale * more * f.fit(h.size)
     let size = if x.has_size || more != 1.0 { h.size * scale } else { 0.0 }
     let key = looks.atoms.join(looks.atoms.hash(f.seed, text), face.to_u64() | std.f32.to_bits(h.weight).to_u64() << 32)
     key = looks.atoms.join(key, std.f32.to_bits(size).to_u64() << 1 | (if back { 1 } else { 0 }) | h.set.to_u64() << 33)
+    if scale != x.scale && more == 1.0 { key = looks.atoms.join(key, std.f32.to_bits(scale).to_u64()) }
     if f.words.lookup(key) is .Some(n) { return n }
     let need = 5 * (text.len + 8)
     while f.room.len() < need { f.room.push(0) }
