@@ -89,7 +89,10 @@ jobs:
           github-token: ${{ github.token }}
       - name: The Owl engine
         if: ${{ inputs.system == 'mac' }}
-        run: tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
+        run: |
+          tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
+          case "$BUILT" in *[!0-9]*) echo "built must be a number"; exit 1;; esac
+          [ -f engine-out/commit ] || echo "built in run $BUILT" > engine-out/commit
       - name: What the browsers need from the system
         if: ${{ inputs.system != 'mac' }}
         # The libraries and fonts of Chromium; Vulkan for WebGPU without a graphics card; bubblewrap for the WebGL preview of Obscura,
