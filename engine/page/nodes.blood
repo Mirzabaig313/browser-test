@@ -13,6 +13,8 @@ pub struct Desk {
     /// While somebody measures (`gauge.blood`): which numbers got a new node since the last look.
     pub watched: bool = false
     pub fresh: Vec<bool> = []
+    /// Nodes that a script took meanwhile. They keep what they have until `end`: the lines were made of it.
+    pub kept: Vec<u32> = []
     /// Atoms of the elements that `LOUD` is for.
     loud: Vec<u32> = []
     /// Atoms of the elements whose text nobody reads.
@@ -91,7 +93,7 @@ pub fn Desk.of_script(mut d: Desk, kind: u32, name: u32, space: u32) -> u32 {
     d.note(n, kind, true)
 }
 /// The script object has what was here.
-pub fn Desk.hold(mut d: Desk, n: u32) { if d.held[n.to_u64()] { return }; d.t.let_go(n); d.held[n.to_u64()] = true }
+pub fn Desk.hold(mut d: Desk, n: u32) { if d.held[n.to_u64()] { return }; if d.watched { d.kept.push(n) } else { d.t.let_go(n) }; d.held[n.to_u64()] = true }
 
 // ---- Ids
 

@@ -243,8 +243,10 @@ def main():
             how, out, errors, code = run(program, open_js, (ROUND, MEASURE, PICTURE)[i % 3].replace("SEED", str(i * 7919 + 1)), 12)
             if how == "ended":
                 m = re.search(r"blood trap: (\w+)(?: in (\S+))?(?: at (\S+))?", errors)
-                how = "stopped by a check" if m else "CRASH"
-                traps[("numbers right" if ((i * 7919 + 1) >> 3) % 4 else "numbers wrong", *m.groups()) if m else (code, errors[:200])] += 1
+                # The numbers of three in four rounds are all right: there every stop is a fault, not a protection.
+                right = ((i * 7919 + 1) >> 3) % 4 != 0
+                how = "CRASH" if not m else "stopped with right numbers" if right else "stopped by a check"
+                traps[("numbers right" if right else "numbers wrong", *m.groups()) if m else (code, errors[:200])] += 1
             elif b"variable: __n" in out:
                 sys.exit("this program does not read OWL_WORLD_JS: give the one from `build.py -t`")
             elif b"uncaught" in out:

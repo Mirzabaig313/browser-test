@@ -20,6 +20,9 @@ that is closed into a sandbox (`../world`, started as `owl-world --page`). It sp
 
 There is one thread. It never waits for a page or a server alone, so a page that does not listen holds up nobody.
 
+The page process starts together with the request for the page, not with the answer: it takes some tens of ms until it is ready. It is told nothing before
+the answer is there, sees only that one page, and ends at once when none comes (a file, 204, an error).
+
 At its start the program takes its own place once, with `MallocSpaceEfficient=1` in the environment: `malloc` looks there before `main`, and
 without it keeps up to three times of what is in use. Most memory on github.com: 7 MB instead of 20, with the same time of the processor. It starts only the file that it runs from (the same device and inode), and only once.
 

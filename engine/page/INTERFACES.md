@@ -1,11 +1,11 @@
 # Who gives what to whom inside the page process
 
-The links and the answers of layout are agreed; the functions of `stage` are agreed but not built. Three parts live in one process: the scripts and the document (`page/`, `world/js`), style and layout (`looks/`) and
+Three parts live in one process: the scripts and the document (`page/`, `world/js`), style and layout (`looks/`) and
 drawing in 2D and 3D (`stage/`). This file says where they meet. What is not here is nobody else's business.
 
 ## 1. The tree: one for all
 
-There is one tree, `looks.tree.Tree`, and `page` owns it: one `Tree` for each document, kept as long as the document.
+There is one tree, `looks.tree.Tree`, and `page` owns it. The documents of frames of the same website are in it too, each with a root of its own, and so are loose nodes.
 Style, layout, selectors and the text output read this tree. None of them keeps a second one.
 
 Everybody goes through the functions of `Tree`, never at its lists, because how links are kept may still change.
@@ -45,17 +45,17 @@ The links lie beside scripts of strangers, so they count as written by a strange
 
 ### What changed
 
-`page` calls `put`, `take_out`, `set_attr`, `drop_attr`, `set_text`, `set_state` and nothing else, and these set the marks. So
-`looks` hears of every change without a list, and pays only when somebody asks. The marks are those of `cascade`
-(`MARK_SELF`, `MARK_BELOW`, `MARK_INSIDE`); one more, `MARK_BOXES`, says that children or text are others now and boxes must be made anew.
-Until a page asks for style or layout for the first time, no marks are set: most pages without a picture never ask.
+Nobody tells `looks` while scripts and the parser change the tree: many pages never ask for a size, and those must not pay. From the first question on,
+`page/gauge.blood` compares before each answer the links, the kinds and the slots of all nodes with those of the last one, and tells `looks` with `was_moved`, `was_ordered`
+and `was_freed`. Attributes and texts that JavaScript holds are lent to the tree first (`gLend`). `looks` then sets its marks and works out only what they name.
+A picture is made in a second process from a copy, so it changes nothing here.
 
 ### The life of a node
 
 - A number is given back only by `page`, with `free(n)`, and only between two tasks: never while a script, the cascade or a layout runs.
 - A node lives while it hangs in a document, or while scripts can still reach it or any node of the same loose tree.
-- `looks` keeps numbers in its boxes and styles only until the next layout. `free` puts the number into `freed`; the next `renew` drops
-  the style and boxes of these and then empties the list. A number is not used again before that.
+- `looks` keeps numbers in its boxes and styles until it is told by `was_freed`. A number may have been used again by then: `page` notes which ones are new (`Desk.fresh`).
+- A parser that still builds keeps the nodes that it builds in. It takes no node that is gone (`room_in` in `far.blood`).
 - `looks` never frees a node, and never calls into JavaScript.
 
 ### State that is no attribute
@@ -78,26 +78,26 @@ A matching has a limit of steps (`MOST_WORK`). When it is reached, `search.is_ov
 
 ## 3. What scripts get back from layout
 
-`looks.lay.Page` holds the tree `t`, the styles `s`, the fonts `f` and the boxes, one for each document. `page` reads from `p.t` and changes only through
-`set_attr`, `drop_attr`, `set_text`, `put`, `take_out`, `free` and `renew_all`. There today: `rect(n)`, `size(n)`, `style_again()`, `refresh()`; the rest of the table is to come. All of these first bring style (and, where a place is asked, layout) up to date;
+`looks.lay.Pages` holds a `Page` for each document that is measured, with its styles, fonts and boxes; `turn_to(root)` says which one is meant. `gauge.blood` lends it the tree for each call. All of these first bring style (and, where a place is asked, layout) up to date;
 when nothing is marked they cost a look into a list.
 
 | Script | Function in `looks` | Back |
 | --- | --- | --- |
 | `getComputedStyle(e, part)[name]` | `style_text(n, part, property, out)` | text as CSSOM wants it |
 | `getBoundingClientRect` | `rect(n)` | four `f64`, with transforms and scroll |
-| `getClientRects` | `rects(n, out)` | four `f64` for each |
+| `getClientRects` | `frames(n, out)` | four `f64` for each |
+| the same of a `Range` | `text_rects(n, from, to, out)` | bytes of a text; one frame for each line |
 | `offset*`, `client*` | `box(n)` | border box, borders, inside, `offsetParent` |
 | `scroll*` | `scroll(n)`, `set_scroll(n, x, y)` | place and size; the setter gives the place that it took |
 | `elementFromPoint` | `at(x, y)` | a number or 0 |
-| `innerText` | `shown_text(n, out)` | UTF-8 |
-| `matchMedia` | `media_fits(text, screen)` | yes or no |
+
+`innerText` and `matchMedia` are answered in JavaScript; `checks/view.py` compares `matchMedia` with what the sheets say.
 
 Values go out as numbers and UTF-8 into lists that `page` owns. `looks` never sees a value of JavaScript.
 
 What `looks` needs and does not have comes from `page` by calls before the layout, never by callbacks: sheets
-(`add_sheet(number, text, base)`, `drop_sheet(number)`), sizes and points of pictures by node (`set_picture(n, w, h, pixels)`), fonts by
-name (`set_font`), the size of the window. After a layout `looks` lists the addresses that it wants (`wanted`), and `page` fetches them.
+(`add_sheet(number, text, base)`, `drop_sheet(number)`), sizes of pictures by address (`know_size`) or with their points (`set_picture(n, w, h, pixels)`), fonts by
+name (`set_font`), the window and the screen (`set_window`, `Screen`; sheets have to be added again afterwards). After a layout `looks` lists the addresses that it wants (`wanted`), and `page` fetches them.
 
 ## 4. Drawing (`stage`)
 

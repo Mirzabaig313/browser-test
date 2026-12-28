@@ -1,13 +1,26 @@
 // ---- From HTML to nodes, and back to text. Blood reads it and makes the nodes (`page/grow.blood`); here is what has to be done for a few of them.
 
+/** What may stand in `<head>`. The first other thing that a script writes there ends it, and begins the body. */
+const IN_HEAD = new Set('base basefont bgsound link meta title noscript noframes style script template'.split(' '));
+/** The head that has ended early, so that what still comes for it goes into the body. */
+let endedHead = null;
 class Builder {
   /** `inside`: the element whose inside this is, as `h:div`, or null for a whole page. `live`: the document of the page. Its scripts run in between, and what they do is seen. */
   constructor(text, inside, quirks, scripts, root, live, roots) {
     const r = native.tParse(text, inside, quirks, scripts, numberOf(root));
-    this.k = r >> 1; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null;
+    this.k = r >> 1; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null; this.written = false;
+  }
+  /** Where the next node goes. */
+  place(kind, name) {
+    const p = nodeAt(Tw[0]); if (!this.live || (p !== endedHead && !this.written) || p.o$q !== 'head' || p.o$d !== document || p !== document.head) return p;
+    if (endedHead !== p) {
+      if (kind !== 1 && kind !== 3 || kind === 1 && IN_HEAD.has(name) || document.body) return p;
+      endedHead = p; const e = document.createElement('body'); preInsert(e, p.o$p, p.o$n);
+    }
+    return document.body ?? p;
   }
   put(n) {
-    const p = nodeAt(Tw[0]), prev = tally.watchers ? p.o$l : null;
+    const p = this.place(n.o$t === 3 && !strip(n.o$s) ? 0 : n.o$t, n.o$q), prev = tally.watchers ? p.o$l : null;
     link(n, p, null);
     if (p.o$c) { connect(n); if (tally.watchers) record(p, 'childList', { added: [n], prev, next: null }); if (tally.waiting.length || tally.inserted.length) flush(); }
     if (tally.shadows) slotsChanged(p, n);
@@ -18,7 +31,7 @@ class Builder {
     reshape();
     for (;;) {
       // Which nodes to hear of: all of them, or those that can be custom elements. In a new fragment there is nobody yet who looks.
-      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.form ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
+      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.form || (live && (this.written || endedHead !== null)) ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
       seeNew();
       if (r & 4) for (const id of native.tNewIds(this.k)) if (native.tId(numberOf(this.doc), id) !== 0) nameThe(id);
       switch (r & 3) {
@@ -40,9 +53,13 @@ class Builder {
   made(i) {
     if (i === 0) { const [kind, name, a, b] = native.tRare(this.k); if (kind === 10) this.put(makeDoctype(this.doc, name, a, b)); else { const p = makeData(ProcessingInstruction, 7, this.doc, a); p.o$q = name; this.put(p); } return; }
     const w = Tw[i], kind = w & 15;
-    if (kind === 3) { const to = nodeAt(Tw[0]), l = to.o$l; if (l !== null && l.o$t === 3 && to.o$t !== 9) { replaceData(l, l.o$s.length, 0, native.tText(i)); native.tFree(i); return; } }
+    if (kind === 3) { const to = this.place(strip(native.tText(i)) ? 3 : 0), l = to.o$l; if (l !== null && l.o$t === 3 && to.o$t !== 9) { replaceData(l, l.o$s.length, 0, native.tText(i)); native.tFree(i); return; } }
     let e = makeObject(i, this.doc, false);
     if (kind !== 1) { this.put(e); return; }
+    // The body is there already: this one only says more about it.
+    if (endedHead !== null && this.live && !this.written && e.o$q === 'body' && e.o$u === HTML && document.body && nodeAt(Tw[0]) === document.documentElement) {
+      const b = document.body; for (const k of e.getAttributeNames()) if (!hasAttr(b, k)) b.setAttribute(k, e.getAttribute(k)); this.to = numberOf(b); return;
+    }
     if (tally.someCustom && e.o$u === HTML) {
       const is = attr(e, 'is'), def = is !== null || e.o$q.includes('-') ? findDefinition(e.o$q, is, e.o$d) : null;
       if (def) { const a = e.o$a; objects[i] = undefined; native.tFree(i, true); e = makeCustom(def, this.doc, e.o$q, null, is, this.live); if (a) for (let k = 0; k < a.length; k += 2) { putAttr(e, a[k], a[k + 1]); if (typeof a[k] === 'string' && a[k].startsWith('on')) attrHandler(e, a[k], a[k + 1]); } }
@@ -266,7 +283,7 @@ class Document extends Node {
   get plugins() { return this.embeds; }
   get anchors() { return collection(this, 'anchors', (e) => is(e, 'a') && hasAttr(e, 'name'), 'a'); }
   get applets() { return collection(this, 'applets', () => false, 'applet'); }
-  get all() { return collection(this, 'all', () => true); }
+  get all() { return collection(this, 'all', () => true, undefined, HTMLAllCollection); }
   getElementsByName(k) { k = str(k); return liveList(NodeList, () => allElements(this, (e) => e.o$u === HTML && attr(e, 'name') === k, withAttr('name'))); }
   getElementsByTagName(k) { need(arguments, 1, 'getElementsByTagName'); return byTag(this, str(k)); }
   getElementsByTagNameNS(ns, k) { need(arguments, 2, 'getElementsByTagNameNS'); return byTagNS(this, ns, str(k)); }
@@ -354,7 +371,7 @@ const sinceOf = (head) => { const v = (head ?? []).find((h) => lower(h[0]) === '
 const firstOf = (top, tag) => allElements(top, (e) => is(e, tag), tag)[0];
 /** A whole address, or null. */
 const join = (s, base) => native.join(s, base);
-const collection = (doc, k, test, key) => { const x = more(doc).lists ??= {}; return x[k] ??= liveList(HTMLCollection, () => allElements(doc, test, key), undefined, false, k === 'all'); };
+const collection = (doc, k, test, key, C = HTMLCollection) => { const x = more(doc).lists ??= {}; return x[k] ??= liveList(C, () => allElements(doc, test, key), undefined, false, k === 'all'); };
 mix(Document, parentNode);
 define(Document.prototype, Symbol.unscopables, { value: { __proto__: null, prepend: true, append: true, replaceChildren: true }, configurable: true });
 class XMLDocument extends Document { constructor() { illegal(); } }

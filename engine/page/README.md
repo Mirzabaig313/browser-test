@@ -15,7 +15,11 @@ nothing else. Whoever signs the program anew has to keep both: `codesign --optio
 | File | What is in it |
 | --- | --- |
 | `page.blood` | The start, the loop, the limits for time and memory, the encoding of a page |
-| `natives.blood` | The 26 functions that the JavaScript calls. Only texts, numbers and bytes cross the border |
+| `natives.blood` | The other functions that the JavaScript calls. Only texts, numbers and bytes cross the border |
+| `nodes.blood`, `far.blood` | The tree of the page, and the functions that the JavaScript calls for it, for sizes and for pictures. All numbers are checked there |
+| `grow.blood` | Makes nodes from what `marrow` has read |
+| `gauge.blood` | True sizes and places for scripts: tells `../looks` what changed, and asks it |
+| `still.blood`, `picture.blood`, `marks.blood` | A picture: packs the page into one piece; a second process draws it from there; the numbers on it |
 | `world.blood` | More worlds on the thread of the page: frames with scripts |
 | `crew.blood` | Workers: their threads, and the letters between them and the page |
 | `modules.blood` | Modules, through three classes of Objective-C that Apple does not document |

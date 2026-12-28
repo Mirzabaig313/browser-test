@@ -15,7 +15,8 @@ const heldOn = (run, next) => { const old = rest; rest ??= next; try { run(); } 
 const asked_ = new Set();
 let parsed = false, contentLoaded = false, didLoad = false, blocked = false;
 const JS = new Set('application/ecmascript application/javascript application/x-ecmascript application/x-javascript text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2 text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript text/x-ecmascript text/x-javascript'.split(' '));
-const kindOf = (e) => { const t = attr(e, 'type'), l = attr(e, 'language'); if (t === '' || (t === null && !l)) return 'classic'; const m = t !== null ? lower(t) : `text/${lower(l)}`; return JS.has(t !== null ? strip(m) : m) ? 'classic' : m === 'module' || m === 'importmap' ? m : ''; };
+/** `language` counts only in HTML: in SVG no browser looks at it. */
+const kindOf = (e) => { const t = attr(e, 'type'), l = e.o$u === SVG ? null : attr(e, 'language'); if (t === '' || (t === null && !l)) return 'classic'; const m = t !== null ? lower(t) : `text/${lower(l)}`; return JS.has(t !== null ? strip(m) : m) ? 'classic' : m === 'module' || m === 'importmap' ? m : ''; };
 
 /** Files of scripts: asked for once, also when the page names them again. */
 const files = new Map();
@@ -77,7 +78,7 @@ const runClassic = (e, text, url, line, tell) => {
   if (w) builders.splice(at, 0, writtenBy(e, w));
   if (tell) fire(e, 'load');
 };
-const writtenBy = (e, text) => new Builder(text, nameKey(e.o$p), document.o$quirks, true, e.o$p ?? document.body, true, true);
+const writtenBy = (e, text) => { const b = new Builder(text, nameKey(e.o$p), document.o$quirks, true, e.o$p ?? document.body, true, true); b.written = !!e.o$p && e.o$p === document.head; return b; };
 const nameKey = (e) => !e || e.o$t !== 1 ? 'h:body' : (e.o$u === HTML ? 'h:' : e.o$u === SVG ? 's:' : 'm:') + e.o$q;
 /** Scripts that a script added with `async = false` keep their order. */
 const runOrdered = () => { const s = ordered[0]; if (!s || s.busy) return; if (s.module) { s.busy = true; runModule(s, () => { ordered.shift(); s.done(); later(runOrdered); }); return; } if (!s.f.here) return; ordered.shift(); s.done(); heldOn(() => runFile(s), runOrdered); later(runOrdered); };

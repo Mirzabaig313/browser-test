@@ -151,9 +151,9 @@ def main():
             for what, more in (("the window", {}), ("an area", {"area": "190,290,61,33"}), ("an item, twice as large", {"item": 0, "large": True})):
                 e, t, j = a.call("screenshot", png=False, **more); w, h, of = points(a.call("screenshot", **more)[2])
                 open(d + "/a.jpg", "wb").write(j or b""); subprocess.run(["sips", "-s", "format", "png", d + "/a.jpg", "--out", d + "/a.png"], capture_output=True)
-                try: x, y, at = points(open(d + "/a.png", "rb").read())
-                except (OSError, TypeError, ValueError, KeyError, UnboundLocalError) as z: x = y = 0; at = None; t = repr(z)
-                far = sorted(max(abs(p - q) for p, q in zip(of(u, v), at(u, v))) for u in range(0, w, 7) for v in range(0, h, 5)) if (x, y) == (w, h) else [999]
+                try: x, y, seen = points(open(d + "/a.png", "rb").read())
+                except (OSError, TypeError, ValueError, KeyError, UnboundLocalError) as z: x = y = 0; seen = None; t = repr(z)
+                far = sorted(max(abs(p - q) for p, q in zip(of(u, v), seen(u, v))) for u in range(0, w, 7) for v in range(0, h, 5)) if (x, y) == (w, h) else [999]
                 check(f"JPEG: {what} is the same picture", not e and far[len(far) // 2] <= 3 and far[len(far) * 9 // 10] <= 12, (e, t, (w, h), (x, y), far[len(far) // 2], far[-1]))
         e, t, b = a.call("screenshot", full=True)
         check("the first part of a long page", b and points(b)[:2] == (1280, 1568) and t == "Part 1 of 4: the page from 0 to 1568 of 5100 points. Next: part 2.", (e, t))

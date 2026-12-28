@@ -59,6 +59,20 @@ d.getElementById('s2').textContent = '#a { padding-left: 7px }'; out['a sheet ch
 d.getElementById('far').scrollIntoView(); out['scrolled into view'] = [scrollY, f.contentWindow.scrollY, r(f), r(d.getElementById('far'))]; f.contentWindow.scrollTo(0, 30); out['scrolled inside'] = [f.contentWindow.scrollY, r(d.getElementById('a')), see()[6]];
 f.after(f.previousElementSibling); f.remove(); out['taken out'] = [d.getElementById('a').offsetWidth]; document.body.append(f); f.onload = () => { out['put in again'] = see(); document.body.append(Object.assign(document.createElement('pre'), { textContent: 'RESULT ' + JSON.stringify(out) })); }; };
 </script>"""
+# Where letters are, as a Range asks for it.
+LETTERS = HEAD + """<style>p, div { margin: 0; font: 16px/20px Helvetica }</style><div style="width:200px" id=a>Some words that need more than one line, and <b id=b>bold ones <i id=i>within</i> them</b> to the end.</div>
+<p id=g>\u00fcber \u65e5\u672c \U0001f600 end</p><p id=n style="display:none">gone</p><p id=pre style="white-space:pre">  two\n  lines</p><p id=s style="transform:translate(10px,5px)">moved</p><ul id=u><li>one<li>two <b>three</b></ul>
+<script>const out = {}, $ = (i) => document.getElementById(i), n = (r) => [r.x, r.y, r.width, r.height], R = (a, i, b, j) => { const r = document.createRange(); r.setStart(a, i); r.setEnd(b, j); return [n(r.getBoundingClientRect()), [...r.getClientRects()].map(n)]; };
+onload = () => {
+const a = $('a').firstChild, b = $('b').firstChild, g = $('g').firstChild;
+out.letters = { word: R(a, 5, a, 10), 'over two lines': R(a, 5, a, 35), 'all of a text': R(a, 0, a, a.data.length), 'no letter': R(a, 5, a, 5), 'into another element': R(a, 40, b, 4),
+  'the element': R(document.body, 0, document.body, 1), 'nothing between': R($('a'), 1, $('a'), 1), 'other letters': R(g, 1, g, 5), 'after an emoji': R(g, 8, g, g.data.length), 'the emoji': R(g, 8, g, 10),
+  hidden: R($('n').firstChild, 0, $('n').firstChild, 3), 'kept spaces': R($('pre').firstChild, 0, $('pre').firstChild, 5), 'second line': R($('pre').firstChild, 8, $('pre').firstChild, 11), 'moved': R($('s').firstChild, 1, $('s').firstChild, 3), 'a list': R($('u'), 0, $('u').lastChild, 1) };
+scrollTo(0, 0); $('a').style.marginTop = '100px'; out.letters['after a change'] = R(a, 5, a, 10); const l = document.createTextNode('loose'); out.letters.loose = R(l, 0, l, 2);
+{ // What stands in no slot is not shown.
+  const h = document.createElement('div'), other = document.createElement('div'); h.innerHTML = '<span id=in>a</span>'; document.body.append(h, other); const root = h.attachShadow({ mode: 'open' }), slot = document.createElement('slot'), see = () => $('in').offsetHeight > 0;
+  root.append(slot); out.slots = [see()]; other.append(slot); out.slots.push(see()); root.append(slot); out.slots.push(see()); slot.remove(); out.slots.push(see()); root.append(slot); out.slots.push(see()); } };
+</script>""" + SHOW
 IN = """<!DOCTYPE html><style>body { margin: 0; font: 16px/20px sans-serif } #a { width: 10px; height: 40px } @media (max-width: 500px) { #a { width: 50vw } }</style><style id=s2></style><div id=a></div><div id=b style="width:50%;height:10vh"></div>
 <iframe id=g srcdoc="<!DOCTYPE html><style>body{margin:3px}#s{width:50%;height:10px}</style><div id=s></div>" style="width:200px;height:50px;border:0"></iframe><div style="height:700px"></div><div id=far style="height:30px">far</div><div style="height:300px"></div>
 <script>function see() { const $ = (i) => document.getElementById(i), a = $('a').getBoundingClientRect(), b = $('b').getBoundingClientRect(); return [innerWidth, innerHeight, a.width, a.height, b.y, b.width + ' ' + b.height, document.elementFromPoint(3, 3)?.id ?? null, getComputedStyle($('a')).width, document.documentElement.clientWidth, document.documentElement.scrollHeight]; }</script>"""
@@ -142,7 +156,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_response(200 if b else 404); self.send_header("Content-Type", "image/svg+xml" if n[-1] == "svg" else "image/png"); self.end_headers(); self.wfile.write(b); return
         p = self.path.split("?")
         q = p[1].split(",") if len(p) > 1 else []
-        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
+        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else LETTERS if p[0] == "/letters" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
         self.send_response(200 if b else 404)
         self.send_header("Content-Type", "text/css" if p[0] in CSS else "text/html")
         self.end_headers()
@@ -184,13 +198,16 @@ if __name__ == "__main__":
     right = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sizes.json")))
     got = get("/main")
     for k in right:
-        if k not in ("pictures", "added", "frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
+        if k not in ("pictures", "added", "frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again", "letters", "slots"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
     SEEN.clear()
     pics = get("/pics")
     for k in ("pictures", "added"): check(k, pics.get(k) if isinstance(pics, dict) else pics, right[k])
     check("only pictures that need it are asked for, and once", sorted(x for x in SEEN if x.startswith("/p/")), sorted(["/p/40x30.png", "/p/50x20.png", "/p/80x40.png", "/p/480x100.png", "/p/a.svg", "/p/none", "/p/33x22.png"]))
     got = get("/around")
     for k in ("frames", "frame as it grows", "changed inside", "a sheet changed inside", "scrolled into view", "scrolled inside", "taken out", "put in again"): check(k, got.get(k) if isinstance(got, dict) else got, right[k])
+    got = get("/letters")
+    for k, v in right["letters"].items(): check(f"letters: {k}", got["letters"].get(k) if isinstance(got, dict) else got, v)
+    check("what stands in a slot, and in none", got.get("slots") if isinstance(got, dict) else got, right["slots"])
     SEEN.clear()
     get("/calm")
     check("a page that does not ask fetches no sheet", [x for x in SEEN if x.endswith(".css")], [])

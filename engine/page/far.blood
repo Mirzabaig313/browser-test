@@ -176,15 +176,22 @@ fn parse(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, q: owl.world.jsc.
     let scripts = q.flag(3)
     let (doc, top) = if q.has(1) { marrow.inside_of(html, q.str(1), scripts, q.flag(2)) } else { marrow.whole(move html, scripts) }
     if doc.node_count() > marrow.MOST_NODES { fail owl.world.jsc.Refused { why: "more than ${marrow.MOST_NODES} nodes" } }
-    let g = owl.world.grow.begin(move doc, top, num(q, 4))
+    let g = owl.world.grow.begin(move doc, top, room_in(d, num(q, 4))?)
     let old = if g.quirks { 1u32 } else { 0u32 }
     for i in 0u64..d.growers.len() { if d.growers[i].is_none() { d.growers[i] = .Some(g); return i.to_u32() * 2 + old } }
     d.growers.push(.Some(g))
     (d.growers.len() - 1).to_u32() * 2 + old
 }
+/// A node that others can go into. One that is gone would have children already when its number is used again, and could come to stand below itself.
+fn room_in(d: owl.world.nodes.Desk, n: u32) -> u32 fails { owl.world.jsc.Refused } {
+    let k = if n.to_u64() < d.t.nodes.len() { d.t.nodes[n.to_u64()].kind } else { looks.tree.Kind.Free }
+    if k != .Element && k != .Page && k != .Shadow { fail owl.world.jsc.Refused { why: "nothing can go into this node" } }
+    n
+}
 /// tRun(number, answer to the last stop, what to hear of): 8 x node + what it stops for + 4 when there are new ids. What new nodes go into is in `what[0]`.
 fn go_on(mut d: owl.world.nodes.Desk, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
     let i = num(q, 0).to_u64()
+    if d.growers[i] is .Some(g) && g.asks { let _ = room_in(d, num(q, 1))? }
     let .Some(g) = std.mem.replace(mut d.growers[i], .None) else { fail owl.world.jsc.Refused { why: "this parser is done" } }
     let (why, n) = owl.world.grow.run(mut g, mut d, num(q, 1), num(q, 2))
     d.what[0] = g.top()

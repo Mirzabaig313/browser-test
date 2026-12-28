@@ -57,6 +57,18 @@ try{new Request('/from',{referrer:'https://other.example/a'});x.push((await(awai
     "/broken-language": (HTML, """<p id=out>there</p><script>const bad=()=>{throw new Error('changed')};const l=[[Object,'defineProperty'],[Object,'keys'],[Object,'assign'],[Object,'entries'],[Array,'from'],[Array,'isArray'],[Promise,'resolve'],[Promise.prototype,'then'],[String.prototype,'split'],[String.prototype,'replace'],[String.prototype,'slice'],[Function.prototype,'call'],[Function.prototype,'apply'],[Function.prototype,'bind'],[JSON,'parse'],[JSON,'stringify'],[Array.prototype,'push'],[Array.prototype,'map'],[Array.prototype,'slice'],[Array.prototype,'join'],[Array.prototype,Symbol.iterator]];
 for(let i=0;i<l.length;i++)l[i][0][l[i][1]]=bad;for(const k of ['Object','Array','Promise','String','JSON'])window[k]=null</script><script>out.textContent='second script'</script><button onclick="out.textContent='pressed'">Go</button>"""),
     # Scripts that are written run at once, also one that writes again; what comes after a missing file waits for it.
+    # What a script writes into `<head>` and does not belong there begins the body; the rest of the head and `<body>` with its attributes come after that.
+    "/headwrite": (HTML, """<!DOCTYPE html><head><title>T</title><script>document.write('<meta name=m><u>first</u>');document.write('text')</script><link rel=x></head><body class=k id=i>rest<script>
+addEventListener('load', () => { const n = (e) => [...e.childNodes].map((c) => c.localName ?? c.data.trim()).join(); document.body.append(' H:' + n(document.head) + ' B:' + n(document.body) + ' ' + document.body.className + document.body.id + document.querySelectorAll('body').length); })</script>"""),
+    # Slides as many websites have them: copies of the last and the first one at both ends, all in a row that is as wide as the script measures, moved step by step.
+    "/slider": (HTML, """<!DOCTYPE html><title>S</title><style>body{margin:0}#v{width:50%;overflow:hidden}ul{margin:0;padding:0;list-style:none}li{float:left;height:40px}.off{display:none}</style><div id=v><ul id=u><li>One<li>Two<li>Three</ul></div>
+<button id=p>Back</button><button id=n>Next</button><p id=o></p><script>
+const $ = (i) => document.getElementById(i), u = $('u'), l = [...u.children], count = l.length; let at = 0, busy = false;
+u.prepend(l[count - 1].cloneNode(true)); u.append(l[0].cloneNode(true)); let w = 0;
+const size = () => { w = $('v').clientWidth; u.style.width = w * (count + 2) + 'px'; for (const x of u.children) x.style.width = w + 'px'; u.style.transform = `translate3d(${-w * (at + 1)}px,0,0)`; };
+const say = () => { const box = $('v').getBoundingClientRect(); $('o').textContent = 'shown: ' + [...u.children].filter((x) => { const r = x.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right + 1; }).map((x) => x.textContent.trim()).join() + ' of ' + w; };
+const go = (by) => { if (busy) return; busy = true; const from = at, begun = performance.now(); const step = (t) => { const k = Math.min((t - begun) / 200, 1); u.style.transform = `translate3d(${-w * (from + 1 + by * k)}px,0,0)`; if (k < 1) requestAnimationFrame(step); else { at = (from + by + count) % count; busy = false; size(); say(); } }; requestAnimationFrame(step); };
+$('n').onclick = () => go(1); $('p').onclick = () => go(-1); addEventListener('load', () => { size(); say(); });</script>"""),
     "/written": (HTML, """<script>window.l=[];const p=(x)=>l.push(x);p('a');document.write('<script>p("in");document.write("<i id=i>x</i>");p(!!i)<\\/script>');p('b');document.write('<scr');document.write('ipt>p("two")</scr'+'ipt>');
 document.write('<script src=/put.js><\\/script><b>after</b>');p('c');document.write('<script>p("late")<\\/script>');p('d')</script><script>p('next')</script><p id=out><script>addEventListener('load',()=>{out.textContent=l.join(' ')})</script>"""), "/put.js": (JS, "p('file');document.write('<u>u</u>')"),
     "/drawing": (HTML, """<script>window.l=[];window.p=(x)=>l.push(x)</script><svg><script></script><script xlink:href=""> p('bad') </script></svg><p id=out></p><script>document.querySelector('svg>script').textContent="p('text')";addEventListener('load',()=>{out.textContent=l.join(' ')||'none'})</script>"""),
@@ -107,18 +119,22 @@ def forged(a, t): return [f"{t.count('[')} brackets"] * (t.count("[") != 2) + ha
 def window(a, t): b = has("here")(a, t); a.ask("click", item=item(t, "blank")); return b + ([] if any(p == "/order" for _, p, _ in seen) else ["no new window"]) + ["it opened by itself"] * any(p == "/later" for _, p, _ in seen)
 def gone(a, t): n = item(t, "button"); a.ask("click", item=n); return has("that item is no longer there: read the page again")(a, a.ask("click", item=n)) + has("that item is no longer there: read the page again")(a, a.ask("click", item=999))
 
+def slider(a, t):
+    bad = has("shown: One of 640")(a, t)
+    for button, slide in (("Next", "Two"), ("Next", "Three"), ("Next", "One"), ("Back", "Three")): t = a.ask("click", item=item(t, f'button "{button}')); bad += has(f"shown: {slide} of 640")(a, t)
+    return bad
 def autofocus(a, t): return has("pressed")(a, a.ask("press", key="Enter"))
 def stays(a, t): n = item(t, "order"); a.ask("click", item=item(t, "button")); return has("goes on")(a, (a.ask("script", code="new Promise(y=>setTimeout(y,500))"), a.ask("read"))[1]) + has("inline a last b")(a, a.ask("click", item=item(a.ask("read"), "order")))
 
 def bare(a, t): return has('button "Own"', 'button "One"')(a, t) + [x for x in ('button "Plain', 'button "Mark') if x in t] + has('slide Two')(a, a.ask('click', item=item(t, 'button "Two'))) + has('slide Two')(a, a.ask('mouse'))
 
 TESTS = {
-    "bare": bare,
+    "bare": bare, "slider": slider,
     "autofocus": autofocus, "stays": stays,
     "window": window, "gone": gone,
     "written": has("a in true b two c d file late next"), "drawing": has("text"), "reactions": has("detached, in 1, out 1, moved 1"),
     "body": has("load", "hash", "message 1", "error true"), "refresh": has("Get"), "refresh1": has("Get"), "refresh0": has("stays"), "forged": forged, "broken-language": pressed,
-    "ahead": ahead,
+    "ahead": ahead, "headwrite": has("H:title,script,meta B:u,text,link,rest,script ki1"),
     "order": has("inline a last b module ready load"), "modules": has("2 3 m.js lazy SyntaxError"), "write": has("onetwothree four five"), "form": form, "endless": has("after"),
     "promises": lambda a, t: [] if a.ask("open", url=BASE + "/later").count("Get") else ["another page after it"], "greedy": lambda a, t: has("more than it may")(a, t) + has("Get")(a, a.ask("open", url=BASE + "/later")),
     "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),

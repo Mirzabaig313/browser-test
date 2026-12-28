@@ -254,9 +254,15 @@ def t_early():
     r, l, e = run("/early-half"); check("early: only real scripts", l == e == [], l, e)
 def t_files():
     a = Agent(); t = a.open(A + "/file"); check("a file is no page", "a file to download (application/zip)" in t, t); t = a.open(A + "/to/302/b.test/cors"); check("after a move", B + "/cors" in t, t); a.end()
-    # No page process for what turns out to be no page.
-    p = DIR + "/counted"; open(p, "w").write(f"#!/bin/sh\necho x >> {DIR}/count\nexec {FAKE}\n"); os.chmod(p, 0o755); n = lambda: len(open(DIR + "/count").readlines()) if os.path.exists(DIR + "/count") else 0
-    PAGES["/orders"] = (json.dumps({"say": [], "hear": 0}), []); a = Agent("--program", p); a.open(A + "/file"); a.open(A + "/to/302/b.test/file"); a.open("http://nowhere.test.invalid/"); check("no process for a file or an error", n() == 0, n()); a.open(A + "/to/302/b.test/orders"); check("one process after a move", n() == 1, n()); a.end()
+    # The page process starts with the request. None is left when no page comes, and a move needs no second one.
+    p = DIR + "/counted"; open(p, "w").write(f"#!/bin/sh\necho $$ >> {DIR}/count\nexec {FAKE}\n"); os.chmod(p, 0o755); n = lambda: [int(l) for l in open(DIR + "/count")] if os.path.exists(DIR + "/count") else []
+    def left():
+        out = []
+        for i in n():
+            try: os.kill(i, 0); out.append(i)
+            except ProcessLookupError: pass
+        return out
+    PAGES["/orders"] = (json.dumps({"say": [], "hear": 0}), []); a = Agent("--program", p); a.open(A + "/file"); a.open(A + "/to/302/b.test/file"); a.open("http://nowhere.test.invalid/"); check("no process is left after a file or an error", not left(), left()); had = len(n()); a.open(A + "/to/302/b.test/orders"); time.sleep(.2); check("one process after a move", len(n()) == had + 1 and len(left()) == 1, had, n(), left()); a.end()
 def t_ads():
     # Advertising is on b.test, and a.test is the page. Each kind of request is made once with the switch and once without.
     kinds = {"script": "await new Promise(y=>{const s=document.createElement('script');s.src=X+'/x.js?ad';s.onload=()=>y('came');s.onerror=()=>y('error');document.head.append(s)})",

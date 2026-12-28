@@ -11,6 +11,8 @@ pub struct Gauge {
     parent: Vec<u32> = []
     next: Vec<u32> = []
     what: Vec<u64> = []
+    /// And the slot that it stood in, for those that had one.
+    slots: std.Map<u32, u32> = std.Map.new()
     /// How many pictures were wanted when `missing` looked last.
     looked: u64 = 0
     s: owl.world.still.Still = owl.world.still.Still {}
@@ -157,6 +159,7 @@ priv fn Gauge.compare(mut g: Gauge, fresh: Vec<bool>) {
         g.next[i] = next
         g.what[i] = what
     }
+    let shifted = g.shifted()
     if before == 0 { return }
     let roots: Vec<u32> = [looks.tree.PAGE]
     for (_, root) in g.v.frames { roots.push(root) }
@@ -171,6 +174,23 @@ priv fn Gauge.compare(mut g: Gauge, fresh: Vec<bool>) {
         if g.turn(n) { g.v.w.now.was_moved(n, up) }
     }
     for up in ordered { if g.what[up.to_u64()] != 0 && g.turn(up) { g.v.w.now.was_ordered(up) } }
+    // No link of these changed, only the slot that they are shown in, or it went away.
+    for (n, old) in shifted { if g.what[n.to_u64()] != 0 && g.turn(n) { g.v.w.now.was_moved(n, if g.what[old.to_u64()] != 0 && g.v.w.now.t.document_of(old) == g.v.w.now.t.document_of(n) { old } else { 0 }) } }
+}
+/// The nodes that stand in another slot than at the last look, with the slot from then.
+priv fn Gauge.shifted(mut g: Gauge) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if !g.v.w.now.t.has_shades() && g.slots.len() == 0 { return out }
+    g.v.w.now.t.fill_slots()
+    let new: std.Map<u32, u32> = std.Map.new()
+    for i in 2u64..g.v.w.now.t.nodes.len() {
+        let n = i.to_u32()
+        let (slot, old) = (g.v.w.now.t.slot(n), g.slots.lookup(n) ?? 0)
+        if slot != 0 { new.insert(n, slot) }
+        if slot != old { out.push((n, old)) }
+    }
+    g.slots = new
+    out
 }
 
 /// An attribute or, without a name, the text of a node that a script has.
@@ -238,9 +258,9 @@ pub fn Gauge.missing(mut g: Gauge, mut d: owl.world.nodes.Desk, down: f64, again
 }
 pub fn Gauge.know(mut g: Gauge, d: owl.world.nodes.Desk, a: u32, w: u32, h: u32) { if a.to_u64() < d.t.atoms.len() && w <= 100_000 && h <= 100_000 { g.v.w.now.know_size(a, w, h) } }
 /// What a script asks for. `what`: 0 `offset*` and `client*`, 1 the frame, 2 the frames of all its pieces, 3 its content for scrolling,
-/// 4 the element at a point of the window of this document. Nothing: it has no box.
+/// 4 the element at a point of the window of this document, 5 the frames of the bytes from `x` to `y` of a text, -1 for its end. Nothing: it has no box.
 pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x: f64, y: f64) -> Vec<f64> needs { looks.letters.Letters } {
-    if n.to_u64() >= d.t.nodes.len() || (what != 4 && !d.t.is_element(n)) { return [] }
+    if n.to_u64() >= d.t.nodes.len() || (what < 4 && !d.t.is_element(n)) { return [] }
     std.mem.swap(mut d.t, mut g.v.w.now.t)
     if !g.turn(n) { std.mem.swap(mut d.t, mut g.v.w.now.t); return [] }
     let out: Vec<f64> = match what {
@@ -254,10 +274,22 @@ pub fn Gauge.ask(mut g: Gauge, mut d: owl.world.nodes.Desk, what: u32, n: u32, x
             l
         }
         3 => { let s = g.v.w.now.scroll(n); [s.w, s.h] }
+        5 => g.letters_at(n, x, y)
         _ => [g.v.w.now.at(x.to_f32(), y.to_f32()).to_f64()]
     }
     std.mem.swap(mut d.t, mut g.v.w.now.t)
     out
+}
+fn byte_in(x: f64, long: u64) -> u64 { if x >= 0.0 && x < long.to_f64() { x.to_u64() } else { long } }
+priv fn Gauge.letters_at(mut g: Gauge, n: u32, from: f64, to: f64) -> Vec<f64> needs { looks.letters.Letters } {
+    if g.v.w.now.t.nodes[n.to_u64()].kind != .Text { return [] }
+    let long = g.v.w.now.t.letters(n).len
+    let (a, b) = (byte_in(from, long), byte_in(to, long))
+    let all: Vec<looks.geom.Rect> = []
+    if a <= b { g.v.w.now.text_rects(n, a, b, mut all) }
+    let l: Vec<f64> = []
+    for r in all { l.push(r.x0.to_f64()); l.push(r.y0.to_f64()); l.push(r.w().to_f64()); l.push(r.h().to_f64()) }
+    l
 }
 /// A property as `getComputedStyle` gives it.
 pub fn Gauge.style(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, part: u32, name: str) -> Option<str> needs { looks.letters.Letters } {
@@ -272,5 +304,6 @@ pub fn Gauge.style(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, part: u32,
 pub fn end(mut d: owl.world.nodes.Desk, mut g: Gauge) {
     d.watched = false
     d.fresh = []
+    for n in std.mem.replace(mut d.kept, []) { if d.is_held(n) { d.t.let_go(n) } }
     owl.world.still.end(mut d, mut g.s)
 }

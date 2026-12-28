@@ -87,10 +87,31 @@ class Range extends AbstractRange {
     for (let n = after(f, f); n; n = after(n, f)) if (n.o$q === 'script' && n.o$x) n.o$x.started = false;
     return f;
   }
-  getBoundingClientRect() { const e = this.o$sn.o$t === 1 ? this.o$sn : this.o$sn.parentElement; return this.collapsed || !e ? new DOMRect(0, 0, 0, 0) : e.getBoundingClientRect(); }
-  getClientRects() { return this.collapsed ? [] : [this.getBoundingClientRect()]; }
+  /** One frame around all that have a size; without any the first one. */
+  getBoundingClientRect() {
+    const all = rangeFrames(this), l = all.filter((r) => r.width > 0 && r.height > 0); if (!l.length) return all[0] ?? new DOMRect(0, 0, 0, 0);
+    const x = Math.min(...l.map((r) => r.left)), y = Math.min(...l.map((r) => r.top)); return new DOMRect(x, y, Math.max(...l.map((r) => r.right)) - x, Math.max(...l.map((r) => r.bottom)) - y);
+  }
+  getClientRects() { const l = rangeFrames(this); l.item = (i) => l[i] ?? null; return l; }
 }
 constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
+/** The frames of the elements that are wholly inside, but not of those within them, and of all letters. Letters begin and end at a 64th of a point, as in other browsers. */
+const rangeFrames = (r) => {
+  const { o$sn: a, o$so: i, o$en: b, o$eo: j } = r, out = [], whole = new Set(); if (!isLaid(a) || !isMeasured(docOf(a))) { const e = a.o$t === 1 ? a : a.parentElement; return r.collapsed || !e ? [] : [frameOf(e)]; }
+  const top = docOf(a), next = (n) => { for (; n; n = n.o$p) if (n.o$n) return n.o$n; return null; }, kids = (n) => n.o$t === 1 || n.o$t === 9 || n.o$t === 11;
+  let n = kids(a) ? childrenOf(a)[i] ?? (a.o$f ? next(a) : a) : a; const end = kids(b) ? childrenOf(b)[j] ?? next(b) : after(b, top);
+  const has = (e, x) => { for (; x; x = x.o$p) if (x === e) return true; return false; };
+  for (; n && n !== end; n = after(n, top)) {
+    const inside = whole.has(n.o$p);
+    if (n.o$t === 1) { if (inside || !has(n, a) && !has(n, b)) { whole.add(n); if (!inside) out.push(...framesOf(n)); } } else if (n.o$t === 3) {
+      const s = n.o$s, l = native.gAsk(5, numberOf(n), n === a ? bytesTo(s, i) : 0, n === b ? bytesTo(s, j) : -1);
+      for (let k = 0; k < l.length; k += 4) { const x = Math.floor(l[k] * 64) / 64; out.push(new DOMRect(x, l[k + 1], l[k + 2] > 0 ? Math.ceil((l[k] + l[k + 2]) * 64) / 64 - x : 0, l[k + 3])); }
+    }
+  }
+  return out;
+};
+/** How many bytes the first `i` letters of a text take. */
+const bytesTo = (s, i) => { let n = 0; for (let k = 0; k < i && k < s.length; k++) { const c = s.charCodeAt(k); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xdc00 && s.charCodeAt(k + 1) >> 10 === 55 && k + 1 < i ? (k++, 4) : 3; } return n; };
 const makeRange = (a, i, b, j) => { const r = bare(Range); r.o$sn = a; r.o$so = i; r.o$en = b; r.o$eo = j; remember(r); return r; };
 const parentOf = (n) => { asNode(n, 'the argument'); if (!n.o$p) fail('InvalidNodeTypeError', 'this node has no parent'); return n.o$p; };
 const inRange = (r, n) => comparePlaces(n, 0, r.o$sn, r.o$so) > 0 && comparePlaces(n, lengthOf(n), r.o$en, r.o$eo) < 0;

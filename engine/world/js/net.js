@@ -64,13 +64,14 @@ const mimeOf = (s) => {
 /** The kind that several `Content-Type` say together. */
 const mimeOfAll = (s) => { let out = null; for (const p of s?.match(/(?:"(?:[^"\\]|\\[^])*"?|[^,"])+/g) ?? []) { const m = mimeOf(p); if (!m || m.type === '*/*') continue; if (out && out.type === m.type) m.charset ??= out.charset; out = m; } return out; };
 const SAFE = new Set(['accept', 'accept-language', 'content-language', 'content-type', 'range']);
+const nameOf_ = (k) => { k = str(k); if (/[^\0-\xff]/.test(k)) throw new TypeError('the name of a header has only letters up to 255'); return k; };
 /** Asks without any trace in a Proxy. */
 let isHeaders;
 /** Entries are `[small letters, value, as it was written]`. */
 class Headers {
   #own; static { isHeaders = (x) => #own in x; }
   constructor(init = undefined) { this.o$l = []; this.o$g = ''; if (init !== undefined) { if (!isObject(init)) throw new TypeError('no headers'); this.o$fill(init); } }
-  o$fill(init) { if (!isObject(init)) throw new TypeError('no headers'); for (const [k, v, n] of isHeaders(init) && init[Symbol.iterator] === Headers.prototype.entries ? init.o$l : pairsFrom(init, 'Headers')) this.append(n ?? k, v); }
+  o$fill(init) { if (!isObject(init)) throw new TypeError('no headers'); for (const [k, v, n] of isHeaders(init) && init[Symbol.iterator] === Headers.prototype.entries ? init.o$l : pairsFrom(init, 'Headers', nameOf_, valueOf_)) this.append(n ?? k, v); }
   /** As they go out: one line for each name, written as the first one was. How long each of the harmless ones is counts, so they stay apart. */
   o$out() { const all = new Map(); for (const [k, v, n] of this.o$l) { const e = SAFE.has(k) ? null : all.get(k); if (e) e[1] += ', ' + v; else all.set(SAFE.has(k) ? all.size : k, [n ?? k, v]); } return [...all.values()]; }
   o$may(k, v) {
@@ -96,17 +97,19 @@ const bodyFrom = (x) => {
   return { bytes: utf8(usv(x)), type: 'text/plain;charset=UTF-8' };
 };
 const gather = async (s) => { const r = s.getReader(), all = []; for (;;) { const x = await readOne(r); if (x.done) break; if (!(x.value instanceof Uint8Array)) throw new TypeError('a body has only bytes'); all.push(x.value); } return { __proto__: null, b: new Blob(all).o$b }; };
+/** After `abort` nothing more can be read of what `fetch` gave. */
+const going = (x) => { const b = x.o$b; if (b?.from?.aborted && !x.bodyUsed && !b.stream?.locked) throw b.from.reason; };
 /** What requests and answers have in common. */
 const body = {
-  get body() { const b = this.o$b; if (!b) return null; if (!b.stream) { b.stream = streamOf(b.bytes); if (b.used) { b.stream.getReader(); b.stream.o$used = true; } } return b.stream; },
+  get body() { const b = this.o$b; if (!b) return null; if (!b.stream) { b.stream = b.from?.aborted && !b.used ? new ReadableStream({ start(c) { c.error(b.from.reason); } }) : streamOf(b.bytes); if (b.used) { b.stream.getReader(); b.stream.o$used = true; } } return b.stream; },
   get bodyUsed() { const b = this.o$b; return !!b && (b.used || !!b.stream?.o$used); },
-  async arrayBuffer() { return (await readBody(this)).b.slice().buffer; }, async bytes() { return (await readBody(this)).b.slice(); }, async text() { return textFrom((await readBody(this)).b); }, async json() { return parseJson(textFrom((await readBody(this)).b)); },
+  async arrayBuffer() { going(this); return (await readBody(this)).b.slice().buffer; }, async bytes() { going(this); return (await readBody(this)).b.slice(); }, async text() { going(this); return textFrom((await readBody(this)).b); }, async json() { going(this); return parseJson(textFrom((await readBody(this)).b)); },
   textStream() { const b = this.o$b; if (!b) return textOfStream(streamOf(new Uint8Array(0))); if (this.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); return textOfStream(this.body); },
-  async blob() { const b = new Blob([(await readBody(this)).b]); b.o$t = lower(this.headers.get('content-type') ?? ''); return b; },
-  async formData() { const t = this.headers.get('content-type') ?? '', { b } = await readBody(this); if (/^application\/x-www-form-urlencoded/i.test(t)) { const d = new FormData(); d.o$list = parseQuery(b.byteLength ? native.decode(b, 'utf-8', false, true, 0, false) : ''); return d; } const m = /^multipart\/form-data.*boundary="?([^";]+)/i.exec(t), d = m && readMultipart(b, m[1]); if (!d) throw new TypeError('this is no form'); return d; },
+  async blob() { going(this); const b = new Blob([(await readBody(this)).b]); b.o$t = lower(this.headers.get('content-type') ?? ''); return b; },
+  async formData() { going(this); const t = this.headers.get('content-type') ?? '', { b } = await readBody(this); if (/^application\/x-www-form-urlencoded/i.test(t)) { const d = new FormData(); d.o$list = parseQuery(b.byteLength ? native.decode(b, 'utf-8', false, true, 0, false) : ''); return d; } const m = /^multipart\/form-data.*boundary="?([^";]+)/i.exec(t), d = m && readMultipart(b, m[1]); if (!d) throw new TypeError('this is no form'); return d; },
 };
 const readBody = async (x) => { const b = x.o$b, box = (b) => ({ __proto__: null, b }); if (!b) return box(new Uint8Array(0)); if (x.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); b.used = true; if (b.stream) { if (b.bytes) { b.stream.getReader(); b.stream.o$used = true; return box(b.bytes); } return gather(b.stream); } return box(b.bytes); };
-const copyBody = (x) => { const b = x.o$b; if (!b) return null; if (x.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); if (b.bytes) return { bytes: b.bytes }; const [p, q] = teeStream(b.stream, true); b.stream = p; return { stream: q }; };
+const copyBody = (x) => { const b = x.o$b; if (!b) return null; if (x.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); if (b.bytes) return { bytes: b.bytes, from: b.from }; const [p, q] = teeStream(b.stream, true); b.stream = p; return { stream: q }; };
 
 class Request {
   constructor(x, o = undefined) {
@@ -160,6 +163,7 @@ const fetch = function fetch(x, o = undefined) {
     if (r.o$integrity && j.type !== 'opaque' && !isWhole(r.o$integrity, b ?? new ArrayBuffer(0))) { lost('this is not the file that was meant'); return; }
     over = true; const a = madeResponse(j, r.o$method === 'HEAD' ? null : b);
     if (j.more && a.o$b) a.o$b = { stream: new ReadableStream({ start(c) { flow = c; if (b?.byteLength) c.enqueue(new Uint8Array(b)); }, cancel() { flow = null; letGo(id); } }) };
+    if (a.o$b) a.o$b.from = s;
     p.yes(a);
   };
   if (/^blob:/i.test(r.o$url) && r.o$method !== 'GET') return Promise.reject(new TypeError('Failed to fetch: this can only be read'));
@@ -234,7 +238,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     };
     if (near) later(() => done({ ...near }, near.body)); else this.o$id = send(o, b?.bytes, done);
   }
-  o$end(how) { if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$s = 4; this.o$sent = false; this.o$failed = true; this.o$j = this.o$b = null; this.o$out = undefined; const n = this.o$n; fire(this, 'readystatechange'); if (n !== this.o$n) return; if (!this.o$upDone) { this.o$upDone = true; if (this.o$listens) { fire(this.o$up, how, {}, ProgressEvent); if (n === this.o$n) fire(this.o$up, 'loadend', {}, ProgressEvent); if (n !== this.o$n) return; } } fire(this, how, {}, ProgressEvent); if (n === this.o$n) fire(this, 'loadend', {}, ProgressEvent); }
+  o$end(how) { if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$s = 4; this.o$sent = false; this.o$failed = true; this.o$j = this.o$b = null; this.o$out = undefined; const n = this.o$n; fire(this, 'readystatechange'); if (n !== this.o$n) return; if (!this.o$upDone) { this.o$upDone = true; if (this.o$listens) { fire(this.o$up, how, {}, ProgressEvent); fire(this.o$up, 'loadend', {}, ProgressEvent); } } const m = this.o$n; fire(this, how, {}, ProgressEvent); if (m === this.o$n) fire(this, 'loadend', {}, ProgressEvent); }
   abort() { if ((this.o$s === 1 && this.o$sent) || this.o$s === 2 || this.o$s === 3) this.o$end('abort'); if (this.o$s === 4) { this.o$s = 0; this.o$j = this.o$b = null; } }
   get status() { return this.o$j?.status ?? 0; } get statusText() { return this.o$j ? this.o$j.reason ?? REASONS[this.status] ?? '' : ''; } get responseURL() { return (this.o$j?.url ?? '').replace(/#.*$/, ''); }
   getResponseHeader(k) { need(arguments, 1, 'getResponseHeader'); k = lower(str(k)); const l = (this.o$j?.head ?? []).filter((h) => lower(h[0]) === k); return l.length ? l.map((h) => h[1]).join(', ') : null; }
@@ -249,10 +253,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     this.o$set = set || 'utf-8'; return textBy(b, set || 'utf-8');
   }
   get responseText() { if (this.o$kind !== '' && this.o$kind !== 'text') fail('InvalidStateError', 'the answer is no text'); if (this.o$s < 3) return ''; return this.o$out ??= this.o$text(); }
-  get responseXML() { if (this.o$kind !== '' && this.o$kind !== 'document') fail('InvalidStateError', 'the answer is no document'); if (this.o$s !== 4 || !this.o$b) return null; if (this.o$xml && this.o$xml[0] === this.o$b) return this.o$xml[1]; const t = this.o$kindOf().type, isHtml = t === 'text/html'; let d = null; if (isHtml ? this.o$kind === 'document' : isXml(t)) { d = parseDocument(this.o$text(), isHtml ? t : 'application/xml'); d.o$set = setName(this.o$set); if (!isHtml && d.documentElement?.o$q === 'parsererror') d = null; else d.o$url = this.responseURL; } this.o$xml = [this.o$b, d]; return d; }
+  get responseXML() { if (this.o$kind !== '' && this.o$kind !== 'document') fail('InvalidStateError', 'the answer is no document'); if (this.o$s !== 4 || !this.o$b) return null; if (this.o$xml && this.o$xml[0] === this.o$b) return this.o$xml[1]; const t = this.o$kindOf().type, isHtml = t === 'text/html'; let d = null; if (isHtml ? this.o$kind === 'document' : isXml(t)) { d = parseDocument(this.o$text(), isHtml ? t : 'application/xml'); d.o$set = setName(this.o$set); if (!isHtml && d.documentElement?.o$q === 'parsererror') d = null; else { d.o$url = this.responseURL; const t = RealDate.parse(this.getResponseHeader('last-modified') ?? ''); if (t === t) d.o$since = t; } } this.o$xml = [this.o$b, d]; return d; }
   get response() {
     if (this.o$kind === '' || this.o$kind === 'text') return this.responseText; if (this.o$s !== 4 || !this.o$b) return null; if (this.o$kind === 'document') return this.responseXML; if (this.o$out !== undefined) return this.o$out;
-    switch (this.o$kind) { case 'arraybuffer': return this.o$out = this.o$b.slice().buffer; case 'blob': return this.o$out = new Blob([this.o$b], { type: this.o$type() }); case 'json': try { return this.o$out = parseJson(textFrom(this.o$b)); } catch { return this.o$out = null; } }
+    switch (this.o$kind) { case 'arraybuffer': return this.o$out = this.o$b.slice().buffer; case 'blob': return this.o$out = new Blob([this.o$b], { type: this.o$mime === null && !mimeOfAll(this.getResponseHeader('content-type')) ? 'text/xml' : this.o$type() }); case 'json': try { return this.o$out = parseJson(textFrom(this.o$b)); } catch { return this.o$out = null; } }
     return null;
   }
 }

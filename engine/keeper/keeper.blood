@@ -989,6 +989,11 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
     let l = owl.keeper.load.begin(ask, end)
     // None or one, as in `pages`.
     let new: Vec<Page> = []
+    // None or one: the process of the page that comes. It begins while the request is on its way, as making the world of a page takes longer
+    // than many answers. It is told nothing until the page is here, so it fits whatever comes, but for the card: that belongs to one website.
+    let ready: Vec<owl.keeper.child.Child> = []
+    let card = ""
+    let asked = false
     let why = ""
     loop {
         owl.keeper.wire.Flow.heard()
@@ -1004,7 +1009,11 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
                         why = "no page came from there but a file to download (${owl.keeper.rules.cut(owl.keeper.rules.first(l.got.head, "content-type") ?? "", 60)}), which is not possible here"
                         break
                     }
-                    let child = owl.keeper.child.start(k.o.program, with_card(k.card_name(owl.keeper.load.owner(l.ask.at, l.got.local), false))) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                    let name = k.card_name(owl.keeper.load.owner(l.ask.at, l.got.local), false)
+                    if name != card { for c in mut ready { let _ = c.stop(false) }; ready.clear() }
+                    let child = if (try ready.pop()).ok() is .Some(c) { c } else {
+                        owl.keeper.child.start(k.o.program, with_card(name)) catch { owl.keeper.child.NotStarted { why: w } => { why = "the page process did not start: $w"; break } }
+                    }
                     let at = l.ask.at.clone()
                     let hints = owl.keeper.hints.start(at, owl.keeper.rules.all(l.got.head, "content-security-policy"))
                     new.push(Page { child, at, status: l.got.status, local: l.got.local, policy: owl.keeper.rules.first(l.got.head, "referrer-policy") ?? "", hints })
@@ -1033,9 +1042,20 @@ priv fn Keeper.fetch_page(mut k: Keeper, move ask: owl.keeper.load.Ask, end: u64
         let now = std.sys.Clock.now()
         if now >= end { why = l.late(); break }
         if k.post.is_stopped() { why = STOPPED; break }
+        if !asked {
+            // The request has gone out.
+            asked = true
+            if new.len() == 0 {
+                card = k.card_name(owl.keeper.load.owner(l.ask.at, is_number(l.ask.at.u.host)), false)
+                // When it does not start, it is tried again with the answer, and then the agent is told.
+                if (try owl.keeper.child.start(k.o.program, with_card(card))).ok() is .Some(c) { ready.push(c) }
+            }
+        }
         if !again { owl.keeper.child.wait(.None, owl.keeper.wire.Flow.bell(), k.post.ear(), (end - now) / 1_000_000 + 1) }
     }
     l.stop()
+    // No page came: a file, an error, or nothing.
+    for c in mut ready { let _ = c.stop(false) }
     if why != "." || new.len() == 0 {
         if new.len() > 0 { let _ = end_page(mut new[0], false) }
         fail Failed { text: "Cannot open ${owl.keeper.rules.cut(l.ask.at.href(), 300)}: ${if why == "." { "nothing came" } else { why }}${if k.o.no_local && why.contains("local network") { " (--no-local)" } else { "" }}" }

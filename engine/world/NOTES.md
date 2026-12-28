@@ -169,7 +169,7 @@ JavaScriptCore ends everything on the stack, our own code too, and runs no `fina
 - Custom elements hear what is meant for them from a row of their own for each element (`react` in `nodes.js`), as the standard has it. One row for all gives another order as soon as one call leads to the next.
 - A window of its own (`open`, `target=_blank`, an unknown name) goes to the keeper as `move` with `new`, and only within 5 s after the agent did something, once for each time. What a page opens by itself is left out, with a line in its log.
 - JavaScriptCore can map our code from a file (`memoryMappedFromASCIIFile`), but an empty page then takes 10.5 MB instead of 10.35. Leaving out comments when building saves 0.08 MB.
-- `document.write` runs scripts at once, as soon as all elements of what was written have their ends. What is still open waits for the next text or the end of the script.
+- `document.write` runs scripts at once, as soon as all elements of what was written have their ends. What is still open waits for the next text or the end of the script. In `<head>` the first thing that does not belong there ends the head and begins the body, as a parser does; what the page still has for its head goes there, too (`place` in `js/build.js`). An element that one script leaves open is closed at the end of that script, unlike in Chrome.
 - What a page writes must never look like what this program writes: `[12 button`, or lines such as `(owl-engine: `. `honest` in `agent.js` looks through everything that shows nothing, by its kind in Unicode and not by a list.
 - The slowest things were ours, not the pages': `document.styleSheets` and `getComputedStyle` walked the whole page on each call. Measure with `OWL_WORLD_SAMPLE` first.
 - Each collection of garbage visits the whole heap when the JIT is off, and pages like those of news made 35 of them. How often it runs (`miniVMHeapGrowthFactor`) is the choice between memory and time.
@@ -192,7 +192,7 @@ page is calm, or packs itself for a picture, all of it is given back.
 - A picture without `width` and `height`, down to three windows from the top, is asked for as `for: "size"`: `../keeper/size.blood` reads PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and
   SVG until it knows both numbers, 256 KB at most, and breaks the load off. The page is told these two and nothing else, and only of what `<img>` could have shown it. No `load` comes from it.
   Nobody waits: until then it is 0, as in a browser that still loads. 200 for one page. Pictures in `data:` are not measured.
-- Not there yet: pieces of a text (`Range` gives the element around it).
+- `Range` has the frames of its elements and of all its letters (`rangeFrames` in `js/ranges.js`), also the place between two letters. Unlike Chrome: an inline element gives one frame for each line, not one for each text in it; and a place behind a space that a line swallows is there.
 - Frames of the same website are measured, too, each from the first question about something in it, 24 for one page. Their window is as large as the frame, so `@media`, `vw` and `innerWidth` there are those of the frame.
 - Of 20 recorded pages 8 never ask. Work: NPR 0.9 s in 572 rounds, Stripe 0.44 s in 74, GitHub 0.1 s in 3, all others less. Together 1,013 -> 1,058 MB and 17.0 -> 19.1 s
   of processor time, of which a part is Stripe's canvas, which is as large as it should be now.

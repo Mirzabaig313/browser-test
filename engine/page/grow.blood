@@ -23,7 +23,7 @@ pub struct Grower {
     /// The numbers of the open elements in our tree, the innermost last. The first is the node that all of this goes into.
     up: Vec<u32>
     /// Their children go into the node that JavaScript names next.
-    asks: bool = false
+    pub asks: bool = false
     /// Ids that came without JavaScript, for the names on the window.
     pub ids: Vec<u32> = []
     /// Our atom for each name of the parser.

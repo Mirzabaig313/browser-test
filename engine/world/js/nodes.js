@@ -238,7 +238,15 @@ class HTMLCollection {
   namedItem(k) { need(arguments, 1, 'namedItem'); k = str(k); return k === '' ? null : this.o$list().find((e) => attr(e, 'id') === k || (e.o$u === HTML && attr(e, 'name') === k)) ?? null; }
   o$list() { return this.o$get(); }
 }
-for (const C of [NodeList, HTMLCollection]) for (const k of C === NodeList ? ['keys', 'values', 'entries', Symbol.iterator] : [Symbol.iterator]) define(C.prototype, k, { value: Array.prototype[k], writable: true, configurable: true, enumerable: typeof k === 'string' });
+/** `document.all`: `item` takes a number or a name. */
+class HTMLAllCollection {
+  constructor() { illegal(); }
+  get length() { return this.o$list().length; }
+  item(k = undefined) { if (k === undefined) return null; k = str(k); return isIndex(k) ? this.o$list()[k] ?? null : this.namedItem(k); }
+  namedItem(k) { need(arguments, 1, 'namedItem'); k = str(k); return (k && this.o$named(k)) || null; }
+  o$list() { return this.o$get(); }
+}
+for (const C of [NodeList, HTMLCollection, HTMLAllCollection]) for (const k of C === NodeList ? ['keys', 'values', 'entries', Symbol.iterator] : [Symbol.iterator]) define(C.prototype, k, { value: Array.prototype[k], writable: true, configurable: true, enumerable: typeof k === 'string' });
 const isIndex = (k) => { const c = k.charCodeAt(0); return c >= 48 && c <= 57 && (k.length === 1 || (c !== 48 && /^\d+$/.test(k) && +k < 4294967295)); };
 /** Whether an element of the list has this name, which cannot be written over. */
 const byName = (t, k) => typeof k === 'string' && k !== '' && t.o$named !== undefined && !k.startsWith('o$') && !own.call(t, k) && !(k in t) && !!t.o$named(k);
@@ -1288,5 +1296,5 @@ class CustomElementRegistry {
 /** All elements below a node, also those in shadow roots, that can be custom ones. */
 const everywhere = (top) => { const out = []; const go = (t) => { for (let i = t; i > 0; i = afterAt(i, t)) { const n = objects[i], w = Tw[i]; if ((w & 15) !== 1 || (n === undefined && !(w & CAN_BE_CUSTOM))) continue; if (nodeAt(i) !== top) out.push(nodeAt(i)); const s = n?.o$x?.shadow; if (s) for (let c = Tf[s.o$i]; c > 0; c = Tn[c]) go(c); } }; go(numberOf(top)); return out; };
 
-for (const C of [Node, NodeList, HTMLCollection, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, Attr, NamedNodeMap, Element, DocumentFragment, DocumentType, DOMTokenList, ShadowRoot, MutationObserver, MutationRecord, CustomElementRegistry]) expose(C);
+for (const C of [Node, NodeList, HTMLCollection, HTMLAllCollection, CharacterData, Text, CDATASection, ProcessingInstruction, Comment, Attr, NamedNodeMap, Element, DocumentFragment, DocumentType, DOMTokenList, ShadowRoot, MutationObserver, MutationRecord, CustomElementRegistry]) expose(C);
 define(Node.prototype, 'toJSON', { enumerable: false });

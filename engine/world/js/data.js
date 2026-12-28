@@ -42,15 +42,16 @@ const pairs = (C, list) => {
   define(C.prototype, Symbol.iterator, { value: C.prototype.entries, writable: true, configurable: true });
   define(C.prototype, 'forEach', { value: function forEach(f, that) { callable(f, 'the argument of forEach'); for (let i = 0; i < list(this).length; i++) { const e = list(this)[i]; f.call(that, e[1], e[0], this); } }, writable: true, enumerable: true, configurable: true });
 };
-const pairsFrom = (init, what) => {
+/** `key` and `value` make of each what the interface takes, one after the other as the standard says: a Proxy can see the order. */
+const pairsFrom = (init, what, key = usv, value = usv) => {
   const it = init[Symbol.iterator];
-  if (it !== undefined && it !== null) return [...{ [Symbol.iterator]: () => it.call(init) }].map((p) => { if (!isObject(p)) throw new TypeError(`${what} needs pairs`); const l = [...p]; if (l.length !== 2) throw new TypeError(`${what} needs pairs`); return l; });
-  const out = []; for (const k of Reflect.ownKeys(init)) if (Object.getOwnPropertyDescriptor(init, k)?.enumerable) { if (typeof k === 'symbol') throw new TypeError('a symbol is no name'); out.push([k, init[k]]); } return out;
+  if (it !== undefined && it !== null) return [...{ [Symbol.iterator]: () => it.call(init) }].map((p) => { if (!isObject(p)) throw new TypeError(`${what} needs pairs`); const l = [...p]; if (l.length !== 2) throw new TypeError(`${what} needs pairs`); return [key(l[0]), value(l[1])]; });
+  const out = []; for (const k of Reflect.ownKeys(init)) if (Object.getOwnPropertyDescriptor(init, k)?.enumerable) { if (typeof k === 'symbol') throw new TypeError('a symbol is no name'); const n = key(k); out.push([n, value(init[k])]); } return out;
 };
 class URLSearchParams {
   constructor(init = '') {
     this.o$url = null;
-    if (isObject(init)) { const l = pairsFrom(init, 'URLSearchParams').map(([k, v]) => [usv(k), usv(v)]); this.o$list = init[Symbol.iterator] ? l : [...new Map(l)]; }
+    if (isObject(init)) { const l = pairsFrom(init, 'URLSearchParams'); this.o$list = init[Symbol.iterator] ? l : [...new Map(l)]; }
     else { init = usv(init); this.o$list = parseQuery(init[0] === '?' ? init.slice(1) : init); }
   }
   o$tell() { if (this.o$url) this.o$url.o$p = native.urlSet(this.o$url.o$p[0], 'search', this.toString()); }
@@ -157,7 +158,44 @@ class FileReader extends EventTarget {
 }
 constants(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
 handlers(FileReader.prototype, ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend']);
-for (const C of [Blob, File, FileList, FileReader]) expose(C); branded(Blob, 'o$b'); branded(File, 'o$n'); branded(FileReader, 'o$n'); branded(FileList, 'o$l');
+
+/** What is dragged or pasted. Scripts make one to put files into a field, or to try what they do with a drop. */
+class DataTransferItem {
+  constructor() { illegal(); }
+  get kind() { return typeof this.o$v === 'string' ? 'string' : 'file'; } get type() { return this.o$t; }
+  getAsString(f) { need(arguments, 1, 'getAsString'); if (f !== null) callable(f, 'the argument of getAsString'); if (f && this.o$in && this.kind === 'string') { const s = this.o$v; later(() => guard(f, undefined, s)); } }
+  getAsFile() { return this.o$in && this.kind === 'file' ? this.o$v : null; }
+}
+class DataTransferItemList {
+  constructor() { illegal(); }
+  get length() { return this.o$l.length; }
+  add(x, type = undefined) {
+    need(arguments, 1, 'add'); if (x instanceof File) return this.o$put(x, lower(x.type)); need(arguments, 2, 'add'); x = str(x); type = lower(str(type));
+    if (this.o$l.some((i) => i.kind === 'string' && i.o$t === type)) fail('NotSupportedError', `there is text of the kind "${type}" already`); return this.o$put(x, type);
+  }
+  remove(i) { need(arguments, 1, 'remove'); this.o$out(this.o$l[u32(i)]); }
+  clear() { for (const x of [...this.o$l]) this.o$out(x); }
+  o$put(v, type) { const x = bare(DataTransferItem); x.o$v = v; x.o$t = type; x.o$in = true; this.o$l.push(x); this.o$number(); return x; }
+  o$out(x) { if (!x) return; x.o$in = false; this.o$l.splice(this.o$l.indexOf(x), 1); this.o$number(); }
+  /** The numbers as properties, as far as there are items. */
+  o$number() { const n = this.o$l.length; for (let i = 0; i < n; i++) define(this, i, { value: this.o$l[i], enumerable: true, configurable: true }); for (let i = n; own.call(this, i); i++) delete this[i]; }
+}
+define(DataTransferItemList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+const kindOfData = (k) => { k = lower(str(k)); return k === 'text' ? 'text/plain' : k === 'url' ? 'text/uri-list' : k; };
+class DataTransfer {
+  constructor() { this.o$items = bare(DataTransferItemList); this.o$items.o$l = []; this.o$drop = this.o$may = 'none'; this.o$files = null; }
+  get dropEffect() { return this.o$drop; } set dropEffect(v) { v = str(v); if (['none', 'copy', 'link', 'move'].includes(v)) this.o$drop = v; }
+  get effectAllowed() { return this.o$may; } set effectAllowed(v) { v = str(v); if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v)) this.o$may = v; }
+  get items() { return this.o$items; }
+  get types() { const l = this.o$items.o$l, out = l.filter((x) => x.kind === 'string').map((x) => x.o$t); if (out.length < l.length) out.push('Files'); return Object.freeze(out); }
+  get files() { const l = this.o$items.o$l.filter((x) => x.kind === 'file').map((x) => x.o$v), old = this.o$files; return old && old.length === l.length && l.every((f, i) => f === old.o$l[i]) ? old : this.o$files = fileList(l); }
+  o$find(k) { return this.o$items.o$l.find((x) => x.kind === 'string' && x.o$t === k); }
+  getData(k) { need(arguments, 1, 'getData'); const url = lower(str(k)) === 'url', s = this.o$find(kindOfData(k))?.o$v ?? ''; return url ? s.split(/\r?\n/).find((x) => x && x[0] !== '#') ?? '' : s; }
+  setData(k, v) { need(arguments, 2, 'setData'); k = kindOfData(k); v = str(v); this.o$items.o$out(this.o$find(k)); this.o$items.o$put(v, k); }
+  clearData(k = undefined) { if (k !== undefined) { this.o$items.o$out(this.o$find(kindOfData(k))); return; } for (const x of [...this.o$items.o$l]) if (x.kind === 'string') this.o$items.o$out(x); }
+  setDragImage() { need(arguments, 3, 'setDragImage'); }
+}
+for (const C of [Blob, File, FileList, FileReader]) expose(C); if (!host) for (const C of [DataTransferItem, DataTransferItemList, DataTransfer]) expose(C); branded(Blob, 'o$b'); branded(File, 'o$n'); branded(FileReader, 'o$n'); branded(FileList, 'o$l');
 
 class FormData {
   constructor(f = undefined, b = null) {

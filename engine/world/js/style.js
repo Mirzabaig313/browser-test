@@ -383,7 +383,7 @@ class MediaQueryList extends EventTarget {
   addListener(f) { if (f) this.addEventListener('change', f); }
   removeListener(f) { if (f) this.removeEventListener('change', f); }
 }
-handlers(MediaQueryList.prototype, ['change']);
+handlers(MediaQueryList.prototype, ['change'], (m) => { if (m?.o$q !== undefined) heardQueries.add(m); return m; });
 expose(MediaQueryList);
 const matchMedia = function matchMedia(q) { need(arguments, 1, 'matchMedia'); const m = bare(MediaQueryList); m.o$e = null; m.o$q = strip(str(q)); m.o$was = m.matches; if (someQueries.size > 2000) for (const r of someQueries) if (!r.deref()) someQueries.delete(r); someQueries.add(new WeakRef(m)); return m; };
 /** Tells the scripts of this world that the window or the screen is another one. */
