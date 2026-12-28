@@ -65,8 +65,8 @@ jobs:
           python3 - <<'P' >> "$GITHUB_OUTPUT"
           import json, os, sys
           known = ["owl-engine", "playwright-shell", "lightpanda", "blood", "moli", "obscura"]; mac = os.environ["SYSTEM"] == "mac"
-          take = os.environ["BROWSERS"].split() or [b for b in known if mac or b != "owl-engine"]
-          if set(take) - set(known) or not mac and "owl-engine" in take: sys.exit("browsers: only " + " ".join(known) + "; owl-engine only on a mac")
+          take = os.environ["BROWSERS"].split() or known
+          if set(take) - set(known): sys.exit("browsers: only " + " ".join(known))
           # GitHub has few Macs: the slow browsers in two parts, the others in one.
           parts = lambda b: 4 if not mac else 2 if b in ("owl-engine", "lightpanda", "obscura") else 1
           print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts(b)} for p in (1, 2, 3, 4) for b in take if p <= parts(b)]))
@@ -78,7 +78,7 @@ jobs:
   engine:
     needs: plan
     if: ${{ needs.plan.outputs.engine == 'yes' }}
-    runs-on: ${{ inputs.mac }}
+    runs-on: ${{ inputs.system == 'linux' && 'ubuntu-24.04' || inputs.mac }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

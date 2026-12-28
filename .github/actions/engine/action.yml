@@ -1,4 +1,4 @@
-# Builds the engine in engine/ on a Mac of GitHub, in exact versions with checksums. The programs are in engine-out/ and engine-out/test/.
+# Builds the engine in engine/ on a Mac or a Linux computer of GitHub, in exact versions with checksums. The programs are in engine-out/ and engine-out/test/.
 name: Build the engine
 inputs:
   patch:
@@ -15,16 +15,10 @@ runs:
       run: printf %s "$PATCH" | base64 -d | gunzip > "$RUNNER_TEMP/try.patch"; git apply --stat "$RUNNER_TEMP/try.patch" | tail -40; git apply --include='engine/*' "$RUNNER_TEMP/try.patch"
     - name: Blood 0.0.23
       shell: bash
-      run: |
-        curl -fsSL --retry 4 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz
-        echo "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c -
-        to="$HOME/.blood/toolchains/v0.0.23"; mkdir -p "$to" "$HOME/.blood/bin" "$RUNNER_TEMP/blood"
-        tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
-        from=$(dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)"); cp -R "$from/" "$to/"
-        ln -s ../toolchains/v0.0.23/blood "$HOME/.blood/bin/blood"; echo "$HOME/.blood/bin" >> "$GITHUB_PATH"; "$HOME/.blood/bin/blood" --version
+      run: bash engine/checks/blood.sh
     - name: Rust 1.101.0
       shell: bash
-      run: rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0; rustc --version; sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu
+      run: rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0; rustc --version; uname -a
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -34,19 +28,7 @@ runs:
         restore-keys: engine-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('engine/*/Cargo.lock', 'engine/looks/letters/Cargo.lock') }}-
     - name: Build
       shell: bash
-      run: |
-        set -e
-        out="$PWD/engine-out"; T="$PWD/engine-target"; mkdir -p "$out/test" "$T"; cd engine
-        export MACOSX_DEPLOYMENT_TARGET=15.0
-        say() { echo "== $1: $((SECONDS)) s"; }
-        TARGET="$T/letters" sh looks/build.sh; say letters
-        CARGO_TARGET_DIR="$T/wire-test" sh keeper/build.sh "$out/test" test; say "keeper for tests"
-        CARGO_TARGET_DIR="$T/wire" sh keeper/build.sh "$out"; say keeper
-        python3 page/build.py "$out/owl-world"; say page
-        cargo build --release --lib --locked --manifest-path stage/Cargo.toml --target-dir "$T/stage"; say stage
-        cp "$T/stage/release/libowl_stage.dylib" "$out/"; strip -x "$out/libowl_stage.dylib"; codesign -f -s - "$out/libowl_stage.dylib"
-        rm -rf "$out/src" "$out/test/src"; ln -s ../owl-world "$out/test/owl-world"; ln -s ../libowl_stage.dylib "$out/test/libowl_stage.dylib"
-        ls -la "$out" "$out/test"
+      run: bash engine/checks/build.sh "$PWD/engine-out" "$PWD/engine-target"
     - name: It reads a page
       shell: bash
       run: |

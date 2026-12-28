@@ -1,4 +1,4 @@
-# Builds the engine in engine/ and runs its own checks on Macs of GitHub, which are free for public repositories. It changes nothing in
+# Builds the engine in engine/ and runs its own checks on Macs or Linux computers of GitHub, which are free for public repositories. It changes nothing in
 # the repository and needs no secrets. A change can be tried without being committed: it is given as `patch`.
 name: Engine
 
@@ -14,16 +14,16 @@ on:
         default: ''
         type: string
       mac:
-        description: System of the Mac
+        description: The computer. Linux has more free ones than there are Macs, but the engine is only being brought there
         default: macos-15
         type: choice
-        options: [macos-15, macos-26]
+        options: [macos-15, macos-26, ubuntu-24.04]
       patch:
         description: A change to engine/ that is only tried here (git diff, gzip, base64)
         default: ''
         type: string
 
-run-name: "Engine: ${{ inputs.note || 'all checks' }}"
+run-name: "Engine${{ inputs.mac == 'ubuntu-24.04' && ' on Linux' || '' }}: ${{ inputs.note || 'all checks' }}"
 
 permissions:
   contents: read
@@ -86,11 +86,7 @@ jobs:
         run: |
           echo "name=checks-$(printf %s "$GROUP" | tr -c 'a-z0-9.-' _)" >> "$GITHUB_OUTPUT"
           case "$GROUP" in unit*|sites*|drawn*)
-            curl -fsSL --retry 4 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz
-            echo "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c -
-            mkdir -p "$HOME/.blood/toolchains/v0.0.23" "$HOME/.blood/bin" "$RUNNER_TEMP/blood"; tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
-            cp -R "$(dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)")/" "$HOME/.blood/toolchains/v0.0.23/"
-            ln -s ../toolchains/v0.0.23/blood "$HOME/.blood/bin/blood"; echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+            bash engine/checks/blood.sh
             rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0;; esac
           case "$GROUP" in web*)
             node fetch.mjs lightpanda; echo "LIGHTPANDA=$(node -e 'import("./fetch.mjs").then(f => console.log(f.where("lightpanda")))')" >> "$GITHUB_ENV";; esac
