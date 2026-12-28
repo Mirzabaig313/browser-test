@@ -11,7 +11,7 @@ fn page(sheet: str, parts: [(u32, str, str, str)]) -> looks.lay.Page {
     let last: Vec<u32> = [body]
     for x in parts {
         let is_math = x.1.starts_with("m-")
-        let n = if is_math { t.element(.Math, std.text.from_utf8_lossy(std.bytes.of_str(x.1).view_of()[2..x.1.len])) } else { t.element(.Html, x.1) }
+        let n = if is_math { t.element(.Math, std.text.from_utf8_lossy(std.bytes.of_str(x.1).view_of()[2..x.1.len])) } else if x.1.starts_with("s-") { t.element(.Svg, std.text.from_utf8_lossy(std.bytes.of_str(x.1).view_of()[2..x.1.len])) } else { t.element(.Html, x.1) }
         if is_math && x.2 == "block" { t.set_attr(n, "display", x.2) }
         if x.2.len > 0 { t.set_attr(n, "class", x.2) }
         // Lists stand open here and show three options.
@@ -761,5 +761,41 @@ test "the side of a picture that follows from the other one is cut to 64ths" {
         let p = page("svg{display:block;width:200px;aspect-ratio:3/2}", [(0, "svg", "", ""), (0, "svg", "", ""), (0, "svg", "", ""), (0, "div", "", "")])
         // Three times 133.328, not a third of 400.
         assert place(mut p, 3) == "0 399 800 0"
+    }
+}
+
+test "a piece of a page in a drawing" {
+    provide { looks.letters.Letters } {
+        let p = page("svg{display:block;width:400px;height:200px}.a{width:50px;height:20px}", [(0, "s-svg", "", ""), (1, "s-g", "", ""), (2, "s-foreignObject", "", ""), (3, "div", "a", ""), (3, "div", "", "")])
+        for x in [("viewBox", "0 0 200 100", 0u64), ("transform", "translate(10,0)", 1), ("x", "5", 2), ("y", "6", 2), ("width", "80", 2), ("height", "40", 2)] {
+            let n = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+            for _ in 0u64..x.2 { n = p.t.node(n).first }
+            p.t.set_attr(n, x.0, x.1)
+        }
+        assert place(mut p, 2) == "30 12 160 80"
+        assert place(mut p, 3) == "30 12 100 40"
+        assert place(mut p, 4) == "30 52 160 0"
+    }
+}
+
+test "boxes with depth: nearer ones look larger, turned ones narrower" {
+    provide { looks.letters.Letters } {
+        let p = page("div{height:100px;width:200px}.e{perspective:100px}.z{transform:translateZ(50px)}.y{transform:rotateY(60deg)}.p{transform:perspective(100px) translate3d(0,0,-100px)}", [(0, "div", "e", ""), (1, "div", "z", ""), (0, "div", "y", ""), (0, "div", "p", "")])
+        assert place(mut p, 1) == "-100 -50 400 200"
+        assert place(mut p, 3) == "50 225 100 50"
+    }
+}
+
+test "a card that is turned with all that stands in it" {
+    provide { looks.letters.Letters } {
+        let p = page("div{height:100px;width:200px}.c{transform-style:preserve-3d;transform:rotateY(180deg)}.b{transform:rotateY(180deg) translateX(10px)}.f{transform:translateX(10px)}.n{transform:rotateX(90deg);transform-style:preserve-3d}.t{transform:rotateX(-90deg)}", [(0, "div", "c", ""), (1, "div", "b", ""), (1, "div", "f", ""), (0, "div", "n", ""), (1, "div", "t", "")])
+        assert place(mut p, 1).contains("0 200 100") && !place(mut p, 1).starts_with("-")
+        assert place(mut p, 2).starts_with("-10 100 ") || place(mut p, 2).starts_with("-9 ")
+        assert place(mut p, 4).contains(" 200 ")
+        // The middle of the turn lies behind the page: turned to its side, the box stands 50 points to the right.
+        let q = page("div{height:100px;width:200px;transform:rotateY(90deg);transform-origin:0 0 -50px}", [(0, "div", "", "")])
+        assert place(mut q, 0) == "50 0 0 100"
+        let r = page("div{height:100px;width:200px;transform:scale(2);transform-origin:100% 100% 0}", [(0, "div", "", "")])
+        assert place(mut r, 0) == "-200 -100 400 200"
     }
 }

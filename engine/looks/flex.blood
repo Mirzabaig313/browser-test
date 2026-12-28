@@ -211,6 +211,12 @@ fn Page.field_least(mut p: Page, b: u32, edges: f32) -> f32 needs { looks.letter
     std.f32.from_bits(x.data) + edges
 }
 
+/// The least width of a slider, by the same rule.
+fn Page.slider_least(p: Page, b: u32, edges: f32) -> f32 {
+    let look = p.boxes[b.to_u64()].look
+    if p.s.kept.is_share(p.own_of(look).width) { edges } else { 129.0 * p.text_of(look).zoom + edges }
+}
+
 /// The least size of an item along the line when its style says `auto`: its content, but no more than it asks for.
 fn Page.least_of(mut p: Page, b: u32, o: u64, down: bool, said: f32, content: f32, max: f32) -> f32 {
     let clips = p.s.owns[o].over_x != looks.css.VISIBLE && p.s.owns[o].over_x != looks.css.CLIP
@@ -318,7 +324,9 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let min = p.s.owns[e].min_w
             if min.unit == .Auto {
                 if p.s.owns[e].shrink > 0.0 || i.base < i.max {
-                    let content = if x.kind == .Picture { p.picture_least(at, tall, false) } else if is_picture { p.picture_size(at, Room { h: tall, whole_w: w, whole_h: h }, w).0 } else if x.kind == .Flex && x.data != 0 { p.field_least(at, iw) } else { p.wants(at).0 }
+                    let content = if x.kind == .Picture { p.picture_least(at, tall, false) } else if x.kind == .Mark && (x.data == SLIDER || x.data == HOLLOW) { p.slider_least(at, iw) } else if is_picture { p.picture_size(at, Room { h: tall, whole_w: w, whole_h: h }, w).0 } else if x.kind == .Flex && x.data != 0 { p.field_least(at, iw) } else { p.wants(at).0 }
+                    // One that failed keeps the width that is said.
+                    if x.kind == .Picture && said >= 0.0 && p.views[x.data.to_u64()].failed { content = said }
                     // A height that is known and a shape give the least width too.
                     if !is_picture && ratio > 0.0 && tall >= 0.0 { content = std.f32.max(content, p.by_ratio_w(at, tall, w)) }
                     i.min = p.least_of(at, e, false, said, content, i.max)

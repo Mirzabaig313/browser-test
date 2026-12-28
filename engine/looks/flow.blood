@@ -252,7 +252,8 @@ fn Page.outer_wants(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Let
         // Stretched in a row of a height that is known, its width follows from that height.
         let high = if x.kind == .Picture && p.s.owns[o].height.unit == .Auto && p.picture_ratio(b) > 0.0 { p.tall_in_row(b) } else { OPEN }
         let v = p.hold_w(b, p.picture_size(b, Room { h: high, whole_h: p.known_height(b) }, OPEN).0, OPEN, extra)
-        // A share of a width that hangs on this one counts for nothing.
+        // A share of a width that hangs on this one counts for nothing. The browsers don't count one that failed as a picture here.
+        if x.kind == .Picture && p.views[x.data.to_u64()].failed && w.unit != .P && w.unit != .Calc { return (v + m, v + m) }
         return (if w.unit == .P || w.unit == .Calc || max.unit == .P || max.unit == .Calc { m + extra } else { v + m }, v + m)
     }
     if x.kind == .Flex && x.data != 0 && (w.unit == .P || w.unit == .Calc || max.unit == .P || max.unit == .Calc) {
@@ -358,6 +359,19 @@ fn Page.column_gap(p: Page, b: u32) -> f32 {
 // Laying out.
 
 /// Lays out a box that keeps its floating boxes to itself.
+/// Lays out the pieces of a page in a drawing, each in the frame that its element says.
+fn Page.lay_foreign(mut p: Page, b: u32) needs { looks.letters.Letters } {
+    let c = p.boxes[b.to_u64()].first
+    while c != 0 {
+        if p.foreign_way(c) is .Some(way) {
+            p.lay_alone(c, Room { w: way.1, h: way.2, whole_w: way.1, whole_h: way.2 })
+            p.boxes[c.to_u64()].x = 0.0
+            p.boxes[c.to_u64()].y = 0.0
+        }
+        c = p.boxes[c.to_u64()].next
+    }
+}
+
 fn Page.lay_alone(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } { let fl = Floats {}; p.lay(b, q, mut fl, 0.0, 0.0) }
 
 /// How tall a box is at this width if nobody says how tall. Its line is in `answer_line`.
@@ -507,7 +521,7 @@ fn Page.lay(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32) need
         .Flex => p.lay_flex(b, q)
         .Grid => p.lay_grid(b, q)
         .Table => p.lay_table(b, q)
-        _ => { let z = p.picture_size(b, q, OPEN); p.boxes[k].h = z.1; p.boxes[k].over_x = q.w; p.boxes[k].over_y = z.1 }
+        _ => { let z = p.picture_size(b, q, OPEN); p.boxes[k].h = z.1; p.boxes[k].over_x = q.w; p.boxes[k].over_y = z.1; p.boxes[k].room = q; if x.first != 0 { p.lay_foreign(b) } }
     }
     if q.h < 0.0 && p.is_shut(b) { let e = along(p.sides(x.look, q.whole_w)); p.boxes[k].h = p.hold_h(o, if p.s.owns[o].ratio > 0.0 { p.by_ratio_h(b, q.w, q.whole_w) } else { p.s.kept.points(p.s.owns[o].guess_h, 0.0) + e }, q.whole_h, e) }
     // Lines in a box that is shut off do not count for the boxes around it.
@@ -617,8 +631,10 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
         columns = if columns > 0 { std.num.min(columns, n) } else { n }
     }
     let full = w
+    // In old pages a box without a height hands on the one from above; but not a cell, nor what is out of the flow.
+    let passes = p.s.quirks && !me.is_out && p.s.owns[o].display != looks.css.CELL && p.s.owns[o].height.unit == .Auto
     if columns > 1 { w = looks.css.step(std.f32.max((w - gap * (columns - 1).to_f32()) / columns.to_f32(), 0.0)) }
-    let inner_h = if q.h >= 0.0 && !q.loose { std.f32.max(q.h - along(s), 0.0) } else if p.s.owns[o].ratio > 0.0 { std.f32.max(p.hold_h(o, p.by_ratio_h(b, q.w, q.whole_w), q.whole_h, along(s)) - along(s), 0.0) } else if p.fills(b, q.whole_h, s) > 0.0 { std.f32.max(p.fills(b, q.whole_h, s) - along(s), 0.0) } else if p.s.quirks { q.whole_h } else { OPEN }
+    let inner_h = if q.h >= 0.0 && !q.loose { std.f32.max(q.h - along(s), 0.0) } else if p.s.owns[o].ratio > 0.0 { std.f32.max(p.hold_h(o, p.by_ratio_h(b, q.w, q.whole_w), q.whole_h, along(s)) - along(s), 0.0) } else if p.fills(b, q.whole_h, s) > 0.0 { std.f32.max(p.fills(b, q.whole_h, s) - along(s), 0.0) } else if passes { q.whole_h } else { OPEN }
     let open_top = !me.is_own && top == 0.0
     let open_low = !me.is_own && low == 0.0 && q.h < 0.0
     let top = top
@@ -1027,7 +1043,7 @@ pub fn Page.run(mut p: Page, w: f32, h: f32) needs { looks.letters.Letters } {
 pub fn Page.height(p: Page) -> f32 { let x = p.boxes[p.root.to_u64()]; let s = p.sides(x.look, x.w); x.y + std.f32.max(x.h + s.m[2], x.over_y) }
 
 /// Some styles make a box hold even what is fixed to the window.
-fn Page.holds_all(p: Page, o: u64) -> bool { p.s.owns[o].moves != 0 || p.s.owns[o].shift != 0 || p.s.owns[o].scale != 0 || p.s.owns[o].turn != 0.0 || p.s.owns[o].blur > 0.0 || p.s.owns[o].back_blur > 0.0 || p.s.owns[o].contain & 3 != 0 }
+fn Page.holds_all(p: Page, o: u64) -> bool { p.s.owns[o].eye > 0.0 || p.s.owns[o].solid || p.s.owns[o].moves != 0 || p.s.owns[o].shift != 0 || p.s.owns[o].scale != 0 || p.s.owns[o].turn != 0.0 || p.s.owns[o].blur > 0.0 || p.s.owns[o].back_blur > 0.0 || p.s.owns[o].contain & 3 != 0 }
 
 fn Page.inside_of(p: Page, b: u32) -> Hold {
     let x = p.boxes[b.to_u64()]

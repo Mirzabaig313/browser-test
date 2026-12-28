@@ -490,10 +490,15 @@ fn mix_moves(a: u32, b: u32, t: f32, mut k: Store) -> Option<Val> {
         let kind = if i < m { k.item(a, i) } else { k.item(b, i) }
         if i < n && k.item(b, i) != kind { return mix_matrix(a, b, t, mut k) }
         let w = as_word(kind)
-        if w == 4 { return mix_matrix(a, b, t, mut k) }
+        if w == 4 || w == 8 { return mix_matrix(a, b, t, mut k) }
+        // Around different lines there is no simple way between.
+        if w == 6 && i < m && i < n { for j in 1u64..4 { if k.item(a, i + j) != k.item(b, i + j) { return .None } } }
+        if w == 7 && (i >= m || i >= n) { return .None }
         all.push(kind)
         for j in 1u64..move_size(w) + 1 {
-            let none: Val = match w { 0 => .Len(Len {}), 1 => .Num(1.0), _ => .Num(0.0) }
+            let none: Val = match w { 0 | 5 => .Len(Len {}), 1 | 9 => .Num(1.0), _ => .Num(0.0) }
+            // The line around which it turns is the same all the way.
+            if w == 6 && j < 4 { none = if i < m { k.item(a, i + j) } else { k.item(b, i + j) } }
             let v = if i < m { k.item(a, i + j) } else { none }
             let y = if i < n { k.item(b, i + j) } else { none }
             all.push(if v == y { v } else { mix_one(v, y, t, 0, mut k)? })
@@ -509,6 +514,7 @@ fn parted(k: Store, list: u32) -> Option<[f32; 6]> {
     let i: u64 = 0
     while i < k.get(list).len {
         let w = as_word(k.item(list, i))
+        if w >= DEEP { return .None }
         let v = [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0]
         for j in 0u64..move_size(w) { v[j] = match k.item(list, i + 1 + j) { .Num(x) => x, .Len(l) if l.unit == .Px => l.v, .Len(l) if l.is_zero() => 0.0, _ => return .None } }
         m = m.after(match w {

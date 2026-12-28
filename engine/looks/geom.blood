@@ -57,6 +57,86 @@ pub fn Affine.back(m: Affine) -> Option<Affine> {
     if r.is_sound() { .Some(r) } else { .None }
 }
 
+/// A place with depth: sixteen numbers, column by column.
+@derive(Copy)
+pub struct Solid { pub v: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+
+pub fn Solid.moved(x: f32, y: f32, z: f32) -> Solid { let s = Solid {}; s.v[12] = x; s.v[13] = y; s.v[14] = z; s }
+
+pub fn Solid.of(m: Affine) -> Solid {
+    let s = Solid {}
+    s.v[0] = m.a
+    s.v[1] = m.b
+    s.v[4] = m.c
+    s.v[5] = m.d
+    s.v[12] = m.e
+    s.v[13] = m.f
+    s
+}
+
+/// Around the line from the middle to this point.
+pub fn Solid.turn(x: f32, y: f32, z: f32, degrees: f32) -> Solid {
+    let s = Solid {}
+    let long = std.f32.sqrt(x * x + y * y + z * z)
+    if !(long > 0.0) || !std.f32.is_finite(long) { return s }
+    let (x, y, z) = (x / long, y / long, z / long)
+    let t = Affine.turn(degrees)
+    let (co, si) = (t.a, t.b)
+    let k = 1.0 - co
+    s.v[0] = x * x * k + co
+    s.v[1] = x * y * k + z * si
+    s.v[2] = x * z * k - y * si
+    s.v[4] = x * y * k - z * si
+    s.v[5] = y * y * k + co
+    s.v[6] = y * z * k + x * si
+    s.v[8] = x * z * k + y * si
+    s.v[9] = y * z * k - x * si
+    s.v[10] = z * z * k + co
+    s
+}
+
+/// Seen by an eye that is so far in front of the page.
+pub fn Solid.seen(far: f32) -> Solid { let s = Solid {}; s.v[11] = -1.0 / std.f32.max(far, 1.0); s }
+
+/// First `n`, then `m`.
+pub fn Solid.after(m: Solid, n: Solid) -> Solid {
+    let s = Solid {}
+    for c in 0u64..4 { for r in 0u64..4 {
+        let sum: f32 = 0.0
+        for i in 0u64..4 { sum += m.v[i * 4 + r] * n.v[c * 4 + i] }
+        s.v[c * 4 + r] = sum
+    } }
+    s
+}
+
+/// Nothing in it leaves the plane.
+pub fn Solid.is_flat(s: Solid) -> bool { s.v[2] == 0.0 && s.v[3] == 0.0 && s.v[6] == 0.0 && s.v[7] == 0.0 && s.v[8] == 0.0 && s.v[9] == 0.0 && s.v[10] == 1.0 && s.v[11] == 0.0 && s.v[14] == 0.0 && s.v[15] == 1.0 }
+
+/// How it looks on the page near this point. A side that runs towards the eye gets narrower there; here it stays as wide as at the point.
+pub fn Solid.flat(s: Solid, x: f32, y: f32) -> Affine {
+    let v = s.v
+    let w = v[3] * x + v[7] * y + v[15]
+    // Behind the eye there is nothing to see.
+    if !(w > 0.0001) { return Affine.scale(0.0, 0.0) }
+    let px = (v[0] * x + v[4] * y + v[12]) / w
+    let py = (v[1] * x + v[5] * y + v[13]) / w
+    let m = Affine { a: (v[0] - px * v[3]) / w, b: (v[1] - py * v[3]) / w, c: (v[4] - px * v[7]) / w, d: (v[5] - py * v[7]) / w }
+    m.e = px - m.a * x - m.c * y
+    m.f = py - m.b * x - m.d * y
+    if m.is_sound() { m } else { Affine.scale(0.0, 0.0) }
+}
+
+/// Is the back turned to the eye? `m`: how it looks. What is only mirrored still shows its front.
+pub fn Solid.is_back(s: Solid, m: Affine) -> bool {
+    let v = s.v
+    let whole = v[0] * (v[5] * v[10] - v[9] * v[6]) - v[4] * (v[1] * v[10] - v[9] * v[2]) + v[8] * (v[1] * v[6] - v[5] * v[2])
+    let seen = m.a * m.d - m.b * m.c
+    whole > 0.0 && seen < 0.0 || whole < 0.0 && seen > 0.0
+}
+
+/// How near the middle of this box is.
+pub fn Solid.near(s: Solid, w: f32, h: f32) -> f32 { s.v[2] * w / 2.0 + s.v[6] * h / 2.0 + s.v[14] }
+
 /// Boxes stay upright, and nothing is mirrored.
 pub fn Affine.is_upright(m: Affine) -> bool { m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 }
 

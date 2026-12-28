@@ -128,6 +128,8 @@ pub struct View {
     /// It says itself that it is 0 wide or 0 high.
     pub thin: bool = false
     pub flat: bool = false
+    /// It failed, but has a size: it stands in its line like a box with an empty line on top.
+    pub failed: bool = false
     /// It is a formula: its number in `Page.formulas`, from 1 on.
     pub formula: u32 = 0
 }
@@ -449,7 +451,7 @@ fn Page.element_inside(mut p: Page, n: u32, look: u32) -> u32 needs { looks.lett
     let g = p.t.tag(n)
     let d = p.display(look)
     let look = look
-    if p.t.node(n).space == .Svg { if p.t.svg_tag(n) == looks.word.SVG { return p.drawing(n, look) } }
+    if p.t.node(n).space == .Svg { if p.t.svg_tag(n) == looks.word.SVG { return p.drawing(n, look) }; if p.t.svg_tag(n) == looks.word.FOREIGNOBJECT { return p.foreign(n, look) } }
     if p.t.node(n).space == .Math && p.math_name(n) == 0 { return p.math(n, look) }
     let instead = p.instead(look)
     if instead != 0 { let v = p.view(instead); v.address = instead; v.instead = true; return p.picture(n, look, v) }
@@ -868,7 +870,7 @@ fn holds_empty(f: Flow) -> bool {
 fn Page.holds_aside(p: Page, f: Flow) -> bool {
     let (deep, holds) = (0u32, false)
     for x in f.run.items {
-        if x.kind == OPENS { deep += 1; let o = p.own_of(x.look); holds = holds || o.position != looks.css.STATIC || o.moves != 0 } else if x.kind == CLOSES { if deep > 0 { deep -= 1 }; if deep == 0 { holds = false } } else if x.kind == ASIDE && holds { return true }
+        if x.kind == OPENS { deep += 1; let o = p.own_of(x.look); holds = holds || o.position != looks.css.STATIC || o.moves != 0 || o.solid || o.eye > 0.0 } else if x.kind == CLOSES { if deep > 0 { deep -= 1 }; if deep == 0 { holds = false } } else if x.kind == ASIDE && holds { return true }
     }
     false
 }
@@ -994,8 +996,9 @@ fn Page.picture(mut p: Page, n: u32, look: u32, v: View) -> u32 {
 fn Page.number(p: Page, n: u32, word: u8, or: f32) -> f32 { match p.t.value(n, word) { .Some(v) => match looks.css.plain_size(v) { .Some(x) => x.0, .None => or }, .None => or } }
 
 /// A drawing that stands in the page itself.
-fn Page.drawing(mut p: Page, n: u32, look: u32) -> u32 {
-    // Parts that it takes from other files are asked for like pictures.
+fn Page.drawing(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
+    // Parts that it takes from other files are asked for like pictures. Pieces of a page in it get boxes of their own.
+    let (inner, last): (Vec<u32>, u32) = ([], 0)
     let c = p.t.after(n, n)
     let left = p.t.steps()
     while c != 0 {
@@ -1005,10 +1008,28 @@ fn Page.drawing(mut p: Page, n: u32, look: u32) -> u32 {
             file.push_bytes(far_file(p.t.value(c, looks.word.HREF) ?? p.t.value(c, looks.word.XLINK_HREF) ?? b"") ?? b"")
             if file.len() > 0 { let address = p.t.atoms.add(file.view_of()); let _ = p.view(address) }
         }
+        // One in the page of another one belongs to the drawing there.
+        if p.t.svg_tag(c) == looks.word.FOREIGNOBJECT && (last == 0 || !p.t.is_over(last, c)) && inner.len() < 5000 { last = c; inner.push(c) }
         c = p.t.after(c, n)
     }
     let v = p.drawing_view(n)
-    p.picture(n, look, v)
+    let b = p.picture(n, look, v)
+    for c in inner {
+        let own = p.s.look_of(c)
+        if own == 0 || p.display(own) == looks.css.NONE { continue }
+        let e = p.element(c, own)
+        if e != 0 { p.append(b, e) }
+    }
+    b
+}
+
+/// A piece of a page in a drawing (`foreignObject`). Its own turns count with those of the drawing, see `Page.foreign_way`.
+fn Page.foreign(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
+    let (t, o) = (p.text_of(look), p.own_of(look))
+    let a = p.s.derive(look.to_u64() | 47 << 40, 0, t, looks.css.Own { display: looks.css.FLOW_ROOT, over_x: o.over_x, over_y: o.over_y })
+    let b = p.make(.Block, a, n)
+    p.fill(n, a, b)
+    b
 }
 
 /// The file in `file.svg#name`. Only files of the page's own website may be used, so an address that names a server does not count.
@@ -1052,6 +1073,7 @@ fn Page.image(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     if v.w > 0.0 || v.ratio > 0.0 || v.waits { return p.picture(n, look, v) }
     // A picture that cannot be shown leaves its words, or nothing.
     let alt: Vec<u8> = match p.t.value(n, looks.word.ALT) { .Some(v) => v.to_vec(), .None => [] }
+    if alt.len() == 0 && p.t.tag(n) == looks.word.INPUT { alt.push_bytes(p.t.value(n, looks.word.VALUE) ?? b"Submit") }
     let o = p.own_of(look)
     let broken = address.len() > 0 && !(o.width.is_said() && (o.height.is_said() || o.ratio != 0.0))
     if broken || alt.len() > 0 && !(o.width.is_said() && o.height.is_said() && p.s.quirks) {
@@ -1074,6 +1096,7 @@ fn Page.image(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     }
     let side: f32 = if address.len() == 0 || p.t.said(n, looks.word.ALT) && alt.len() == 0 { 0.0 } else { 16.0 }
     if o.ratio == 0.0 && !(address.len() > 0 && alt.len() == 0 && o.width.is_said()) { v.w = side; v.h = side }
+    v.failed = address.len() > 0
     p.picture(n, look, v)
 }
 
@@ -1082,6 +1105,8 @@ const INPUTS: str = "hidden checkbox radio range image submit button reset file 
 /// Ticks, dots and sliders have a size of their own; for the first two it is that of the whole box, and gone when the page draws them.
 fn Page.small_field(mut p: Page, look: u32, is_slider: bool) -> u32 {
     let o = p.own_of(look)
+    // The browsers draw ticks and dots themselves: borders and padding of the page don't count for them.
+    if !is_slider && !o.plain_look { for i in 0u64..4 { o.border_style[i] = 0; o.padding[i] = looks.css.px(0.0) } }
     let (b, d) = (o.borders(), o.padding)
     let more = [b[1] + b[3] + p.s.kept.points(d[1], 0.0) + p.s.kept.points(d[3], 0.0), b[0] + b[2] + p.s.kept.points(d[0], 0.0) + p.s.kept.points(d[2], 0.0)]
     let zoom = p.text_of(look).zoom
@@ -1132,7 +1157,7 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
             let t = p.text_of(look)
             // Each part of it is measured alone, with a point on both sides.
             let parts: str = match time { 0 => "mm/dd/ 0000", 1 => "mm/dd/ 0000 ,\u{a0} 00:00\u{a0} AM", 2 => "September\u{a0} 0000", 3 => "Week\u{a0} 00,\u{a0} 0000", _ => "00:00\u{a0} AM" }
-            let more: f32 = match time { 0 | 4 => 5.0, 1 => 11.0, _ => 3.0 }
+            let more: f32 = match time { 0 => 5.0, 1 => 14.0, 4 => 0.0, _ => 6.0 }
             width = more * t.zoom
             let all = std.bytes.of_str(parts)
             let from: u64 = 0
@@ -1144,7 +1169,7 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
             width = std.f32.floor(width) + t.size + 28.0 * t.zoom
         }
     }
-    p.field(n, look, inner, text.view_of(), if kind == 8 { 253.0 } else { width }, if kind == 8 { 21.0 } else if is_date { p.text_of(look).size + 4.0 * p.text_of(look).zoom } else { OPEN }, is_button, false)
+    p.field(n, look, inner, text.view_of(), if kind == 8 { 253.0 } else { width }, if kind == 8 { 21.0 } else if is_date { let m = p.f.metrics(p.f.first(p.t.atoms, inner), inner.size); let z = p.text_of(look).zoom; std.f32.max(p.text_of(look).size + 4.0 * z, m.up + m.down + 2.0 * z) } else { OPEN }, is_button, false)
 }
 
 /// How many signs the longest number has that a field for numbers takes. 0: it is no such field, or it does not say its ends.
@@ -1158,6 +1183,8 @@ fn Page.digits_of(p: Page, n: u32) -> u64 {
         let (whole, part, dot, minus) = (0u64, 0u64, false, false)
         for i in 0u64..text.len {
             let c = text[i]
+            // Written with a power of ten: so many places more.
+            if (c == 'e' || c == 'E') && i > 0 && i + 1 < text.len && i + 3 > text.len { let more = text[i + 1]; if more < '0' || more > '9' || whole == 0 { return 0 }; let k = (more - 48).to_u64(); whole += k; part = if part > k { part - k } else { 0 }; break }
             if c == '-' && i == 0 { minus = true } else if c == '.' && !dot { dot = true } else if c >= '0' && c <= '9' { if dot { part += 1 } else if whole > 0 || c != '0' { whole += 1 } } else { return 0 }
         }
         before = std.num.max(before, std.num.max(whole, 1) + (if minus { 1 } else { 0 }))

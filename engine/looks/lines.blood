@@ -50,6 +50,8 @@ pub struct Tok {
     pub tab: bool = false
     /// A hyphen that shows only at the end of a line.
     pub soft: bool = false
+    /// A hyphen that the text itself names: the piece before it does not part by the rules of the language.
+    named: bool = false
     /// The word may part by the rules of its language: then the next two pieces are kept for its hyphen and its end.
     parts: bool = false
     /// Kept for such a word, and not in use.
@@ -418,13 +420,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         let ends_with = looks.words.letter_before(piece, piece.len)
         let is_break = marks[to] && to < text.len && (if to == end { between } else { t.wraps }) && !(t.keep_all && looks.words.stays_whole(ends_with, looks.words.letter_at(text, to).0)) && !(ends_with == 0xAD && t.unparted)
         at = to
-        let turned: Vec<u8> = []
-        if level % 2 == 1 {
-            let (i, any) = (0u64, false)
-            while i < piece.len { let (c, k) = looks.words.letter_at(piece, i); let m = looks.words.mirrored(c); any = any || m != c; looks.words.put_letter(m, mut turned); i += k }
-            if !any { turned.clear() }
-        }
-        let piece = if turned.len() > 0 { turned.view_of() } else { piece }
+        // Brackets of a text from right to left are turned where its letters are chosen (`owl_letters_shape`).
         p.f.split(p.t.atoms, t, piece, mut splits)
         let single = t.break_all || t.line_mode == 4
         // A short piece at the edge of an element may be a part of a longer word.
@@ -451,7 +447,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         // In a narrow column a long word parts more than once.
         if p.toks[z].parts { for _ in 0u64..std.num.min(std.num.max(piece.len / 4, 1), 8) * 2 { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
         if is_break {
-            if ends_with == 0xAD { p.add_hyphen(x.look, t, level) } else { p.toks[z].breaks = true }
+            if ends_with == 0xAD { p.add_hyphen(x.look, t, level); let own = p.toks.len() - 1; p.toks[own].named = true } else { p.toks[z].breaks = true }
         }
     }
     p.splits = move splits
@@ -498,6 +494,8 @@ fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: 
         k -= 1
         let c = p.toks[k]
         if c.idle || (c.kind == OPENS || c.kind == CLOSES) && p.edge(c.look, 0.0, c.kind == OPENS) == 0.0 { continue }
+        // What stands behind a hyphen that the text names itself parts like a word of its own, what stands before one does not part.
+        if c.named { break }
         if c.kind != WORD || c.breaks || c.soft || !p.whole_words.contains(c.a) { break }
         left += c.w
         all.push((k, left))
@@ -513,6 +511,7 @@ fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: 
         let c = p.toks[k]
         k += 1
         if c.idle || (c.kind == OPENS || c.kind == CLOSES) && p.edge(c.look, 0.0, c.kind == OPENS) == 0.0 { continue }
+        if c.named { return 0 }
         if c.kind != WORD || c.soft || !p.whole_words.contains(c.a) { break }
         p.word_of(c.a, mut word)
     }
@@ -863,6 +862,11 @@ fn Page.lay_atom(mut p: Page, b: u32, whole: f32, whole_h: f32) -> AtomSize need
     let line = if x.kind == .Mark && x.data == COLOR { x.h - 6.0 } else { line }
     let small = x.kind == .Mark && (x.data == TICK || x.data == DOT || x.data == SLIDER || x.data == HOLLOW || x.data == EMPTY && !p.s.owns[o].plain_look)
     if x.kind == .Picture { let k = p.views[x.data.to_u64()].formula; if k != 0 { let e = p.sides(look, whole); return AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line: s.m[0] + e.b[0] + e.p[0] + p.formulas[k.to_u64() - 1].up, x: s.m[3], y: s.m[0] } } }
+    if x.kind == .Picture && p.views[x.data.to_u64()].failed && !(p.s.owns[o].width.is_said() && p.s.owns[o].height.is_said()) {
+        let (e, pen) = (p.sides(look, whole), p.pen(p.s.looks[look.to_u64()].text))
+        line = e.b[0] + e.p[0] + pen.up
+        return AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line: s.m[0] + line, x: s.m[3], y: s.m[0] }
+    }
     // The foot of a small field stands on the line, its margin below it.
     let line = if small { s.m[0] + x.h } else if line != NO_LINE && !cut && x.kind != .Picture { s.m[0] + line } else { s.m[0] + x.h + s.m[2] }
     AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line, x: s.m[3], y: s.m[0] }
@@ -1355,7 +1359,7 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                     _ => 0.0
                 }) }
                 let (dx, dy) = p.moved(c.look, whole, whole_h)
-                let holds = p.s.owns[e].position != looks.css.STATIC || p.s.owns[e].moves != 0
+                let holds = p.s.owns[e].position != looks.css.STATIC || p.s.owns[e].moves != 0 || p.s.owns[e].solid || p.s.owns[e].eye > 0.0
                 let (bx, by, holder) = if around > 0 { let a = all[around.to_u64() - 1]; (a.dx, a.dy, a.holder) } else { (0.0f32, 0.0f32, 0u32) }
                 all.push(Level { look: c.look, node: c.a, shift: s, pen: q, whole_start: c.whole, dx: bx + dx, dy: by + dy, holder: if holds { c.a } else { holder }, up: around, edge, group, deep: s })
                 around = all.len().to_u32()

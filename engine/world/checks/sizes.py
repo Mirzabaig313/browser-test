@@ -4,7 +4,7 @@ not ask fetches no sheet, sizes after many small changes are the same as when al
 learns nothing from other websites by asking for sheets.
 sizes.py --chrome PROGRAM: what Chrome says of the letters on this computer. They depend on the fonts that are there: "letters" in sizes.json is from a Mac,
 "letters linux" from a computer of GitHub."""
-import html, http.server, json, os, struct, subprocess, sys, tempfile, threading, time, zlib
+import html, http.server, json, os, re, struct, subprocess, sys, tempfile, threading, time, zlib
 
 SEEN, PORTS, HEADS = [], [], []
 CSS = {
@@ -152,6 +152,9 @@ step();
 </script>"""
 
 
+# The transform of an element is the very first thing that the script asks.
+FIRST = "<!DOCTYPE html><meta charset=utf-8><style>div { width: 40px; height: 20px } #turned { transform: rotateY(180deg) } #moved { transform: translate(10px, 50%%) } #said { transform: none }</style><div id=%s></div><script>const e = document.querySelector('div'), out = [getComputedStyle(e).transform]; out.push(e.getBoundingClientRect().width, getComputedStyle(e).transform);</script>" + SHOW
+
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         SEEN.append(self.path)
@@ -177,7 +180,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_response(200 if b else 404); self.send_header("Content-Type", "image/svg+xml" if n[-1] == "svg" else "image/png"); self.end_headers(); self.wfile.write(b); return
         p = self.path.split("?")
         q = p[1].split(",") if len(p) > 1 else []
-        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else LETTERS if p[0] == "/letters" else GONE if p[0] == "/gone" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
+        b = CSS[p[0]] if p[0] in CSS else MAIN if p[0] == "/main" else PICS if p[0] == "/pics" else AROUND if p[0] == "/around" else LETTERS if p[0] == "/letters" else GONE if p[0] == "/gone" else FIRST % re.sub(r"\W", "", (q or [""])[0]) if p[0] == "/first" else IN if p[0] == "/in" else "here" if p[0] == "/wait" else CALM if p[0] == "/calm" else MANY % (int(q[0]), int(q[1])) if p[0] == "/many" else None
         self.send_response(200 if b else 404)
         self.send_header("Content-Type", "text/css" if p[0] in CSS else "text/html")
         self.end_headers()
@@ -202,8 +205,8 @@ if __name__ == "__main__":
         print(at, flush=True)
         threading.Event().wait()
     if sys.argv[1:2] == ["--chrome"]:
-        t = subprocess.run([sys.argv[2], "--headless", "--no-sandbox", "--window-size=1280,800", "--virtual-time-budget=5000", "--dump-dom", at + "/letters"], capture_output=True, text=True, timeout=120).stdout
-        sys.exit(print(json.dumps(read(html.unescape(t[t.rfind("RESULT {"):])))))
+        t = subprocess.run([sys.argv[2], "--headless", "--no-sandbox", "--window-size=1280,800", "--virtual-time-budget=5000", "--dump-dom", at + (sys.argv[3] if len(sys.argv) > 3 else "/letters")], capture_output=True, text=True, timeout=120).stdout
+        sys.exit(print(json.dumps(read(html.unescape(t[max(t.rfind("RESULT {"), t.rfind("RESULT [")):])))))
     p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def get(path):
@@ -236,6 +239,8 @@ if __name__ == "__main__":
     get("/calm")
     check("a page that does not ask fetches no sheet", [x for x in SEEN if x.endswith(".css")], [])
     check("shadow trees that come and go", get("/gone"), [0, 12])
+    # As Chrome says it.
+    for k, v in (("turned", "matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)"), ("moved", "matrix(1, 0, 0, 1, 10, 10)"), ("said", "none"), ("not", "none")): check(f"transform asked first: {k}", get(f"/first?{k}"), [v, 40, v])
     for seed in range(1, 13):
         a, b = get(f"/many?{seed},0"), get(f"/many?{seed},1")
         check(f"many changes {seed} ({len(a[0].split()) if isinstance(a, list) else a} elements)", b, a)

@@ -5,9 +5,9 @@ namespace looks.css
 @derive(Copy)
 pub struct Decl { pub prop: Prop, pub val: Val }
 
-const NAMES: str = "direction font-size font-family font-weight font-style font-variant-alternates font-variant-caps font-variant font-feature-settings font-variation-settings font-stretch font-width font-variant-numeric font-variant-ligatures font-kerning line-height color accent-color -webkit-text-fill-color letter-spacing word-spacing text-align text-align-last text-justify hyphens -webkit-hyphens text-autospace -webkit-font-smoothing text-indent text-transform white-space-collapse text-wrap-mode text-wrap-style word-break overflow-wrap word-wrap line-break tab-size -moz-tab-size list-style-type list-style-image list-style-position visibility print-color-adjust -webkit-print-color-adjust color-adjust border-collapse -webkit-border-horizontal-spacing -webkit-border-vertical-spacing border-spacing caption-side quotes cursor pointer-events text-underline-offset text-shadow fill stroke stroke-width fill-rule clip-rule fill-opacity stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit display position float clear box-sizing -webkit-box-sizing -moz-box-sizing overflow-x -webkit-box-orient overflow-clip-margin overflow-y scrollbar-gutter scrollbar-width overflow-inline overflow-block z-index opacity zoom filter -webkit-filter backdrop-filter -webkit-backdrop-filter mix-blend-mode isolation contain background-attachment top right bottom left inset-block-start inset-block-end inset-inline-start inset-inline-end margin-top margin-right margin-bottom margin-left margin-block-start margin-block-end margin-inline-start margin-inline-end -webkit-margin-start -webkit-margin-end padding-top padding-right padding-bottom padding-left padding-block-start padding-block-end padding-inline-start padding-inline-end -webkit-padding-start -webkit-padding-end width height inline-size block-size min-width min-height min-inline-size min-block-size max-width max-height max-inline-size max-block-size aspect-ratio border-top-width border-right-width border-bottom-width border-left-width border-block-start-width border-block-end-width border-inline-start-width border-inline-end-width border-top-style border-right-style border-bottom-style border-left-style border-block-start-style border-block-end-style border-inline-start-style border-inline-end-style border-top-color border-right-color border-bottom-color border-left-color border-block-start-color border-block-end-color border-inline-start-color border-inline-end-color border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius border-start-start-radius border-start-end-radius border-end-end-radius border-end-start-radius outline-width outline-style outline-color outline-offset box-shadow -webkit-box-shadow background-color background-image background-position-x background-position-y background-size -webkit-background-size background-repeat background-origin background-clip -webkit-background-clip mask-image -webkit-mask-image mask-size -webkit-mask-size mask-repeat -webkit-mask-repeat text-overflow text-box-trim text-box-edge text-box -webkit-line-clamp line-clamp vertical-align text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness content counter-reset counter-increment counter-set table-layout unicode-bidi object-fit object-position transform -webkit-transform -ms-transform transform-origin -webkit-transform-origin translate scale rotate clip-path -webkit-clip-path clip appearance -webkit-appearance -moz-appearance column-count -webkit-column-count column-width break-after break-before break-inside page-break-inside -webkit-column-width align-items -webkit-align-items justify-items align-self -webkit-align-self justify-self align-content justify-content -webkit-justify-content row-gap grid-row-gap column-gap grid-column-gap -webkit-column-gap order -webkit-order flex-direction -webkit-flex-direction flex-wrap -webkit-flex-wrap flex-grow -webkit-flex-grow flex-shrink -webkit-flex-shrink flex-basis -webkit-flex-basis grid-template-columns grid-template-rows grid-auto-columns grid-auto-rows grid-auto-flow grid-template-areas grid-row-start grid-row-end grid-column-start grid-column-end container-type container-name stop-color stop-opacity all margin margin-block margin-inline padding padding-block padding-inline inset inset-block inset-inline border border-top border-right border-bottom border-left border-inline-start border-inline-end border-block-start border-block-end border-block border-inline border-inline-width border-inline-style border-inline-color border-block-width border-block-style border-block-color border-width border-style border-color border-radius -webkit-border-radius -moz-border-radius outline background background-position mask -webkit-mask mask-position -webkit-mask-position font flex -webkit-flex -ms-flex flex-flow -webkit-flex-flow gap grid-gap place-items place-self place-content grid-template grid grid-row grid-column grid-area list-style overflow text-decoration -webkit-text-decoration columns -webkit-columns white-space text-wrap container animation-name animation-duration animation-delay animation-iteration-count animation-direction animation-fill-mode animation-timing-function animation-play-state transition-property transition-duration transition-delay transition-timing-function animation transition -webkit-animation-name -webkit-animation-duration -webkit-animation-delay -webkit-animation-iteration-count -webkit-animation-direction -webkit-animation-fill-mode -webkit-animation-timing-function -webkit-animation-play-state -webkit-transition-property -webkit-transition-duration -webkit-transition-delay -webkit-transition-timing-function -webkit-animation -webkit-transition content-visibility contain-intrinsic-width contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-block-size contain-intrinsic-size animation-range-start animation-range-end view-timeline-name view-timeline scroll-timeline-name scroll-timeline view-timeline-inset timeline-scope animation-range animation-timeline"
+const NAMES: str = "direction font-size font-family font-weight font-style font-variant-alternates font-variant-caps font-variant font-feature-settings font-variation-settings font-stretch font-width font-variant-numeric font-variant-ligatures font-kerning line-height color accent-color -webkit-text-fill-color letter-spacing word-spacing text-align text-align-last text-justify hyphens -webkit-hyphens text-autospace -webkit-font-smoothing text-indent text-transform white-space-collapse text-wrap-mode text-wrap-style word-break overflow-wrap word-wrap line-break tab-size -moz-tab-size list-style-type list-style-image list-style-position visibility print-color-adjust -webkit-print-color-adjust color-adjust border-collapse -webkit-border-horizontal-spacing -webkit-border-vertical-spacing border-spacing caption-side quotes cursor pointer-events text-underline-offset text-shadow fill stroke stroke-width fill-rule clip-rule fill-opacity stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit display position float clear box-sizing -webkit-box-sizing -moz-box-sizing overflow-x -webkit-box-orient overflow-clip-margin overflow-y scrollbar-gutter scrollbar-width overflow-inline overflow-block z-index opacity zoom filter -webkit-filter backdrop-filter -webkit-backdrop-filter mix-blend-mode isolation contain background-attachment top right bottom left inset-block-start inset-block-end inset-inline-start inset-inline-end margin-top margin-right margin-bottom margin-left margin-block-start margin-block-end margin-inline-start margin-inline-end -webkit-margin-start -webkit-margin-end padding-top padding-right padding-bottom padding-left padding-block-start padding-block-end padding-inline-start padding-inline-end -webkit-padding-start -webkit-padding-end width height inline-size block-size min-width min-height min-inline-size min-block-size max-width max-height max-inline-size max-block-size aspect-ratio border-top-width border-right-width border-bottom-width border-left-width border-block-start-width border-block-end-width border-inline-start-width border-inline-end-width border-top-style border-right-style border-bottom-style border-left-style border-block-start-style border-block-end-style border-inline-start-style border-inline-end-style border-top-color border-right-color border-bottom-color border-left-color border-block-start-color border-block-end-color border-inline-start-color border-inline-end-color border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius border-start-start-radius border-start-end-radius border-end-end-radius border-end-start-radius outline-width outline-style outline-color outline-offset box-shadow -webkit-box-shadow background-color background-image background-position-x background-position-y background-size -webkit-background-size background-repeat background-origin background-clip -webkit-background-clip mask-image -webkit-mask-image mask-size -webkit-mask-size mask-repeat -webkit-mask-repeat text-overflow text-box-trim text-box-edge text-box -webkit-line-clamp line-clamp vertical-align text-decoration-line text-decoration-color text-decoration-style text-decoration-thickness content counter-reset counter-increment counter-set table-layout unicode-bidi object-fit object-position transform -webkit-transform -ms-transform transform-origin -webkit-transform-origin perspective -webkit-perspective perspective-origin -webkit-perspective-origin transform-style -webkit-transform-style backface-visibility -webkit-backface-visibility translate scale rotate clip-path -webkit-clip-path clip appearance -webkit-appearance -moz-appearance column-count -webkit-column-count column-width break-after break-before break-inside page-break-inside -webkit-column-width align-items -webkit-align-items justify-items align-self -webkit-align-self justify-self align-content justify-content -webkit-justify-content row-gap grid-row-gap column-gap grid-column-gap -webkit-column-gap order -webkit-order flex-direction -webkit-flex-direction flex-wrap -webkit-flex-wrap flex-grow -webkit-flex-grow flex-shrink -webkit-flex-shrink flex-basis -webkit-flex-basis grid-template-columns grid-template-rows grid-auto-columns grid-auto-rows grid-auto-flow grid-template-areas grid-row-start grid-row-end grid-column-start grid-column-end container-type container-name stop-color stop-opacity all margin margin-block margin-inline padding padding-block padding-inline inset inset-block inset-inline border border-top border-right border-bottom border-left border-inline-start border-inline-end border-block-start border-block-end border-block border-inline border-inline-width border-inline-style border-inline-color border-block-width border-block-style border-block-color border-width border-style border-color border-radius -webkit-border-radius -moz-border-radius outline background background-position mask -webkit-mask mask-position -webkit-mask-position font flex -webkit-flex -ms-flex flex-flow -webkit-flex-flow gap grid-gap place-items place-self place-content grid-template grid grid-row grid-column grid-area list-style overflow text-decoration -webkit-text-decoration columns -webkit-columns white-space text-wrap container animation-name animation-duration animation-delay animation-iteration-count animation-direction animation-fill-mode animation-timing-function animation-play-state transition-property transition-duration transition-delay transition-timing-function animation transition -webkit-animation-name -webkit-animation-duration -webkit-animation-delay -webkit-animation-iteration-count -webkit-animation-direction -webkit-animation-fill-mode -webkit-animation-timing-function -webkit-animation-play-state -webkit-transition-property -webkit-transition-duration -webkit-transition-delay -webkit-transition-timing-function -webkit-animation -webkit-transition content-visibility contain-intrinsic-width contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-block-size contain-intrinsic-size animation-range-start animation-range-end view-timeline-name view-timeline scroll-timeline-name scroll-timeline view-timeline-inset timeline-scope animation-range animation-timeline"
 /// The property of each name. These are two lists because an index into a list with texts in it counts all of them up and down.
-const PROPS: [Prop; 379] = [
+const PROPS: [Prop; 387] = [
     .Direction, .FontSize, .FontFamily, .FontWeight, .FontStyle, .FontAlternates, .FontCaps, .FontVariant, .FontFeatures, .FontAxes, .FontStretch, .FontStretch, .FontNumeric, .FontLigatures, .FontKerning, .LineHeight, .Color, .Accent, .TextFill, .LetterSpacing
     .WordSpacing, .TextAlign, .TextAlignLast, .TextJustify, .Hyphens, .Hyphens, .AutoSpace, .Smoothing, .TextIndent, .TextTransform, .WhiteCollapse, .WrapMode, .WrapStyle, .WordBreak, .OverflowWrap, .OverflowWrap, .LineBreak, .TabSize, .TabSize, .ListType, .ListImage
     .ListPosition, .Visibility, .PrintColor, .PrintColor, .PrintColor, .BorderCollapse, .SpacingX, .SpacingY, .BorderSpacing, .CaptionSide, .Quotes, .Cursor, .PointerEvents, .UnderlineOffset, .TextShadow, .Fill, .Stroke, .StrokeWidth, .FillRule
@@ -20,7 +20,7 @@ const PROPS: [Prop; 379] = [
     .BorderBottomColor, .BorderStartColor, .BorderEndColor, .RadiusTopLeft, .RadiusTopRight, .RadiusBottomRight, .RadiusBottomLeft, .RadiusTopLeft, .RadiusTopRight, .RadiusBottomRight, .RadiusBottomLeft
     .OutlineWidth, .OutlineStyle, .OutlineColor, .OutlineOffset, .BoxShadow, .BoxShadow, .BackColor, .BackImage, .BackX, .BackY, .BackSize, .BackSize, .BackRepeat, .BackOrigin, .BackClip, .BackClip
     .MaskImage, .MaskImage, .MaskSize, .MaskSize, .MaskRepeat, .MaskRepeat, .TextOverflow, .TextBoxTrim, .TextBoxEdge, .TextBox, .LineClamp, .BlockClamp, .VerticalAlign, .DecoLine, .DecoColor, .DecoStyle
-    .DecoThickness, .Content, .CounterReset, .CounterIncrement, .CounterSet, .TableLayout, .Bidi, .ObjectFit, .ObjectPosition, .Transform, .Transform, .Transform, .TransformOrigin, .TransformOrigin, .Translate
+    .DecoThickness, .Content, .CounterReset, .CounterIncrement, .CounterSet, .TableLayout, .Bidi, .ObjectFit, .ObjectPosition, .Transform, .Transform, .Transform, .TransformOrigin, .TransformOrigin, .Eye, .Eye, .EyeAt, .EyeAt, .IsSolid, .IsSolid, .NoBack, .NoBack, .Translate
     .Scale, .Rotate, .ClipPath, .ClipPath, .Clip, .Appearance, .Appearance, .Appearance, .ColumnCount, .ColumnCount, .ColumnWidth, .BreakAfter, .BreakBefore, .BreakInside, .BreakInside, .ColumnWidth, .AlignItems, .AlignItems, .JustifyItems, .AlignSelf
     .AlignSelf, .JustifySelf, .AlignContent, .JustifyContent, .JustifyContent, .RowGap, .RowGap, .ColumnGap, .ColumnGap, .ColumnGap, .Order, .Order, .FlexDirection, .FlexDirection, .FlexWrap, .FlexWrap
     .FlexGrow, .FlexGrow, .FlexShrink, .FlexShrink, .FlexBasis, .FlexBasis, .GridColumns, .GridRows, .GridAutoColumns, .GridAutoRows, .GridAutoFlow, .GridAreas, .GridRowStart, .GridRowEnd, .GridColumnStart
@@ -260,12 +260,15 @@ fn Desk.from_end(mut d: Desk, l: Len) -> Len {
 }
 
 /// A position such as `right 10px top` or `50% 0`.
-fn Desk.position(mut d: Desk) -> (Len, Len) fails { Wrong } {
+fn Desk.position(mut d: Desk) -> (Len, Len) fails { Wrong } { d.position_of(4)? }
+
+/// Of so many parts at most.
+fn Desk.position_of(mut d: Desk, most: u64) -> (Len, Len) fails { Wrong } {
     // For each part: which word it is, or 9 and the length.
     let words: [u8; 4] = [9, 9, 9, 9]
     let lens: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
     let n: u64 = 0
-    while n < 4 {
+    while n < most {
         if d.r.pick("left right top bottom center inline-start inline-end block-start block-end") is .Some(w) { words[n] = if w == 5 { 0 } else if w == 6 { 1 } else if w == 7 { 2 } else if w == 8 { 3 } else { w } } else if d.maybe() is .Some(l) { lens[n] = l } else { break }
         n += 1
     }
@@ -811,17 +814,16 @@ fn Desk.decoration(mut d: Desk, whole: bool) fails { Wrong } {
 // Shapes and moves.
 
 /// Moves: `Word` 0 by two lengths, 1 larger by two numbers, 2 turned by an angle, 3 slanted by two angles, 4 six numbers of a matrix.
-pub fn move_size(kind: u8) -> u64 { if kind == 4 { 6 } else if kind == 2 { 1 } else { 2 } }
+/// Out of the plane: 5 by three lengths, 6 turned around a line (three numbers) by an angle, 7 how far the eye is away, 8 a matrix of sixteen, 9 deeper by a number.
+pub fn move_size(kind: u8) -> u64 { match kind { 0 | 1 | 3 => 2, 4 => 6, 5 => 3, 6 => 4, 8 => 16, _ => 1 } }
 
-/// What is `z` nearer to an eye that is so far away.
-fn nearer(eye: f32, z: f32) -> [Val; 3] { let s = eye / (eye - z); [Val.Word(1), Val.Num(s), Val.Num(s)] }
+/// From here on the steps leave the plane.
+pub const DEEP: u8 = 5
 
 fn Desk.moves(mut d: Desk) -> Val fails { Wrong } {
     if d.r.word("none") { return .Word(0) }
     let all: Vec<Val> = []
     if d.r.is_done() { fail Wrong {} }
-    // How far the eye is away, once `perspective()` was said: what comes nearer then looks larger.
-    let eye: f32 = 0.0
     while !d.r.is_done() {
         if d.r.tok.kind != .Func || all.len() > 700 { fail Wrong {} }
         let w = picked(looks.atoms.pick("translate translate3d translatex translatey translatez scale scale3d scalex scaley rotate rotatez skew skewx skewy matrix matrix3d scalez rotatex rotatey rotate3d perspective", d.r.text()))?
@@ -831,16 +833,18 @@ fn Desk.moves(mut d: Desk) -> Val fails { Wrong } {
                 let x = d.length()?
                 let y = if d.r.sign(',') { d.length()? } else { Len {} }
                 let z = if d.r.sign(',') { d.length()? } else { Len {} }
-                if eye > 0.0 && z.unit == .Px && z.v != 0.0 && z.v < eye { for v in nearer(eye, z.v) { all.push(v) } }
-                all.push(Val.Word(0)); all.push(Val.Len(x)); all.push(Val.Len(y))
+                if w == 0 && !z.is_zero() { fail Wrong {} }
+                all.push(Val.Word(if w == 1 { DEEP } else { 0 })); all.push(Val.Len(x)); all.push(Val.Len(y))
+                if w == 1 { all.push(Val.Len(z)) }
             }
             2 => { let x = d.length()?; all.push(Val.Word(0)); all.push(Val.Len(x)); all.push(Val.Len(Len {})) }
             3 => { let y = d.length()?; all.push(Val.Word(0)); all.push(Val.Len(Len {})); all.push(Val.Len(y)) }
             5 | 6 => {
                 let x = d.number()?
                 let y = if d.r.sign(',') { d.number()? } else { x }
-                if d.r.sign(',') { let _ = d.number()? }
+                let z = if d.r.sign(',') { d.number()? } else { 1.0 }
                 all.push(Val.Word(1)); all.push(Val.Num(x)); all.push(Val.Num(y))
+                if z != 1.0 { all.push(Val.Word(9)); all.push(Val.Num(z)) }
             }
             7 => { let x = d.number()?; all.push(Val.Word(1)); all.push(Val.Num(x)); all.push(Val.Num(1.0)) }
             8 => { let y = d.number()?; all.push(Val.Word(1)); all.push(Val.Num(1.0)); all.push(Val.Num(y)) }
@@ -856,22 +860,27 @@ fn Desk.moves(mut d: Desk) -> Val fails { Wrong } {
                 let v: Vec<f32> = []
                 loop { v.push(d.number()?); if !d.r.sign(',') || v.len() > 16 { break } }
                 if v.len() != (if w == 14 { 6u64 } else { 16u64 }) { fail Wrong {} }
-                all.push(Val.Word(4))
-                let flat: [u64; 6] = if w == 14 { [0, 1, 2, 3, 4, 5] } else { [0, 1, 4, 5, 12, 13] }
-                // Without a turn out of the plane the last number makes everything smaller.
-                let by: f32 = if w == 15 && v[3] == 0.0 && v[7] == 0.0 && v[15] > 0.0 { 1.0 / v[15] } else { 1.0 }
-                for i in flat { all.push(Val.Num(v[i] * by)) }
+                if w == 14 { all.push(Val.Word(4)); for x in v { all.push(Val.Num(x)) } } else {
+                    let s = looks.geom.Solid {}
+                    for i in 0u64..16 { s.v[i] = v[i] }
+                    // One that stays in the plane is kept short.
+                    if s.is_flat() { all.push(Val.Word(4)); for i in [0u64, 1, 4, 5, 12, 13] { all.push(Val.Num(v[i])) } } else { all.push(Val.Word(8)); for x in v { all.push(Val.Num(x)) } }
+                }
             }
-            4 => {
-                let z = d.length()?
-                if eye > 0.0 && z.unit == .Px && z.v < eye { for v in nearer(eye, z.v) { all.push(v) } } else { for v in nearer(1.0, 0.0) { all.push(v) } }
+            4 => { let z = d.length()?; all.push(Val.Word(DEEP)); all.push(Val.Len(Len {})); all.push(Val.Len(Len {})); all.push(Val.Len(z)) }
+            16 => { let z = d.number()?; all.push(Val.Word(9)); all.push(Val.Num(z)) }
+            17 | 18 => {
+                let v = angle(mut d.r, mut d.k)?
+                all.push(Val.Word(6)); all.push(Val.Num(if w == 17 { 1.0 } else { 0.0 })); all.push(Val.Num(if w == 18 { 1.0 } else { 0.0 })); all.push(Val.Num(0.0)); all.push(Val.Num(v))
             }
-            20 => {
-                if !d.r.word("none") { let v = d.length()?; if v.unit == .Px { eye = std.f32.max(v.v, 1.0) } }
-                for v in nearer(1.0, 0.0) { all.push(v) }
+            19 => {
+                all.push(Val.Word(6))
+                for _ in 0u8..3 { let v = d.number()?; all.push(Val.Num(v)); if !d.r.sign(',') { fail Wrong {} } }
+                let v = angle(mut d.r, mut d.k)?
+                all.push(Val.Num(v))
             }
-            // Turns out of the plane and the like: seen from the front, nothing moves.
-            _ => { while !d.r.is_done() { d.r.skip() }; all.push(Val.Word(1)); all.push(Val.Num(1.0)); all.push(Val.Num(1.0)) }
+            // `none` is as good as an eye very far away.
+            _ => { let l = if d.r.word("none") { Len { v: 1.0e9 } } else { d.length()? }; if l.unit == .Px && l.v < 0.0 { fail Wrong {} }; all.push(Val.Word(7)); all.push(Val.Len(l)) }
         }
         if !d.r.close() { fail Wrong {} }
     }
@@ -1463,8 +1472,18 @@ fn Desk.read(mut d: Desk, p: Prop, mut a: looks.atoms.Atoms) fails { Wrong } {
         .Bidi => { if d.r.word("-webkit-isolate") { d.say(p, .Word(2)); return }; d.word(p, BIDI)? }
         .ObjectFit => d.word(p, FIT)?
         .ObjectPosition => { let at = d.position()?; let v = pair(mut d.k, at.0, at.1); d.say(p, v) }
-        .TransformOrigin => { let at = d.position()?; let _ = d.maybe(); let v = pair(mut d.k, at.0, at.1); d.say(p, v) }
+        .TransformOrigin => {
+            // The third part is the depth, not a place.
+            let at = d.position_of(2)?
+            let z = d.maybe() ?? Len {}
+            let v = if z.is_zero() { pair(mut d.k, at.0, at.1) } else { Val.List(d.k.add([Val.Len(at.0), Val.Len(at.1), Val.Len(z)])) }
+            d.say(p, v)
+        }
         .Transform => { let v = d.moves()?; d.say(p, v) }
+        .Eye => { if d.r.word("none") { d.say(p, .Num(0.0)); return }; let l = d.length()?; if l.unit == .Px && l.v < 0.0 { fail Wrong {} }; d.say(p, .Len(l)) }
+        .EyeAt => { let at = d.position()?; let v = pair(mut d.k, at.0, at.1); d.say(p, v) }
+        .IsSolid => d.word(p, "flat preserve-3d")?
+        .NoBack => d.word(p, "visible hidden")?
         .Translate => {
             if d.r.word("none") { d.say(p, .Word(0)); return }
             let x = d.length()?

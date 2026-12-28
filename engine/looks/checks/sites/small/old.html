@@ -1,0 +1,20 @@
+<html lang=en>
+<style>
+body{margin:0}
+.out{position:absolute;top:10px;left:10px;width:200px;max-height:700px;overflow:auto;border:1px solid}
+.in{padding:3px}
+.all{min-height:100%;max-height:300px;border:1px solid}
+.half{height:50%;border:1px solid}
+.most{max-height:10%;overflow:hidden;border:1px solid}
+.flex{display:flex}.grid{display:grid}
+</style>
+<div style="width:200px;margin-left:300px"><div class=in><div class=half>half</div></div></div>
+<div style="width:200px;margin-left:300px"><div class=in><div class=most>a<br>b<br>c<br>d<br>e<br>f</div></div></div>
+<div style="position:absolute;left:600px;top:0;width:200px"><div class=half>a</div></div>
+<div class=out><div class=in><div class=all>all</div><div class=half>half</div></div></div>
+<div class=flex><div style="width:200px"><div class=in><div class=half>f</div></div></div></div>
+<div class=grid><div style="width:200px"><div class=half>g</div></div></div>
+<div style="float:left;width:100px"><div class=half>l</div></div>
+<div style="display:inline-block;width:100px"><div class=half>i</div></div>
+<div style="height:200px;width:100px"><div><div class=half>h</div></div></div>
+<div style="height:auto;min-height:100px;width:100px"><div class=half>m</div></div>

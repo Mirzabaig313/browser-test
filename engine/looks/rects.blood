@@ -18,6 +18,123 @@ pub fn Page.matrix(p: Page, look: u32, w: f32, h: f32) -> looks.geom.Affine {
     m.after(looks.geom.Affine.moved(-cx, -cy))
 }
 
+/// Does some step of `transform` leave the plane?
+fn Page.goes_deep(p: Page, list: u32) -> bool {
+    if list == 0 { return false }
+    let (i, n) = (0u64, p.s.kept.get(list).len)
+    while i < n {
+        let .Word(kind) = p.s.kept.item(list, i) else { break }
+        if kind >= looks.css.DEEP { return true }
+        i += 1 + looks.css.move_size(kind)
+    }
+    false
+}
+
+/// The same as `matrix`, with its depth.
+fn Page.solid(p: Page, look: u32, w: f32, h: f32) -> looks.geom.Solid {
+    let o = p.s.looks[look.to_u64()].own.to_u64()
+    let moves = p.s.owns[o].moves
+    if p.plain || !p.goes_deep(moves) { return looks.geom.Solid.of(p.matrix(look, w, h)) }
+    let (cx, cy) = (p.s.kept.points(p.s.owns[o].origin_x, w), p.s.kept.points(p.s.owns[o].origin_y, h))
+    let m = looks.geom.Affine.moved(cx, cy)
+    let shift = p.s.owns[o].shift
+    if shift != 0 { m = m.after(looks.geom.Affine.moved(p.len_at(shift, 0, w), p.len_at(shift, 1, h))) }
+    if p.s.owns[o].turn != 0.0 { m = m.after(looks.geom.Affine.turn(p.s.owns[o].turn)) }
+    let scale = p.s.owns[o].scale
+    if scale != 0 { m = m.after(looks.geom.Affine.scale(p.num_at(scale, 0), p.num_at(scale, 1))) }
+    let z = p.s.owns[o].origin_z
+    looks.geom.Solid.of(m).after(looks.geom.Solid.moved(0.0, 0.0, z)).after(p.deep_list(moves, w, h)).after(looks.geom.Solid.moved(-cx, -cy, -z))
+}
+
+fn Page.deep_list(p: Page, list: u32, w: f32, h: f32) -> looks.geom.Solid {
+    let m = looks.geom.Solid {}
+    let (i, n) = (0u64, p.s.kept.get(list).len)
+    while i < n {
+        let .Word(kind) = p.s.kept.item(list, i) else { break }
+        i += 1
+        let one = match kind {
+            5 => looks.geom.Solid.moved(p.len_at(list, i, w), p.len_at(list, i + 1, h), p.len_at(list, i + 2, 0.0))
+            6 => looks.geom.Solid.turn(p.num_at(list, i), p.num_at(list, i + 1), p.num_at(list, i + 2), p.num_at(list, i + 3))
+            7 => looks.geom.Solid.seen(p.len_at(list, i, 0.0))
+            8 => { let s = looks.geom.Solid {}; for j in 0u64..16 { s.v[j] = p.num_at(list, i + j) }; s }
+            9 => { let s = looks.geom.Solid {}; s.v[10] = p.num_at(list, i); s }
+            _ => looks.geom.Solid.of(p.move_step(list, kind, i, w, h))
+        }
+        m = m.after(one)
+        i += looks.css.move_size(kind)
+    }
+    m
+}
+
+/// Do the boxes in this one keep their depth?
+fn Page.keeps_depth(p: Page, b: u32) -> bool {
+    let o = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    p.s.owns[o].solid && p.s.owns[o].over_x == looks.css.VISIBLE && p.s.owns[o].over_y == looks.css.VISIBLE && p.s.owns[o].opacity >= 1.0 && p.s.owns[o].clip == 0 && p.s.owns[o].blur == 0.0 && p.s.owns[o].mix == 0
+}
+
+/// The box around, over those that only hold lines, and how far this one stands from its corner.
+fn Page.home_of(p: Page, b: u32) -> (u32, f32, f32) {
+    let (at, x, y) = (b, 0.0f32, 0.0f32)
+    loop {
+        let by = p.slide(at)
+        x += p.boxes[at.to_u64()].x + by.0
+        y += p.boxes[at.to_u64()].y + by.1
+        at = p.boxes[at.to_u64()].up
+        if at == 0 || p.boxes[at.to_u64()].kind != .Lines { return (at, x, y) }
+    }
+}
+
+/// From the corner of this box to the one of the nearest box around that presses all in it flat.
+fn Page.space_of(p: Page, b: u32, left: u32) -> looks.geom.Solid {
+    let x = p.boxes[b.to_u64()]
+    let (up, dx, dy) = p.home_of(b)
+    let m = looks.geom.Solid.moved(dx, dy, 0.0).after(p.solid(x.look, x.w, x.h))
+    if up == 0 { return m }
+    let u = p.boxes[up.to_u64()]
+    let o = p.s.looks[u.look.to_u64()].own.to_u64()
+    if p.s.owns[o].eye > 0.0 {
+        let (ex, ey) = (p.s.kept.points(p.s.owns[o].eye_x, u.w), p.s.kept.points(p.s.owns[o].eye_y, u.h))
+        m = looks.geom.Solid.moved(ex, ey, 0.0).after(looks.geom.Solid.seen(p.s.owns[o].eye)).after(looks.geom.Solid.moved(-ex, -ey, 0.0)).after(m)
+    }
+    if left > 0 && p.keeps_depth(up) { p.space_of(up, left - 1).after(m) } else { m }
+}
+
+/// How deep boxes with depth may stand in each other.
+const MOST_DEPTH: u32 = 16
+
+fn Page.flat_of(p: Page, b: u32) -> looks.geom.Affine {
+    let x = p.boxes[b.to_u64()]
+    let m = p.space_of(b, MOST_DEPTH).flat(x.w / 2.0, x.h / 2.0)
+    // Seen exactly from its edge it is nothing itself, but what stands in it with its own depth is not: that needs a way back.
+    if p.keeps_depth(b) && std.f32.abs(m.a * m.d - m.b * m.c) < 0.00001 { let f = p.home_of(b); looks.geom.Affine.moved(f.1, f.2) } else { m }
+}
+
+/// Moves and turns of a box in the box around it, as they look from the front.
+pub fn Page.matrix_of(p: Page, b: u32) -> looks.geom.Affine {
+    let x = p.boxes[b.to_u64()]
+    if p.is_foreign(b) { return match p.foreign_way(b) { .Some(way) => way.0, .None => looks.geom.Affine.scale(0.0, 0.0) } }
+    if p.plain { return looks.geom.Affine {} }
+    if !p.has_depth(b) { return p.matrix(x.look, x.w, x.h) }
+    let (up, dx, dy) = p.home_of(b)
+    let m = p.flat_of(b)
+    if up != 0 && p.keeps_depth(up) { match p.flat_of(up).back() { .Some(back) => m = back.after(m), .None => return looks.geom.Affine.scale(0.0, 0.0) } }
+    looks.geom.Affine.moved(-dx, -dy).after(m)
+}
+
+/// Does depth play a part for this box: by its own steps, or because of the box around?
+fn Page.has_depth(p: Page, b: u32) -> bool {
+    let x = p.boxes[b.to_u64()]
+    if p.goes_deep(p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].moves) { return true }
+    let up = x.up
+    let left = 100u32
+    while up != 0 && left > 0 && p.boxes[up.to_u64()].kind == .Lines { up = p.boxes[up.to_u64()].up; left -= 1 }
+    if up == 0 { return false }
+    p.s.owns[p.s.looks[p.boxes[up.to_u64()].look.to_u64()].own.to_u64()].solid && p.keeps_depth(up)
+}
+
+/// Is it turned around, so that its back would be to be seen?
+fn Page.is_turned(p: Page, b: u32) -> bool { let x = p.boxes[b.to_u64()]; p.has_depth(b) && p.space_of(b, MOST_DEPTH).is_back(p.flat_of(b)) }
+
 /// The steps of `transform`, one after the other.
 fn Page.move_list(p: Page, list: u32, w: f32, h: f32) -> looks.geom.Affine {
     let m = looks.geom.Affine {}
@@ -25,17 +142,21 @@ fn Page.move_list(p: Page, list: u32, w: f32, h: f32) -> looks.geom.Affine {
     while i < n {
         let .Word(kind) = p.s.kept.item(list, i) else { break }
         i += 1
-        let one = match kind {
-            0 => looks.geom.Affine.moved(p.len_at(list, i, w), p.len_at(list, i + 1, h))
-            1 => looks.geom.Affine.scale(p.num_at(list, i), p.num_at(list, i + 1))
-            2 => looks.geom.Affine.turn(p.num_at(list, i))
-            3 => looks.geom.Affine { b: slant(p.num_at(list, i + 1)), c: slant(p.num_at(list, i)) }
-            _ => looks.geom.Affine { a: p.num_at(list, i), b: p.num_at(list, i + 1), c: p.num_at(list, i + 2), d: p.num_at(list, i + 3), e: p.num_at(list, i + 4), f: p.num_at(list, i + 5) }
-        }
-        m = m.after(one)
+        if kind >= looks.css.DEEP { return p.deep_list(list, w, h).flat(w / 2.0, h / 2.0) }
+        m = m.after(p.move_step(list, kind, i, w, h))
         i += looks.css.move_size(kind)
     }
     m
+}
+
+fn Page.move_step(p: Page, list: u32, kind: u8, i: u64, w: f32, h: f32) -> looks.geom.Affine {
+    match kind {
+        0 => looks.geom.Affine.moved(p.len_at(list, i, w), p.len_at(list, i + 1, h))
+        1 => looks.geom.Affine.scale(p.num_at(list, i), p.num_at(list, i + 1))
+        2 => looks.geom.Affine.turn(p.num_at(list, i))
+        3 => looks.geom.Affine { b: slant(p.num_at(list, i + 1)), c: slant(p.num_at(list, i)) }
+        _ => looks.geom.Affine { a: p.num_at(list, i), b: p.num_at(list, i + 1), c: p.num_at(list, i + 2), d: p.num_at(list, i + 3), e: p.num_at(list, i + 4), f: p.num_at(list, i + 5) }
+    }
 }
 
 pub fn Page.is_moved(p: Page, o: u64) -> bool { p.s.owns[o].moves != 0 || p.s.owns[o].shift != 0 || p.s.owns[o].scale != 0 || p.s.owns[o].turn != 0.0 }
@@ -121,7 +242,7 @@ fn Page.rects_in(p: Page, b: u32, m: looks.geom.Affine, first: bool, mut out: Fr
         let by = p.slide(b)
         m = m.after(looks.geom.Affine.moved(x.x + by.0, x.y + by.1))
         straight = m
-        if x.kind != .Lines { m = m.after(p.matrix(x.look, x.w, x.h)) }
+        if x.kind != .Lines { m = m.after(p.matrix_of(b)) }
     }
     if x.node != 0 && !first { put_rect(mut out, x.node, m, looks.geom.Rect.sized(0.0, 0.0, x.w, x.h)) }
     // A block in an inline element counts for that one too.

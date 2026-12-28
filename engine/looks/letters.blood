@@ -50,6 +50,7 @@ pub struct Face {
     up: f32 = 0.8
     down: f32 = 0.2
     gap: f32 = 0.0
+    /// Below zero: so many whole points at each size.
     pub high: f32 = 0.5
     /// How tall capitals are.
     pub cap: f32 = 0.7
@@ -666,7 +667,9 @@ pub fn Fonts.metrics(f: Fonts, face: u32, size: f32) -> Metrics {
 pub fn Fonts.x_high(f: Fonts, face: u32, weight: f32, size: f32) -> f32 needs { Letters } {
     let x = f.faces[face.to_u64()]
     let v = if x.has_weight || x.has_size { Letters.high(x.id, weight, size * x.scale) } else { 0.0 }
-    (if v > 0.0 && v < 4.0 { v } else { x.high }) * x.scale
+    if v > 0.0 && v < 4.0 { return v * x.scale }
+    if x.high < 0.0 && size > 0.0 { return std.f32.floor(-x.high * x.scale * size + 0.5) / size }
+    std.f32.abs(x.high) * x.scale
 }
 
 /// How wide a field is for each letter, and how much more in all, on systems where the font itself says it: Linux.

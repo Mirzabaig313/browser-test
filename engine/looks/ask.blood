@@ -592,10 +592,19 @@ fn Page.say_prop(mut p: Page, n: u32, look: u32, part: u8, prop: looks.css.Prop,
         let look = if part == 0 { p.s.any_look(mut p.t, mut p.f, n) } else { look }
         let b = if part == 0 && n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
         let (w, h) = if b == 0 { (0.0f32, 0.0f32) } else { (p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h) }
+        if p.goes_deep(p.own_of(look).moves) {
+            let s = p.deep_list(p.own_of(look).moves, w, h)
+            if !s.is_flat() {
+                out.push("matrix3d(")
+                for i in 0u64..16 { if i > 0 { out.push(", ") }; six_signs(s.v[i], mut out) }
+                out.push(")")
+                return true
+            }
+        }
         let m = p.moves_of(look, w, h)
         out.push("matrix(")
         let six = [m.a, m.b, m.c, m.d, m.e, m.f]
-        for i in 0u64..6 { if i > 0 { out.push(", ") }; std.text.push_f64_trimmed(mut out, six[i].to_f64(), 6) }
+        for i in 0u64..6 { if i > 0 { out.push(", ") }; six_signs(six[i], mut out) }
         out.push(")")
         return true
     }
@@ -617,6 +626,15 @@ fn Page.say_prop(mut p: Page, n: u32, look: u32, part: u8, prop: looks.css.Prop,
     if count == 4 { if all[3] == all[1] { count = 3; if all[2] == all[0] { count = 2; if all[1] == all[0] { count = 1 } } } } else if count == 2 { if all[1] == all[0] { count = 1 } }
     for i in 0u64..count { if i > 0 { out.push(" ") }; out.push(all[i]) }
     true
+}
+
+/// Six signs that count, as the browsers write the numbers of a matrix.
+fn six_signs(v: f32, mut out: str) {
+    if v == 0.0 { out.push("0"); return }
+    let (x, after) = (std.f32.abs(v), 6u8)
+    while x >= 10.0 && after > 1 { x /= 10.0; after -= 1 }
+    if std.f32.abs(v) >= 1.0 { after -= 1 }
+    std.text.push_f64_trimmed(mut out, v.to_f64(), after)
 }
 
 /// Only the list of `transform`, without the other properties that move.

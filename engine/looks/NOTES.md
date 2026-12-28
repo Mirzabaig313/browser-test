@@ -158,7 +158,10 @@ element goes up to the next. Over a page of 165,000 points this is the differenc
   languages are under licences that ask for more than MIT does, so words of those stay whole. As in Chrome there, English keeps three letters after the hyphen, a word
   with a sign inside stays whole, and the last word of a paragraph may be parted; on macOS that one stays whole.
 - Fields take `accent-color`. The letters of a page can have another colour than `color` (`-webkit-text-fill-color`): lines, shadows and frames keep `color`.
-- The fields for dates and times show month, day, year and hours up to 12, whatever the language of the page.
+- Depth: `perspective`, `transform-style: preserve-3d`, `backface-visibility` and all steps of `transform` that leave the plane count with sixteen numbers and are then drawn flat, as they look at the middle of the box. So shifts towards the eye and turns without `perspective` are exact; a side that runs towards the eye does not get narrower. Boxes that keep their depth are drawn in the order of their middles and do not cut through each other. The depth of `translate`, `scale` and `rotate` is not counted.
+- `foreignObject` in an inline SVG is a box of its own below the box of the drawing, laid out in the frame that the element says. In a picture file and in a copy by `use` it is not drawn.
+- Of a font for formulas at most 64 forms and 32 pieces of a sign are read, and each letter is measured once for each font.
+- The fields for dates and times show month, day, year and hours up to 12, whatever the language of the page. Their widths are up to 13 points off with fonts whose letters differ in width.
 - When content becomes smaller, what was scrolled further than it goes now is moved back at the next layout.
 - A letter that comes closer to the space after it makes its word narrower, not the space: it counts at the end of a line and for the element around the word too.
 - An element with `vertical-align: top` or `bottom` takes all that is in it along (`EdgeGroup` in `lines.blood`): the group has a height of its own, and goes to its edge
@@ -273,7 +276,7 @@ No wrong results of the compiler were found.
 
 - `filter` other than `blur`, and `backdrop-filter`; borders `groove` and `ridge` as two halves, `double` around round corners,
   dashed outlines; copies by `use` that take their colour from where they are used.
-- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `pattern`, `marker`, `filter`, `foreignObject`.
+- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `pattern`, `marker`, `filter`.
 - Formulas: signs that grow sideways, `menclose`, `columnalign`, borders and padding of the parts, pieces of HTML in them (their words are shown).
 - Pictures: AVIF (its size is read, so the page keeps its shape; the place stays empty), moving GIF and WebP, colour profiles, the small sign for a broken picture, `-webkit-gradient(...)`, a page's fragment (`a.svg#part`).
 - Letters in colours: cones between two circles that do not share their middle, and some of the ways to put layers together (`in`, `out`, `atop`, `xor`);

@@ -53,14 +53,7 @@ fn Page.entered(mut p: Page, c: u32, hidden: bool, before: looks.geom.Affine, wh
     if look == 0 && !hidden { return (false, m, w, h) }
     let k = if look != 0 { p.s.looks[look.to_u64()].own.to_u64() } else { 0u64 }
     if look != 0 && !hidden && p.s.owns[k].display == looks.css.NONE { return (false, m, w, h) }
-    if look != 0 && p.is_moved(k) { m = m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(c, looks.word.TRANSFORM) is .Some(v) { m = m.after(moves_of(v)) }
-    if p.t.svg_tag(c) == looks.word.SVG {
-        m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
-        let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
-        m = m.after(view)
-        w = vw
-        h = vh
-    }
+    let (m, w, h) = p.inner_way(c, look, m, w, h)
     (true, m, w, h)
 }
 
@@ -71,7 +64,7 @@ pub fn Page.drawn_way(mut p: Page, n: u32, near: bool) -> Option<looks.geom.Affi
     if n == 0 || n.to_u64() >= p.box_of.len() || !p.t.is_element(n) || p.t.node(n).space != .Svg { return .None }
     let chain: Vec<u32> = []
     let at = n
-    while at != 0 && p.t.is_element(at) && p.t.node(at).space == .Svg && p.box_of[at.to_u64()] == 0 {
+    while at != 0 && p.t.is_element(at) && p.t.node(at).space == .Svg && (p.box_of[at.to_u64()] == 0 || p.t.svg_tag(at) == looks.word.FOREIGNOBJECT) {
         if chain.len() > MOST_DEEP.to_u64() { return .None }
         chain.push(at)
         at = p.t.shown_up(at)
@@ -101,6 +94,15 @@ pub fn Page.drawn_way(mut p: Page, n: u32, near: bool) -> Option<looks.geom.Affi
     .Some(m)
 }
 
+/// The same for an element whose look is known; 0: only its attributes count.
+fn Page.inner_way(p: Page, c: u32, look: u32, before: looks.geom.Affine, whole_w: f32, whole_h: f32) -> (looks.geom.Affine, f32, f32) {
+    let (m, w, h) = (before.after(p.turns_of(c, look)), whole_w, whole_h)
+    if p.t.svg_tag(c) != looks.word.SVG { return (m, w, h) }
+    m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
+    let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
+    (m.after(view), vw, vh)
+}
+
 /// How far an element inside of a drawing reaches, without its lines: `own` in its own units, else in points of the page.
 /// `.None`: it is not in a drawing that is shown. A part of a text counts as the whole text.
 pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rect> needs { looks.letters.Letters } {
@@ -108,11 +110,36 @@ pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rec
     if n == 0 || n.to_u64() >= p.box_of.len() { return .None }
     if !p.t.is_element(n) || p.t.node(n).space != .Svg { return .None }
     let n = n
+    if p.t.svg_tag(n) == looks.word.FOREIGNOBJECT {
+        let b = p.box_of[n.to_u64()]
+        if b == 0 { return .None }
+        if !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
+        let (_, _, w, h) = p.drawing_way(n)?
+        return .Some(p.foreign_frame(n, w, h))
+    }
     while p.t.svg_tag(n) == looks.word.TSPAN { let up = p.t.shown_up(n); if up == 0 { return .None }; n = up }
+    let (b, way, w, h) = p.drawing_way(n)?
+    let x = p.boxes[b.to_u64()]
+    if x.node == n && !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h))) }
+    let m = p.way_to(b).after(way)
+    let d = Draw { frame: .Some(NO_FRAME) }
+    if x.node == n { p.shapes(mut d, n, State {}, w, h, 0) } else {
+        if own { d.unmoved = n; m = looks.geom.Affine {} }
+        p.shape(mut d, n, State { m }, w, h, 0)
+    }
+    let r = d.frame ?? NO_FRAME
+    // Nothing in it is drawn: a frame without size.
+    if r.x1 < r.x0 || r.y1 < r.y0 { return .Some(if own { looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) } else { looks.geom.Rect.sized(m.e, m.f, 0.0, 0.0) }) }
+    .Some(r)
+}
+
+/// The box of the drawing around an element of it, the way from the units that the element counts in to the corner of that box, and what shares count from there.
+/// The turns of the element itself are not in it.
+fn Page.drawing_way(p: Page, n: u32) -> Option<(u32, looks.geom.Affine, f32, f32)> {
     // The elements above it, from the inside out, up to the drawing that has a box.
     let chain: Vec<u32> = []
     let at = n
-    while at != 0 && p.box_of[at.to_u64()] == 0 {
+    while at != 0 && (p.box_of[at.to_u64()] == 0 || p.t.svg_tag(at) == looks.word.FOREIGNOBJECT) {
         if chain.len() > MOST_DEEP.to_u64() || !p.t.is_element(at) || p.t.node(at).space != .Svg { return .None }
         chain.push(at)
         at = p.t.shown_up(at)
@@ -123,27 +150,49 @@ pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rec
     if p.t.svg_tag(at) != looks.word.SVG || x.kind != .Picture { return .None }
     let e = p.sides(x.look, x.room.whole_w)
     let inside = shrunk(shrunk(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), e.b), e.p)
-    if chain.len() == 0 && !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h))) }
     let (m, w, h) = p.fitted_view(at, inside.w(), inside.h())
-    m = p.way_to(b).after(looks.geom.Affine.moved(inside.x0, inside.y0)).after(m)
-    let d = Draw { frame: .Some(NO_FRAME) }
-    if chain.len() == 0 { p.shapes(mut d, n, State {}, w, h, 0) } else {
-        let i = chain.len() - 1
-        while i > 0 {
-            let (ok, next, nw, nh) = p.entered(chain[i], false, m, w, h)
-            if !ok { return .None }
-            m = next
-            w = nw
-            h = nh
-            i -= 1
-        }
-        if own { d.unmoved = n; m = looks.geom.Affine {} }
-        p.shape(mut d, n, State { m }, w, h, 0)
+    m = looks.geom.Affine.moved(inside.x0, inside.y0).after(m)
+    let i = chain.len()
+    while i > 1 {
+        i -= 1
+        let c = chain[i]
+        let look = p.s.look_of(c)
+        if look == 0 || p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].display == looks.css.NONE { return .None }
+        let (next, nw, nh) = p.inner_way(c, look, m, w, h)
+        m = next
+        w = nw
+        h = nh
     }
-    let r = d.frame ?? NO_FRAME
-    // Nothing in it is drawn: a frame without size.
-    if r.x1 < r.x0 || r.y1 < r.y0 { return .Some(if own { looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) } else { looks.geom.Rect.sized(m.e, m.f, 0.0, 0.0) }) }
-    .Some(r)
+    .Some((b, m, w, h))
+}
+
+/// The turns that an element of a drawing says of itself: by its style, else by its attribute.
+fn Page.turns_of(p: Page, n: u32, look: u32) -> looks.geom.Affine {
+    if look != 0 && p.is_moved(p.s.looks[look.to_u64()].own.to_u64()) { return p.matrix(look, 0.0, 0.0) }
+    match p.t.value(n, looks.word.TRANSFORM) { .Some(v) => moves_of(v), .None => looks.geom.Affine {} }
+}
+
+/// The frame that `foreignObject` says. Its size may come from its style.
+fn Page.foreign_frame(p: Page, n: u32, w: f32, h: f32) -> looks.geom.Rect {
+    let o = p.own_of(p.s.look_of(n))
+    let wide = if o.width.unit == .Auto || !o.width.is_said() { p.side(n, looks.word.WIDTH, w, 0.0) } else { p.s.kept.points(o.width, w) }
+    let high = if o.height.unit == .Auto || !o.height.is_said() { p.side(n, looks.word.HEIGHT, h, 0.0) } else { p.s.kept.points(o.height, h) }
+    looks.geom.Rect.sized(p.side(n, looks.word.X, w, 0.0), p.side(n, looks.word.Y, h, 0.0), std.f32.max(wide, 0.0), std.f32.max(high, 0.0))
+}
+
+fn Page.is_foreign(p: Page, b: u32) -> bool {
+    let x = p.boxes[b.to_u64()]
+    x.up != 0 && x.node != 0 && p.boxes[x.up.to_u64()].kind == .Picture && p.t.svg_tag(x.node) == looks.word.FOREIGNOBJECT
+}
+
+/// The way from the corner of a piece of a page in a drawing to the corner of the drawing's box, and its size.
+fn Page.foreign_way(p: Page, b: u32) -> Option<(looks.geom.Affine, f32, f32)> {
+    let n = p.boxes[b.to_u64()].node
+    let (_, m, w, h) = p.drawing_way(n)?
+    let look = p.s.look_of(n)
+    if look == 0 { return .None }
+    let r = p.foreign_frame(n, w, h)
+    .Some((m.after(p.turns_of(n, look)).after(looks.geom.Affine.moved(r.x0, r.y0)), r.w(), r.h()))
 }
 
 /// The way from the units of `viewBox` into a place of this size, and how large the place is in those units.
@@ -251,6 +300,14 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
             } else { p.shape(mut d, of, to, w, h, deep + 1) }
         }
         d.drawing = before
+    } else if g == looks.word.FOREIGNOBJECT {
+        let r = p.foreign_frame(n, w, h)
+        let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+        if asks { let o = Outline {}; if !r.is_empty() { o.path.round_box(r, looks.path.Radii {}, false) }; d.spread_frame(o.path, s.m) } else if b != 0 && d.uses < MOST_USES {
+            d.uses += 1
+            // `whole` begins at the corner of the drawing.
+            if p.matrix_of(b).back() is .Some(back) { let to = s; to.m = s.m.after(looks.geom.Affine.moved(r.x0, r.y0)).after(back); p.whole(mut d, b, to) }
+        }
     } else if g == looks.word.TEXT { if !t.hidden || asks { p.drawn_text(mut d, n, s, w, h) } } else {
         let o = Outline {}
         p.outline_of(n, w, h, mut o)

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<style>
+body{margin:0}
+.panel{position:absolute;top:60px;right:15px;border:1px solid;font:11px 'Segoe UI',Tahoma,sans-serif;width:350px;max-width:calc(100vw - 30px);min-width:170px;max-height:calc(100vh - 100px);overflow-y:auto;overflow-x:hidden;display:block;transform:translateY(0) scale(1)}
+.b{right:400px}.c{right:auto;left:15px}
+.in{font:11px/1.5 'Courier New',monospace;letter-spacing:.3px}
+.tab{display:block;height:100%}
+.scroll{min-width:100%;display:flex;flex-direction:column;min-height:100%;max-height:calc(100vh - 120px);overflow-y:auto;overflow-x:hidden;width:100%}
+.list{padding:2px 6px 0}
+.head{display:none}
+.row{display:grid;grid-template-columns:minmax(0,.5fr) minmax(0,1fr);align-items:center;padding:1px 4px;gap:8px;min-height:21px;margin-bottom:2px}
+.one{grid-template-columns:minmax(0,1fr) auto}
+.v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.k{display:flex;align-items:center;justify-content:flex-end;gap:6px;width:100%}
+.k input,.k select{border:1px solid;padding:4px 6px 2px;font-family:'Courier New',monospace;width:100%;box-sizing:border-box;font-size:10px}
+.k input[type=range]{appearance:none;width:100%;height:12px;border:1px solid;margin-top:1px;padding:5px 0 0}
+.k input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;margin-top:-5px}
+.k input[type=number]{flex-basis:60px!important;flex-shrink:0}
+.o{overflow:hidden}
+</style>
+<div class=panel><div class=in><div class=tab><div class=scroll><div class=list><div class=head>x</div>
+<div><div class="row one">Settings</div><div>
+<div><div class=row><div><span class=v>soft distance</span></div><div><div class=k><input type=range><input type=number value=0.3></div></div></div></div>
+<div><div class=row><div><span class=v>opacity</span></div><div><div class=k><input type=range><input type=number value=0.25></div></div></div></div>
+<div><div class=row><div><span class=v>selection</span></div><div><div class=k><select><option>mrt<option>diffuse</select></div></div></div></div>
+<div><div class="row one"><div><span class=v>soft</span></div><div><label class=k><input type=checkbox style="width:12px;height:12px"></label></div></div></div>
+</div></div></div></div></div></div></div>
+<div class="panel b"><div class=in><div class=scroll><div class=list><div class=row><div class=o><span class=v>Light Azimuth</span></div><div><div class=k><input type=range></div></div></div><div class=row><div class=o>a</div><div><div class=k><input type=number value=1></div></div></div></div></div></div></div>
+<div class="panel c" style="width:200px"><div class=scroll style="height:100%"><div class=list style="height:100%"><canvas width=100 height=50 style="width:100%"></canvas></div></div></div>

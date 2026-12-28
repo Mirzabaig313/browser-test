@@ -1176,7 +1176,7 @@ fn settle(p: Prop, v: Val, mut x: Style, c: Cx, from: Store, mut to: Store) -> V
         }
         // A share of the letters' size is passed on as it is said.
         .LetterSpacing => match v { .Len(l) => { let q = l.settle(u, from, mut to); if q.unit == .P { Val.Len(q) } else { Val.Num(to.points(q, x.t.size)) } }, _ => v }
-        .WordSpacing | .OutlineOffset | .Filter | .BackdropFilter | .SpacingX | .SpacingY => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(to.points(q, x.t.size)) }, _ => v }
+        .WordSpacing | .OutlineOffset | .Eye | .Filter | .BackdropFilter | .SpacingX | .SpacingY => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(to.points(q, x.t.size)) }, _ => v }
         .TabSize => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Len(px(std.f32.max(to.points(q, 0.0), 0.0))) }, _ => v }
         .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth | .BorderStartWidth | .BorderEndWidth | .OutlineWidth => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(rim(to.points(q, 0.0))) }, _ => v }
         .DecoThickness | .UnderlineOffset => match v { .Len(l) if l.unit != .Auto => { let q = l.settle(u, from, mut to); .Len(px(to.points(q, x.t.size))) }, _ => v }

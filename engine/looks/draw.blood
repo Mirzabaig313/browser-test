@@ -194,7 +194,7 @@ fn Page.enter(p: Page, b: u32, s: State) -> State {
     let s = s
     let by = p.slide(b)
     s.m = s.m.after(looks.geom.Affine.moved(x.x + by.0, x.y + by.1))
-    if x.kind != .Lines { s.m = s.m.after(p.matrix(x.look, x.w, x.h)) }
+    if x.kind != .Lines { s.m = s.m.after(p.matrix_of(b)) }
     s
 }
 
@@ -205,6 +205,7 @@ fn Page.whole(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.
     let k = p.s.looks[x.look.to_u64()].own.to_u64()
     let (alpha, blur, mix, clip, mask) = (p.s.owns[k].opacity, p.s.owns[k].blur, p.s.owns[k].mix, p.s.owns[k].clip, p.has_pictures(p.s.owns[k].masks[0]))
     if p.s.owns[k].away && p.s.owns[k].is_out() || alpha <= 0.0 && d.probe.is_none() { return }
+    if p.s.owns[k].no_back && !p.s.owns[k].solid && p.is_turned(b) { return }
     if clip != 0 {
         if p.clip_path(clip, x.w, x.h) is .Some(path) {
             let c = d.add_cut(Cut { up: s.cut, m: s.m, r: looks.geom.Rect.sized(0.0, 0.0, x.w, x.h), path: .Some(path) })
@@ -245,6 +246,11 @@ fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letter
     let later: Vec<Later> = []
     p.walk(mut d, b, inner, .Gather, mut later)
     later.sort_by({ a, b => a.z.cmp(b.z) })
+    if p.s.owns[p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()].solid && p.keeps_depth(b) {
+        // Here the nearer one lies above, in 64ths of a point.
+        for i in 0u64..later.len() { if later[i].row == 0 { let c = later[i].b; let x = p.boxes[c.to_u64()]; later[i].z = (std.f32.clamp(p.space_of(c, MOST_DEPTH).near(x.w, x.h), -1.0e6, 1.0e6) * 64.0).to_i32() } }
+        later.sort_by({ a, b => a.z.cmp(b.z) })
+    }
     let i: u64 = 0
     while i < later.len() && later[i].z < 0 { p.late(mut d, later[i]); i += 1 }
     let none: Vec<Later> = []
@@ -308,7 +314,8 @@ fn Page.inner(p: Page, mut d: Draw, b: u32, s: State) -> State {
 
 fn Page.walk(mut p: Page, mut d: Draw, b: u32, s: State, phase: Phase, mut later: Vec<Later>) needs { looks.letters.Letters } {
     let x = p.boxes[b.to_u64()]
-    if p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].shown == 2 { return }
+    // The pieces of a page in a drawing are drawn with its shapes.
+    if x.kind == .Picture || p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].shown == 2 { return }
     let is_row = x.kind == .Flex || x.kind == .Grid
     if x.kind == .Table && phase == .Backs && d.probe.is_none() { p.rows(mut d, x, s) }
     if x.kind == .Lines && phase == .Text { p.text(mut d, x, s) }
@@ -391,7 +398,12 @@ fn Page.radii(p: Page, k: u64, w: f32, h: f32) -> looks.path.Radii {
 
 /// Background, frame, shadows and what the box itself shows.
 fn Page.own(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
-    if d.probe.is_some() { let x = p.boxes[b.to_u64()]; p.probe_box(mut d, x, s); return }
+    if d.probe.is_some() {
+        let x = p.boxes[b.to_u64()]
+        p.probe_box(mut d, x, s)
+        if x.kind == .Picture { let c = x.first; while c != 0 { p.whole(mut d, c, s); c = p.boxes[c.to_u64()].next } }
+        return
+    }
     let x = p.boxes[b.to_u64()]
     if x.kind == .Lines || p.text_of(x.look).hidden || s.ink.is_some() { return }
     let e = p.sides(x.look, x.room.whole_w)

@@ -521,7 +521,7 @@ fn Page.way_to(p: Page, b: u32) -> looks.geom.Affine {
     let (m, at) = (looks.geom.Affine {}, b)
     while at != 0 {
         let x = p.boxes[at.to_u64()]
-        if x.kind != .Lines { m = p.matrix(x.look, x.w, x.h).after(m) }
+        if x.kind != .Lines { m = p.matrix_of(at).after(m) }
         let by = p.slide(at)
         m = looks.geom.Affine.moved(x.x + by.0, x.y + by.1).after(m)
         at = x.up

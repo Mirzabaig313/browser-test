@@ -274,6 +274,15 @@ pub struct Own {
     pub moves: u32 = 0
     pub origin_x: Len = Len { unit: .P, v: 0.5 }
     pub origin_y: Len = Len { unit: .P, v: 0.5 }
+    pub origin_z: f32 = 0.0
+    /// `perspective`: how far the eye is in front of what stands in this box, 0: not said; and where it looks.
+    pub eye: f32 = 0.0
+    pub eye_x: Len = Len { unit: .P, v: 0.5 }
+    pub eye_y: Len = Len { unit: .P, v: 0.5 }
+    /// What stands in it keeps its depth.
+    pub solid: bool = false
+    /// Turned around, nothing of it is to be seen.
+    pub no_back: bool = false
     pub shift: u32 = 0
     pub scale: u32 = 0
     pub turn: f32 = 0.0
@@ -337,7 +346,7 @@ pub enum Prop {
     BackColor, BackImage, BackX, BackY, BackSize, BackRepeat, BackOrigin, BackClip
     MaskImage, MaskX, MaskY, MaskSize, MaskRepeat
     TextOverflow, Contain, ContentShown, GuessWidth, GuessHeight, AnimLine, RangeFrom, RangeTo, ViewLine, ScrollLine, LineInset, LineScope, BoxOrient, ClipMargin, LineClamp, BlockClamp, TextBoxTrim, TextBoxEdge, VerticalAlign, DecoLine, DecoColor, DecoStyle, DecoThickness, Content, CounterReset, CounterIncrement, CounterSet
-    TableLayout, Bidi, ObjectFit, ObjectPosition, Transform, TransformOrigin, Translate, Scale, Rotate, ClipPath, Clip, Appearance, ColumnCount, ColumnWidth, BreakInside, BreakBefore, BreakAfter
+    TableLayout, Bidi, ObjectFit, ObjectPosition, Transform, TransformOrigin, Eye, EyeAt, IsSolid, NoBack, Translate, Scale, Rotate, ClipPath, Clip, Appearance, ColumnCount, ColumnWidth, BreakInside, BreakBefore, BreakAfter
     AlignItems, JustifyItems, AlignSelf, JustifySelf, AlignContent, JustifyContent, RowGap, ColumnGap, Order, FlexDirection, FlexWrap, FlexGrow, FlexShrink, FlexBasis
     GridColumns, GridRows, GridAutoColumns, GridAutoRows, GridAutoFlow, GridAreas, GridRowStart, GridRowEnd, GridColumnStart, GridColumnEnd
     ContainerType, ContainerName, StopColor, StopOpacity
@@ -554,7 +563,11 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .ObjectFit => s.o.fit = as_word(v)
         .ObjectPosition => { let x = two(v, k); s.o.fit_x = x.x; s.o.fit_y = x.y }
         .Transform => s.o.moves = as_list(v)
-        .TransformOrigin => { let x = two(v, k); s.o.origin_x = x.x; s.o.origin_y = x.y }
+        .TransformOrigin => { let x = two(v, k); s.o.origin_x = x.x; s.o.origin_y = x.y; s.o.origin_z = match v { .List(l) if k.get(l).len == 3 => as_num(k.item(l, 2)), _ => 0.0 } }
+        .Eye => s.o.eye = as_num(v)
+        .EyeAt => { let x = two(v, k); s.o.eye_x = x.x; s.o.eye_y = x.y }
+        .IsSolid => s.o.solid = as_on(v)
+        .NoBack => s.o.no_back = as_on(v)
         .Translate => s.o.shift = as_list(v)
         .Scale => s.o.scale = as_list(v)
         .Rotate => s.o.turn = as_num(v)
@@ -794,7 +807,11 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .ObjectFit => .Word(s.o.fit)
         .ObjectPosition => pair(mut k, s.o.fit_x, s.o.fit_y)
         .Transform => listed(s.o.moves)
-        .TransformOrigin => pair(mut k, s.o.origin_x, s.o.origin_y)
+        .TransformOrigin => if s.o.origin_z == 0.0 { pair(mut k, s.o.origin_x, s.o.origin_y) } else { Val.List(k.add([Val.Len(s.o.origin_x), Val.Len(s.o.origin_y), Val.Len(px(s.o.origin_z))])) }
+        .Eye => if s.o.eye > 0.0 { .Len(px(s.o.eye)) } else { .Num(0.0) }
+        .EyeAt => pair(mut k, s.o.eye_x, s.o.eye_y)
+        .IsSolid => flag(s.o.solid)
+        .NoBack => flag(s.o.no_back)
         .Translate => listed(s.o.shift)
         .Scale => listed(s.o.scale)
         .Rotate => .Num(s.o.turn)
@@ -870,5 +887,5 @@ pub fn blocked(display: u8) -> u8 {
 
 /// Is it drawn as one picture together with all that is in it?
 pub fn Own.is_stack(o: Own) -> bool {
-    o.opacity < 1.0 || o.moves != 0 || o.shift != 0 || o.scale != 0 || o.turn != 0.0 || o.mix != 0 || o.isolate || o.blur > 0.0 || o.back_blur > 0.0 || o.masks[0] != 0 || o.clip != 0 || o.clip_box != 0 && o.is_out() || o.position == FIXED || o.position == STICKY || o.contain & 3 != 0
+    o.eye > 0.0 || o.solid || o.no_back || o.opacity < 1.0 || o.moves != 0 || o.shift != 0 || o.scale != 0 || o.turn != 0.0 || o.mix != 0 || o.isolate || o.blur > 0.0 || o.back_blur > 0.0 || o.masks[0] != 0 || o.clip != 0 || o.clip_box != 0 && o.is_out() || o.position == FIXED || o.position == STICKY || o.contain & 3 != 0
 }

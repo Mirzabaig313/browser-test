@@ -41,6 +41,8 @@ struct Open {
     own: Vec<(Tag, f32)>,
     /// The font at a weight and, if its letters change with the size, at a size.
     at: HashMap<(u32, u32), Font>,
+    /// Signs of formulas that grow.
+    signs: math::Signs,
 }
 
 #[derive(Default)]
@@ -185,11 +187,14 @@ fn put(shelf: &mut Shelf, data: &[u8], blob: Blob, index: u32) -> Option<u32> {
     let font = Font::new(blob, index)?;
     let has = |tag: &[u8; 4]| font.axes().iter().any(|a| a.tag() == Tag::new(tag));
     let (has_weight, has_size) = (has(b"wght"), has(b"opsz"));
-    // For fonts of the PostScript kind browsers measure the letter x itself instead of believing the file.
-    if FontRef::from_index(data, index).is_ok_and(|f| f.table_data(Tag::new(b"CFF ")).is_some())
+    // For fonts of the PostScript kind browsers measure the letter x itself instead of believing the file, and for old ones that say nothing.
+    let file = FontRef::from_index(data, index).ok()?;
+    let silent = file.os2().ok().and_then(|o| o.sx_height()).is_none_or(|x| x <= 0);
+    if (silent || file.table_data(Tag::new(b"CFF ")).is_some())
         && let Some(x) = drawn_high(&font)
     {
-        facts[8] = x;
+        // On Linux it is measured as drawn at its size, in whole points: that is said by a minus.
+        facts[8] = if silent && cfg!(target_os = "linux") { -x } else { x };
     }
     facts[3] = if has_weight { 1.0 } else { 0.0 };
     if has_size {
@@ -198,7 +203,7 @@ fn put(shelf: &mut Shelf, data: &[u8], blob: Blob, index: u32) -> Option<u32> {
     // Text asks for the ordinary width, which need not be the one that the file begins with.
     let own: Vec<(Tag, f32)> = font.axes().iter().filter(|a| a.tag() == Tag::new(b"wdth") && a.default_value() != 100.0).map(|a| (a.tag(), 100f32.min(a.max_value()).max(a.min_value()))).collect();
     shelf.last += 1;
-    shelf.open.insert(shelf.last, Open { font, index, facts, has_weight, has_size, own, at: HashMap::new() });
+    shelf.open.insert(shelf.last, Open { font, index, facts, has_weight, has_size, own, at: HashMap::new(), signs: math::Signs::default() });
     Some(shelf.last)
 }
 
@@ -393,7 +398,7 @@ pub unsafe extern "C" fn owl_letters_vary(font: u32, axes: *const u32, len: usiz
         }
         let mut own = own;
         own.extend(old.own.iter().filter(|o| axes.chunks_exact(2).all(|p| Tag::from_be_bytes(p[0].to_be_bytes()) != o.0)));
-        let new = Open { font: old.font.clone(), index: old.index, facts: old.facts, has_weight: old.has_weight, has_size: old.has_size, own, at: HashMap::new() };
+        let new = Open { font: old.font.clone(), index: old.index, facts: old.facts, has_weight: old.has_weight, has_size: old.has_size, own, at: HashMap::new(), signs: math::Signs::default() };
         shelf.last += 1;
         shelf.open.insert(shelf.last, new);
         Some(shelf.last)
@@ -631,11 +636,15 @@ pub unsafe extern "C" fn owl_letters_grow(font: u32, letter: u32, want: f32, poi
     // SAFETY: as the caller promises.
     let Some(to) = (unsafe { room(at, len) }) else { return 0 };
     with(0, |shelf| {
-        let f = shelf.open.get(&font)?;
+        let f = shelf.open.get_mut(&font)?;
+        let mut signs = std::mem::take(&mut f.signs);
+        let f = &*f;
         let em = f32::from(f.font.units_per_em().max(1));
         let widths = f.font.glyph_metrics();
         let (head, rest) = to.split_at_mut_checked(3)?;
-        let (count, tall, widest, wide) = math::grow(&f.font, for_math(f)?, |g| widths.h_advance(GlyphId::new(g)) / em, letter, want, points.clamp(0.1, 10000.0), rest)?;
+        let grown = for_math(f).and_then(|table| signs.grow(&f.font, table, |g| widths.h_advance(GlyphId::new(g)) / em, letter, want, points.clamp(0.1, 10000.0), rest));
+        shelf.open.get_mut(&font)?.signs = signs;
+        let (count, tall, widest, wide) = grown?;
         head.copy_from_slice(&[tall.to_bits(), widest.to_bits(), wide.to_bits()]);
         Some(count)
     })
