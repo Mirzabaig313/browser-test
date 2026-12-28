@@ -36,7 +36,9 @@ jobs:
           node-version: 24
       - name: crossbench at one fixed commit
         run: |
-          python3 -m venv ../cb && ../cb/bin/pip install -q "git+https://chromium.googlesource.com/crossbench@7e6c3655d978b93befd06ab22c517a99044ea5ca"
+          # Without its submodules: one of them only opens for Google itself, and none is needed here.
+          git init -q ../crossbench && git -C ../crossbench fetch -q --depth 1 https://chromium.googlesource.com/crossbench 7e6c3655d978b93befd06ab22c517a99044ea5ca && git -C ../crossbench checkout -q FETCH_HEAD
+          python3 -m venv ../cb && ../cb/bin/pip install -q -e ../crossbench
           google-chrome --version
           node fetch.mjs playwright three
       - name: In turns
