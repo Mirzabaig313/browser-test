@@ -4,7 +4,7 @@
 
 Two engines are in this folder:
 
-- **The engine with scripts, pictures and 3D**, for Macs with Apple chips: [`keeper/`](keeper/README.md) (network, cookies, tools for agents), [`page/`](page/README.md) and [`world/`](world/NOTES.md) (the page and its scripts, in a closed process), [`looks/`](looks/NOTES.md) (style, layout, drawing), [`stage/`](stage/NOTES.md) (WebGL, WebGPU, canvas), [`wire/`](wire) (HTTP and TLS).
+- **The engine with scripts, pictures and 3D**, for Macs with Apple chips and for Linux x64 (there without 3D and the 2D canvas yet): [`keeper/`](keeper/README.md) (network, cookies, tools for agents), [`page/`](page/README.md) and [`world/`](world/NOTES.md) (the page and its scripts, in a closed process), [`looks/`](looks/NOTES.md) (style, layout, drawing), [`stage/`](stage/NOTES.md) (WebGL, WebGPU, canvas), [`wire/`](wire) (HTTP and TLS).
 - **The light engine**, without scripts. The rest of this file is about it.
 
 # The light engine

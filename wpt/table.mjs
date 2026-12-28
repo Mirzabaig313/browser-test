@@ -16,6 +16,8 @@ export function compare(files, reference = REFERENCE) {
     const [head, ...rows] = lines.trim().split('\n').map(l => JSON.parse(l)), b = all[head.browser] ??= { ...head, rows: new Map() };
     for (const r of rows) b.rows.set(r.test, { ...r, tests: named(r.tests) });
   }
+  const commits = new Set(Object.values(all).map(b => b.commit));
+  if (commits.size > 1) throw new Error('these results are of different versions of the tests: ' + [...commits].join(', '));
   const names = Object.keys(all).sort((a, b) => (a === reference) - (b === reference) || a.localeCompare(b)), folders = Object.values(all)[0].folders ?? FOLDERS;
   // Only pages that were run in all of them.
   const pages = [...all[names[0]].rows.keys()].filter(t => names.every(n => all[n].rows.has(t))), sum = {};
@@ -30,12 +32,14 @@ export function compare(files, reference = REFERENCE) {
       }
     }
   }
-  return { names, folders: folders.filter(f => sum[f]), sum, pages: pages.length, all };
+  return { names, folders: folders.filter(f => sum[f]), sum, pages: pages.length, all, listed: !!all[reference] };
 }
 
-export function table({ names, folders, sum, pages, all }) {
+export function table({ names, folders, sum, pages, all, listed }) {
   const pct = (a, b) => b ? (100 * a / b).toFixed(1) + ' %' : '–', line = a => '| ' + a.join(' | ') + ' |', first = all[names[0]], out = [];
   out.push('# web-platform-tests', '', `Commit \`${first.commit}\`. ${pages} pages with ${sum.all[names[0]].tests} tests ran in every browser. Left out for all: ${Object.entries(first.left).map(([k, v]) => `${v} ${k}`).join(', ')}.`, '');
+  // Without Chromium's list a page that ends without a word counts 0 of 0 instead of 0 of its tests, and the program looks better than it is.
+  if (!listed) out.push('**Not to be compared with other tables:** Chromium is not among these results, so tests on pages that ended without a result are missing from the count.', '');
   out.push('**Tests passed**, of those that Chromium has on the same page', '', line(['Folder', 'Tests', ...names.map(n => `${n} ${all[n].version ?? ''}`.trim())]), line(['---', '---:', ...names.map(() => '---:')]));
   for (const f of [...folders, 'all']) out.push(line([f === 'all' ? '**All**' : f, sum[f][names[0]].tests, ...names.map(n => pct(sum[f][n].ok, sum[f][n].tests))]));
   out.push('', '**Pages where every test passed**, and what went wrong with whole pages', '', line(['', ...names]), line(['---', ...names.map(() => '---:')]));

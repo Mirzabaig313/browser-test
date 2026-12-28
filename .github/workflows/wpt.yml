@@ -1,5 +1,5 @@
 # Runs web-platform-tests on computers of GitHub, which are free for public repositories: every browser in parts at the same time, all on the
-# same kind of computer. The engine in engine/ runs only on Macs with Apple chips, so that is the usual choice. It changes nothing in the
+# same kind of computer. The engine in engine/ also runs on Macs with Apple chips, when that is chosen. It changes nothing in the
 # repository and needs no secrets. The table is in the summary of the run, all results in its artifacts.
 name: web-platform-tests
 
@@ -161,7 +161,10 @@ jobs:
           node-version: 24
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p 'wpt-*' -D all
+        # Chromium's list of tests is the measure. When it did not run this time, it comes from the run that is kept for that.
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p 'wpt-*' -D all
+          ls -d all/wpt-playwright-shell-* 2> /dev/null || gh run download 52173012772 -R "$GITHUB_REPOSITORY" -p 'wpt-playwright-shell-*' -D all || echo "no list of Chromium"
       - run: node wpt/table.mjs all/*/*.jsonl | tee wpt.md >> "$GITHUB_STEP_SUMMARY"; cat wpt.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

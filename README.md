@@ -8,34 +8,36 @@ It measures whether a browser gets the right result, how long that takes, and ho
 
 ## Results
 
-The third public run, on 28 December 2026 on one of GitHub's own computers (Linux, 4 processors), five rounds. The programs are in the order of the alphabet.
+The fourth public run, on 28 December 2026 on one of GitHub's own computers (Linux, 4 processors), five rounds. It is the first on Linux with our own engine. The programs are in the order of the alphabet.
 
-| Program | Reading and acting | Pictures and PDF | 3D | Start, ms | Read 60 products, ms | Pages per second, 8 at once | Highest memory, MiB | Real websites |
+| Program | Reading and acting | Pictures and PDF | 3D | Start, ms | Read 60 products, ms | Pages per second, 8 at once | Memory after the start, MiB | Highest memory, MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| agent-browser | 8 of 8 | 4 of 4 | 2 of 3 | 650 | 45.8 | 25.8 | 728 | 19 of 19 |
-| Blood Browser | 8 of 8 | 4 of 4 | 2 of 3 | 25.1 | 5.42 | 137 | 71.1 | 18 of 19 |
-| Bloodwright (raihankhan-rk) | 8 of 8 | 3 of 4 | 2 of 3 | 242 | 34.6 | 23.1 | 603 | 18 of 19 |
-| Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 35.6 | 11.0 | 134 | 75.9 | 18 of 19 |
-| Moli | 8 of 8 | 4 of 4 | 0 of 3 | 55.6 | 20.6 | 20.6 | 130 | 15 of 19 |
-| Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 36.7 | 14.7 | 106 | 82.5 | 19 of 19 |
-| Playwright, full Chromium | 8 of 8 | 4 of 4 | 2 of 3 | 254 | 29.9 | 24.6 | 641 | the measure |
-| Playwright, headless shell | 8 of 8 | 4 of 4 | 3 of 3 | 105 | 26.2 | 52.6 | 463 | 19 of 19 |
-| Puppeteer | 8 of 8 | 4 of 4 | 2 of 3 | 320 | 25.4 | 32.0 | 583 | 19 of 19 |
+| agent-browser | 8 of 8 | 4 of 4 | 2 of 3 | 477 | 38.5 | 36.7 | 485 | 709 |
+| Blood Browser | 8 of 8 | 4 of 4 | 2 of 3 | 21.9 | 4.52 | 198 | 24.3 | 70.6 |
+| Bloodwright (raihankhan-rk) | 8 of 8 | 3 of 4 | 2 of 3 | 171 | 25.0 | 31.5 | 306 | 607 |
+| Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 25.2 | 9.09 | 181 | 30.1 | 76.0 |
+| Moli | 8 of 8 | 4 of 4 | 0 of 3 | 46.6 | 16.1 | 22.6 | 66.6 | 152 |
+| Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 30.1 | 10.8 | 144 | 37.9 | 81.4 |
+| **Owl engine** (ours, in the making) | 8 of 8 | 1 of 4 | 0 of 3 | 45.4 | 49.2 | 38.9 | 45.8 | 140 |
+| Playwright, full Chromium | 8 of 8 | 4 of 4 | 2 of 3 | 199 | 23.0 | 32.0 | 350 | 644 |
+| Playwright, headless shell | 8 of 8 | 4 of 4 | 3 of 3 | 84.4 | 18.0 | 72.6 | 189 | 470 |
+| Puppeteer | 8 of 8 | 4 of 4 | 2 of 3 | 226 | 18.3 | 43.5 | 340 | 565 |
 
 - **The first three columns** count the tasks that were right on every try. In the columns with times and memory stands the middle value.
-- **Highest memory** is that of the program and everything it started, while it reads six pages.
-- **Real websites**: 19 public pages, each opened once. Counted are those where a program showed at least 80 % of the words that Chrome had shown just before.
-- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer, agent-browser and the Bloodwright of raihankhan-rk (on four of five tries) draw it in software, but their screenshots are empty. Only the headless shell shows it, when it gets a switch for it. Three.js scenes run in Blood Browser at less than one picture a second, in Chromium at three.
-- **Bloodwright.** Two projects have this name. Only the one of raihankhan-rk is tested from now on; the other is still in the full tables of this run. It starts Chromium, so its speed and memory are those of Chromium and of the way it drives it. It leaves the scroll bar in the picture of a full page, so that the picture is too narrow.
-- **Another computer gives other numbers.** The [first run](runs/2026-12-27.md) had a faster processor, and Blood Browser read 190 pages a second there instead of 137. Compare programs within one run.
+- **Memory** is that of the program and everything it started: after the start, and the highest while it reads six pages.
+- **Our engine is not in front here.** It reads and acts without a mistake, but it is slower than the other light engines at small pages, because it starts a new closed process for each page, and it takes more memory. On Linux it has no 3D and no 2D canvas yet, and nowhere a picture of a full page in one piece or a PDF. Its screenshots are right except for the canvas, so they count as wrong.
+- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer, agent-browser and the Bloodwright of raihankhan-rk (on four of five tries) draw it in software, but their screenshots are empty. Only the headless shell shows it, when it gets a switch for it. Three.js scenes run in Blood Browser at less than one picture a second, in Chromium at four.
+- **Bloodwright.** Two projects have this name; the one of raihankhan-rk is tested. It starts Chromium, so its speed and memory are those of Chromium and of the way it drives it. It leaves the scroll bar in the picture of a full page, so that the picture is too narrow.
+- **Real websites** were not opened in this run. In the [third run](runs/2026-12-28-new-versions.md) each program opened 19 public pages once, and at least 80 % of the words that Chrome had shown were there on 19 pages with agent-browser, Obscura, Puppeteer and the headless shell, on 18 with Blood Browser, Bloodwright and Lightpanda, and on 15 with Moli. The Owl engine was not part of it.
+- **Another computer gives other numbers.** The third run had a slower processor, and Blood Browser read 137 pages a second there instead of 198. Compare programs within one run.
 
-[All tables of this run](runs/2026-12-28-new-versions.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52277326884) has the raw data and pictures. The run before it, with older versions of three programs, is [here](runs/2026-12-28.md).
+[All tables of this run](runs/2026-12-28-owl-engine.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52293700296) has the raw data and pictures. The runs before it: [third](runs/2026-12-28-new-versions.md), [second](runs/2026-12-28.md), [first](runs/2026-12-27.md).
 
 Owl Headless is not in this run yet. It will be added with its next version.
 
 ### On a Mac, with the Owl engine
 
-The Owl engine runs only on Macs so far, so it has a table of its own: 28 December 2026, five rounds, all programs on the same Mac of GitHub (virtual, 3 processors).
+28 December 2026, five rounds, all programs on the same Mac of GitHub (virtual, 3 processors).
 
 | Program | Reading and acting | Pictures and PDF | 3D | Start, ms | Read 60 products, ms | Pages per second, 8 at once | Memory after the start, MiB | Highest memory, MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -96,9 +98,9 @@ Every visit has new contents that cannot be known before. An old or invented ans
 
 ## The Owl engine
 
-[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips. It is here so that its tests can run on computers of GitHub. It has [a table of its own](#on-a-mac-with-the-owl-engine), because it runs only on Macs so far.
+[`engine/`](engine) is a browser engine of our own, in the making: pages with scripts, text, pictures and 3D (WebGL2, WebGPU) without Chromium, for Macs with Apple chips and for Linux (x64), where 3D and the 2D canvas are still missing. It is here so that its tests can run on computers of GitHub.
 
-In [web-platform-tests](wpt/README.md), the tests that the makers of browsers share, it passes 93.0 % in ten folders for reading pages and running their scripts, each folder with the same weight. Chromium passes 97.8 %, both as headless shell and through Bloodwright, Moli 93.9 %, Blood Browser 92.9 %, Lightpanda 73.1 %, Obscura 40.8 %. We chose the folders, and the engine is ours: the page there says what that means.
+In [web-platform-tests](wpt/README.md), the tests that the makers of browsers share, it passes 95.1 % in ten folders for reading pages and running their scripts, each folder with the same weight. Chromium passes 97.8 %, both as headless shell and through Bloodwright, Moli 93.9 %, Blood Browser 92.9 %, Lightpanda 73.1 %, Obscura 40.8 %. We chose the folders, and the engine is ours: the page there says what that means.
 
 **It is not ready to be used.** Nobody outside has looked at its security. Do not open pages with it where you are signed in. Its licence is in [`engine/README.md`](engine/README.md): MIT or Apache-2.0, and one file under the Mozilla Public License 2.0.
 
