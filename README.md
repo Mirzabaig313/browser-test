@@ -15,7 +15,6 @@ The second public run, on 28 December 2026 on one of GitHub's own computers (Lin
 | agent-browser | 8 of 8 | 4 of 4 | 2 of 3 | 561 | 49.3 | 28.8 | 732 | 19 of 19 |
 | Blood Browser | 8 of 8 | 4 of 4 | 2 of 3 | 26.0 | 5.68 | 133 | 69.1 | 18 of 19 |
 | Bloodwright (raihankhan-rk) | 8 of 8 | 3 of 4 | 2 of 3 | 267 | 30.1 | 23.3 | 658 | 18 of 19 |
-| Bloodwright (Thimorrow) | 8 of 8 | 4 of 4 | 2 of 3 | 139 | 28.1 | 45.9 | 428 | 17 of 19 |
 | Lightpanda | 8 of 8 | 0 of 4 | 0 of 3 | 33.4 | 11.7 | 134 | 76.0 | 17 of 19 |
 | Moli | 8 of 8 | 4 of 4 | 0 of 3 | 55.5 | 20.7 | 20.7 | 131 | 14 of 19 |
 | Obscura | 8 of 8 | 3 of 4 | 0 of 3 | 47.7 | 14.0 | 96.4 | 84.7 | 18 of 19 |
@@ -26,8 +25,8 @@ The second public run, on 28 December 2026 on one of GitHub's own computers (Lin
 - **The first three columns** count the tasks that were right on every try. In the columns with times and memory stands the middle value.
 - **Highest memory** is that of the program and everything it started, while it reads six pages.
 - **Real websites**: 19 public pages, each opened once. Counted are those where a program showed at least 80 % of the words that Chrome had shown just before.
-- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer, agent-browser and the Bloodwright of raihankhan-rk (on four of five tries) draw it in software, but their screenshots are empty. Only the headless shell shows it, when it gets a switch for it; the Bloodwright of Thimorrow uses the same shell, but takes no such switches. Three.js scenes run in Blood Browser at less than one picture a second, in Chromium at three.
-- **Bloodwright.** Two projects have this name. Both start Chromium, so their speed and memory are those of Chromium and of the way they drive it. The one of raihankhan-rk leaves the scroll bar in the picture of a full page, so that the picture is too narrow.
+- **WebGPU** is the 3D task that most miss. There is no graphics card in this computer. Full Chromium, Puppeteer, agent-browser and the Bloodwright of raihankhan-rk (on four of five tries) draw it in software, but their screenshots are empty. Only the headless shell shows it, when it gets a switch for it. Three.js scenes run in Blood Browser at less than one picture a second, in Chromium at three.
+- **Bloodwright.** Two projects have this name; from now on only the one of raihankhan-rk is tested, and the other is still in the tables of this run. It starts Chromium, so its speed and memory are those of Chromium and of the way it drives it. It leaves the scroll bar in the picture of a full page, so that the picture is too narrow.
 - **Another computer gives other numbers.** The [first run](runs/2026-12-27.md) had a faster processor, and Blood Browser read 190 pages a second there instead of 133. Compare programs within one run.
 
 [All tables of this run](runs/2026-12-28.md), with the lowest and highest values, what went wrong, and all versions. [The run itself](https://github.com/Mirzabaig313/browser-test/actions/runs/52256512341) has the raw data and pictures.
@@ -41,7 +40,6 @@ Owl Headless is not in this run yet. It will be added with its next version.
 | [agent-browser](https://github.com/vercel-labs/agent-browser) | Commands for AI agents, with Chromium | its commands |
 | [Blood Browser](https://github.com/context-dot-dev/blood-browser) | An engine of its own | Playwright |
 | [Bloodwright, raihankhan-rk](https://github.com/raihankhan-rk/bloodwright) | A starter around Playwright, with the full Chromium | Playwright |
-| [Bloodwright, Thimorrow](https://github.com/Thimorrow/bloodwright) | A driver of its own with Playwright's names, written in Blood, with the headless shell | itself |
 | [Lightpanda](https://github.com/lightpanda-io/browser) | An engine of its own | Playwright |
 | [Moli](https://github.com/lexmount/moli) | An engine of its own | Playwright |
 | [Obscura](https://github.com/h4ckf0r0day/obscura) | An engine of its own | Playwright |

@@ -157,18 +157,6 @@
     ],
     "main": "node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js"
   },
-  "bloodwright": {
-    "version": "0.1.2",
-    "licence": "Apache-2.0",
-    "home": "https://github.com/Thimorrow/bloodwright",
-    "any": [
-      {
-        "url": "https://registry.npmjs.org/bloodwright/-/bloodwright-0.1.2.tgz",
-        "sha256": "284eae76cd85b60bb968b3849d62f99fb0045380bb76d221dcefd2db8538b5bf"
-      }
-    ],
-    "main": "client/index.js"
-  },
   "bloodwright-core": {
     "version": "0.1.0-alpha.3",
     "licence": "Apache-2.0",

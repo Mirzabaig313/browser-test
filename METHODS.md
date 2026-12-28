@@ -43,7 +43,7 @@ What “at once” means depends on how a program is meant to be used:
 | Program | Each further page is |
 | --- | --- |
 | Blood Browser, Lightpanda, Moli, Obscura | another connection to the same server |
-| Playwright, Puppeteer, both Bloodwrights, Owl Headless as library | another context of the same browser |
+| Playwright, Puppeteer, Bloodwright, Owl Headless as library | another context of the same browser |
 | agent-browser | another session, with its own browser |
 | Owl Headless over MCP | another server, with its own browser |
 
@@ -55,7 +55,7 @@ The benchmark, its server and the tested program share the processors. At severa
 
 - **macOS**: the footprint, as in Activity Monitor. It contains graphics memory.
 - **Linux**: the PSS, where shared memory is divided between the processes that share it. When a process in a sandbox hides its PSS, its whole resident memory counts instead, which is too much rather than too little.
-- **What is contained.** The part of Playwright, Puppeteer and Owl Headless as a library that runs inside the benchmark is not measured; what a tool starts as a process of its own is. That is a disadvantage for agent-browser, for Owl Headless over MCP and, by a small driver, for the Bloodwright of Thimorrow.
+- **What is contained.** The part of Playwright, Puppeteer and Owl Headless as a library that runs inside the benchmark is not measured; what a tool starts as a process of its own is. That is a disadvantage for agent-browser and for Owl Headless over MCP.
 - **Memory** starts with a fresh program. *One page* is one second after the products page. *Highest* is over six pages that are only read. *Idle* is 8 seconds after the last one, which stays open. Some programs load fonts and other things only when they have to draw; therefore there is also the memory after the picture tasks.
 - **Processor time** includes all processors. Processes that live shorter than the meter looks can be missed; for commands started directly by the benchmark the system gives the exact sum.
 
@@ -68,9 +68,9 @@ The usual settings of each program, or what its documentation recommends for the
 | Lightpanda | `--load-resources iframe` and `stylesheet`: the pages have a frame and styles. Telemetry off with its switch |
 | Moli | `--layout` for clicking, pictures and websites, `--resource` for pictures with images, as its documentation says. Plain for reading, load and memory |
 | Obscura | `--allow-private-network`, because the pages are on the same computer. For WebGL on Linux x64 its separate WebGL preview |
-| Puppeteer, agent-browser, Owl Headless, Bloodwright of raihankhan-rk | On Linux without Chromium's sandbox where they have a switch for it. Playwright does so by itself |
+| Puppeteer, agent-browser, Owl Headless, Bloodwright | On Linux without Chromium's sandbox where they have a switch for it. Playwright does so by itself |
 | Owl engine | Only on Macs. Used over MCP like an agent does: it finds what it clicks by the name that a person sees. `JSC_useJIT=0`: on a person's Mac the system does not let it compile scripts while they run, but on the Macs of GitHub that protection is off, and it would be faster there than it really is |
-| All with Chromium | Only for 3D: the same switches for all, see [`drivers/chromium.mjs`](drivers/chromium.mjs). On a Mac they turn on the graphics card. The Bloodwright of Thimorrow refuses such switches and runs without them |
+| All with Chromium | Only for 3D: the same switches for all, see [`drivers/chromium.mjs`](drivers/chromium.mjs). On a Mac they turn on the graphics card. |
 
 Pages have 1280 x 720 points.
 

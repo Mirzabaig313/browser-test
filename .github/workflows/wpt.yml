@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       browsers:
-        description: "Names with spaces between; empty for all: owl-engine blood lightpanda moli obscura playwright-shell bloodwright bloodwright-core"
+        description: "Names with spaces between; empty for all: owl-engine blood lightpanda moli obscura playwright-shell bloodwright-core"
         default: ''
         type: string
       folders:
@@ -64,7 +64,7 @@ jobs:
           case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
           python3 - <<'P' >> "$GITHUB_OUTPUT"
           import json, os, sys
-          known = ["owl-engine", "playwright-shell", "lightpanda", "blood", "moli", "obscura", "bloodwright", "bloodwright-core"]; mac = os.environ["SYSTEM"] == "mac"
+          known = ["owl-engine", "playwright-shell", "lightpanda", "blood", "moli", "obscura", "bloodwright-core"]; mac = os.environ["SYSTEM"] == "mac"
           take = os.environ["BROWSERS"].split() or known
           if set(take) - set(known): sys.exit("browsers: only " + " ".join(known))
           # GitHub has few Macs: the slow browsers in two parts, the others in one.
@@ -114,8 +114,8 @@ jobs:
       - name: Fetch the browser and what drives it, in exact versions with checksums
         if: ${{ matrix.browser != 'owl-engine' }}
         run: |
-          node fetch.mjs playwright ${{ matrix.browser == 'playwright-shell' && 'chromium-shell' || matrix.browser == 'bloodwright' && 'bloodwright chromium-shell' || matrix.browser == 'bloodwright-core' && 'bloodwright-core chromium' || matrix.browser }}
-          # The second line lets Chromium close its sandbox, which one of the programs insists on; bench.yml does the same.
+          node fetch.mjs playwright ${{ matrix.browser == 'playwright-shell' && 'chromium-shell' || matrix.browser == 'bloodwright-core' && 'bloodwright-core chromium' || matrix.browser }}
+          # The second line lets Chromium close its sandbox, which some programs insist on; bench.yml does the same.
           if [ "$(uname)" = Linux ]; then
             node .cache/playwright-*/cli.js install-deps chromium > /dev/null
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
