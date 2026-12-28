@@ -1,0 +1,22 @@
+# Fixed on 2026-12-28 before any recording: shops and firms, news, technical pages, other languages and old pages.
+# A page that refuses, or has under 60 elements, is replaced by the next spare of its group. No page is looked at before the first result.
+e00 https://www.williams-sonoma.com/
+e01 https://www.crutchfield.com/
+e02 https://www.hetzner.com/
+e03 https://www.atlassian.com/
+e04 https://www.nintendo.com/us/
+f00 https://www.propublica.org/
+f01 https://www.theregister.com/
+f02 https://www.liberation.fr/
+f03 https://www.dw.com/en/
+f04 https://www.newscientist.com/
+g00 https://docs.ruby-lang.org/en/3.4/String.html
+g01 https://www.lua.org/manual/5.4/manual.html
+g02 https://ziglang.org/documentation/0.14.0/
+g03 https://redis.io/docs/latest/commands/set/
+g04 https://www.haproxy.org/
+h00 https://www.corriere.it/
+h01 https://www.daum.net/
+h02 https://www.onet.pl/
+h03 https://www.rediff.com/
+h04 https://www.cs.cmu.edu/~dst/

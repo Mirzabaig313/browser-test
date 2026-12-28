@@ -1,0 +1,10 @@
+Package {
+    name: "view"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["owl_letters_*", "owl_pictures_*"]
+        common: Link { lib_dirs: ["lib"], libs: ["owl_letters"] }
+    }
+    deps: [Dep { name: "looks", source: .Path { path: "looks" }, caps: [], allow_ffi: true }, Dep { name: "marrow", source: .Path { path: "marrow" }, caps: [] }]
+}

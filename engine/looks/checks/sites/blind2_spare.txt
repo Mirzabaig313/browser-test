@@ -1,0 +1,12 @@
+e10 https://www.bosch.com/
+e11 https://www.philips.com/
+e12 https://www.rei.com/
+f10 https://phys.org/
+f11 https://www.scientificamerican.com/
+f12 https://www.publico.pt/
+g10 https://ffmpeg.org/ffmpeg.html
+g11 https://www.erlang.org/doc/
+g12 https://docs.gradle.org/current/userguide/userguide.html
+h10 https://www.sapo.pt/
+h11 https://www.idnes.cz/
+h12 https://www.delfi.lt/

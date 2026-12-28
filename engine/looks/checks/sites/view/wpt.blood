@@ -1,0 +1,163 @@
+/// Draws pages of web-platform-tests and compares each with the page that shows how it should look.
+namespace view.main
+
+/// An address as a file below the root: `dir` is the folder of the page or sheet that names it.
+fn resolved(from: str, address: str) -> str {
+    let v: [u8] = address
+    let end: u64 = 0
+    while end < v.len && v[end] != '?' && v[end] != '#' { end += 1 }
+    let all: Vec<u8> = []
+    if end > 0 && v[0] == '/' { } else {
+        let f: [u8] = from
+        let cut = f.len
+        while cut > 0 && f[cut - 1] != '/' { cut -= 1 }
+        all.push_bytes(f[0..cut])
+    }
+    all.push_bytes(unescaped(v[0..end]).view_of())
+    let parts: Vec<str> = []
+    let text = std.text.from_utf8_lossy(all.view_of())
+    for x in text.split("/") {
+        if x == "" || x == "." { continue }
+        if x == ".." { let _ = parts.try_pop(); continue }
+        parts.push(x.clone())
+    }
+    let out = ""
+    for i in 0u64..parts.len() { if i > 0 { out.push("/") }; out.push(parts[i]) }
+    out
+}
+
+fn take(root: str, name: str) -> Vec<u8> needs { std.sys.Fs } { (try std.sys.Fs.read(joined(root, name))).ok() ?? [] }
+
+fn web_sheet(mut p: looks.lay.Page, root: str, text: [u8], base: str, mut number: u32, layer: u32, deep: u32) needs { std.sys.Fs } {
+    if deep < 6 {
+        for i in p.imports(text, base) {
+            let full = p.t.atoms.text(i.address).to_vec()
+            let from = std.text.from_utf8_lossy(looks.css.sheet_of(full.view_of()))
+            let name = std.text.from_utf8_lossy(looks.css.address_of(full.view_of()))
+            if name.starts_with("data:") {
+                let v: [u8] = name
+                let k: u64 = 0
+                while k < v.len && v[k] != ',' { k += 1 }
+                let data = if name.contains(";base64,") { packed(name) } else { unescaped(v[std.num.min(k + 1, v.len)..v.len]) }
+                web_sheet(mut p, root, data.view_of(), base, mut number, i.layer, deep + 1)
+                continue
+            }
+            let to = resolved(if from == "" { base } else { from }, name)
+            let more = take(root, to)
+            if more.len() > 0 { web_sheet(mut p, root, more.view_of(), to, mut number, i.layer, deep + 1) }
+        }
+    }
+    number += 1
+    p.add_sheet(number, text, base, layer)
+}
+
+fn web_page(root: str, path: str) -> looks.lay.Page needs { std.sys.Fs, looks.letters.Letters } {
+    let screen = looks.css.Screen { w: 800.0, h: 600.0 }
+    let html = take(root, path)
+    let t = looks.tree.Tree.new()
+    {
+        let d = marrow.parse(html.view_of())
+        t.set_quirks(looks.tree.PAGE, d.quirks() == .Yes)
+        t.set_low_lines(looks.tree.PAGE, d.quirks() != .No)
+        fill(d, d.root(), mut t, looks.tree.PAGE)
+    }
+    t.is_xml = path.contains(".xht")
+    let s = looks.css.Styles.new(screen, mut t)
+    let p = looks.lay.Page.new(move t, move s)
+    let number: u32 = 0
+    let n = p.t.node(1).first
+    while n != 0 {
+        let g = p.t.tag(n)
+        if g == looks.word.STYLE || g == looks.word.LINK {
+            let fits = match p.t.value(n, looks.word.MEDIA) { .Some(m) => looks.css.media_fits(m, screen), .None => true }
+            if fits && g == looks.word.STYLE { let text = p.t.all_text(n); web_sheet(mut p, root, text.view_of(), path, mut number, 0, 0) }
+            if fits && g == looks.word.LINK {
+                let is_sheet = false
+                if p.t.value(n, looks.word.REL) is .Some(r) { let low = looks.atoms.small(r); let x = std.text.from_utf8_lossy(low.view_of()); is_sheet = x.contains("stylesheet") && !x.contains("alternate") }
+                if is_sheet { if p.t.value(n, looks.word.HREF) is .Some(h) {
+                    let to = resolved(path, std.text.from_utf8_lossy(h))
+                    let text = take(root, to)
+                    web_sheet(mut p, root, text.view_of(), to, mut number, 0, 0)
+                } }
+            }
+        }
+        n = p.t.after(n, 1)
+    }
+    web_settle(mut p, root, path)
+    p
+}
+
+fn web_settle(mut p: looks.lay.Page, root: str, path: str) needs { std.sys.Fs, looks.letters.Letters } {
+    for _ in 0u8..5 {
+        p.renew_all()
+        p.refresh()
+        if p.wanted.len() == 0 && p.f.wanted.len() == 0 { return }
+        let w = std.mem.replace(mut p.wanted, [])
+        for a in w {
+            let (name, data) = web_bytes(p, root, path, a)
+            if name.starts_with("data:") && !name.contains(";base64,") || is_drawing(data.view_of()) { drawing(mut p, a, data.view_of()) } else { let _ = p.give_picture(a, move data) }
+        }
+        let w = std.mem.replace(mut p.f.wanted, [])
+        for a in w { let (_, data) = web_bytes(p, root, path, a); p.f.give(a, data.view_of()) }
+    }
+}
+
+fn web_bytes(p: looks.lay.Page, root: str, path: str, a: u32) -> (str, Vec<u8>) needs { std.sys.Fs } {
+    let full = p.t.atoms.text(a)
+    let from = std.text.from_utf8_lossy(looks.css.sheet_of(full))
+    let name = std.text.from_utf8_lossy(looks.css.address_of(full))
+    if name.starts_with("data:") {
+        if name.contains(";base64,") { return (name.clone(), packed(name)) }
+        let v: [u8] = name
+        let i: u64 = 0
+        while i < v.len && v[i] != ',' { i += 1 }
+        return (name.clone(), unescaped(v[std.num.min(i + 1, v.len)..v.len]))
+    }
+    (name.clone(), take(root, resolved(if from == "" { path } else { from }, name)))
+}
+
+fn web_picture(root: str, path: str) -> Vec<u32> needs { std.sys.Fs, looks.letters.Letters } {
+    let p = web_page(root, path)
+    let d = looks.lay.Draw {}
+    let b = looks.band.Brush {}
+    let points: Vec<u32> = Vec.filled(480000, 0)
+    for round in 0u8..2 {
+        p.draw(mut d, 800, 600, 0.0, 0.0)
+        if p.wanted.len() == 0 { break }
+        if round == 0 { web_settle(mut p, root, path) }
+    }
+    if p.wanted.len() == 0 || d.l.ops.len() > 0 { let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 }) }
+    p.f.close()
+    points
+}
+
+fn save(points: [u32], to: str) needs { std.sys.Fs } fails { std.sys.IoError } { if looks.png.Writer.start(800, 600) is .Some(q) { q.add(points); std.sys.Fs.write(to, q.out)? } }
+
+/// `wpt ROOT LIST FROM [FOLDER]`: for each line from FROM on: its number, the largest difference of a colour, how many points differ, the time in us. With a folder both pictures are kept there.
+fn tests(args: [str]) needs { looks.letters.Letters, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let root = args[1]
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(args[2])?.view_of())
+    let from = std.num.parse_u64(args[3]) ?? 0
+    let (i, last, known) = (0u64, "", Vec<u32>.new())
+    for line in text.split("\n") {
+        let v: Vec<str> = []
+        for x in line.split("\t") { v.push(x.clone()) }
+        i += 1
+        if v.len() < 4 || i <= from { continue }
+        std.sys.Stdio.write_out("> ${i - 1}\n")?
+        let at = std.perf.now_ns()
+        let a = web_picture(root, v[1])
+        let time = ms(at)
+        if last != v[3] { known = web_picture(root, v[3]); last = v[3].clone() }
+        let (most, count) = (0u32, 0u64)
+        for k in 0u64..480000 {
+            let (x, y) = (a[k], known[k])
+            if x == y { continue }
+            let d: u32 = 0
+            for s in [0u32, 8, 16] { let (g, h) = (x >> s & 255, y >> s & 255); let e = if g > h { g - h } else { h - g }; if e > d { d = e } }
+            if d > 0 { count += 1; if d > most { most = d } }
+        }
+        std.sys.Stdio.write_out("${i - 1}\t$most\t$count\t$time\n")?
+        if args.len > 4 { save(a.view_of(), "${args[4]}/${i - 1}-a.png")?; save(known.view_of(), "${args[4]}/${i - 1}-b.png")? }
+    }
+}

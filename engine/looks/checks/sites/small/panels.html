@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Panels beside a part in the middle</title>
+<style>
+html, body { margin: 0; font: 16px Helvetica, sans-serif; height: 100%; overflow: hidden }
+.main { overflow: hidden }
+.left, .right { float: left; overflow: auto }
+.panel { width: 280px; margin: 10px 0; float: left; height: 300px }
+.split { width: 10px; float: left; height: 320px }
+.middle { float: left; width: 200px; height: 320px; background: #ddd }
+.menu { float: left; height: 300px }
+.right .menu { float: right }
+.button { padding: 10px }
+.button i { display: block; width: 18px; height: 18px; background: #369 }
+.content { padding-left: 10px; border-left: 1px solid #999; overflow: auto; height: 300px }
+.right .content { padding: 0 10px 0 0; border: 0; border-right: 1px solid #999 }
+.head { font-weight: bold; padding: 10px 0; border-bottom: 1px solid #999; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.head span { float: right; margin-right: 5px }
+</style>
+<div class="main">
+<div class="left"><div class="panel"><div class="menu"><div class="button"><i></i></div><div class="button"><i></i></div></div><div class="content"><div class="head">Parts<span>all</span></div><div>a_very_long_name_that_has_no_place_to_break_in_it</div><div>Second part</div></div></div><div class="split"></div></div>
+<div class="middle"></div>
+<div class="right"><div class="split"></div><div class="panel"><div class="menu"><div class="button"><i></i></div></div><div class="content"><div class="head">Details</div><table><tr><td>Points:<td>14,556</table></div></div></div>
+</div>

@@ -1,0 +1,513 @@
+/// Reads a saved page and works out its styles: `view folder [W H] [styles]`.
+namespace view.main
+
+/// Copies the tree of the parser into the page's own.
+fn fill(d: marrow.Document, at: u32, mut t: looks.tree.Tree, to: u32) {
+    let n = d.first_child(at)
+    while n != 0 {
+        let m: u32 = match d.kind(n) {
+            .Element => {
+                let space: looks.tree.Space = match d.namespace_of(n) { .Html => .Html, .Svg => .Svg, .MathMl => .Math }
+                let e = t.element(space, d.name(n))
+                for i in 0u64..d.attribute_count(n) { t.set_attr(e, d.attribute_name(n, i), d.attribute_value(n, i)) }
+                e
+            }
+            .Text => t.text(d.data(n))
+            _ => 0
+        }
+        if m != 0 { let _ = t.put(to, m, 0); fill(d, n, mut t, m) }
+        n = d.next_sibling(n)
+    }
+}
+
+fn joined(folder: str, name: str) -> str { "$folder/$name" }
+
+fn add_sheet(mut s: looks.css.Styles, mut t: looks.tree.Tree, folder: str, text: [u8], base: u32, layer: u32, deep: u32) needs { std.sys.Fs } {
+    if deep < 6 {
+        for i in s.sheets.imports(text, base, mut t.atoms) {
+            let name = std.text.from_utf8_lossy(looks.css.address_of(t.atoms.text(i.address)))
+            if (try std.sys.Fs.read(joined(folder, name))).ok() is .Some(more) { let own = t.atoms.add(name); add_sheet(mut s, mut t, folder, more.view_of(), own, i.layer, deep + 1) }
+        }
+    }
+    let k = s.sheets.count() + 1
+    s.sheets.add(text, base, k, layer, mut t.atoms)
+}
+
+fn sheets(mut s: looks.css.Styles, mut t: looks.tree.Tree, folder: str, screen: looks.css.Screen) needs { std.sys.Fs } {
+    let n = t.node(1).first
+    while n != 0 {
+        let g = t.tag(n)
+        if g == looks.word.STYLE || g == looks.word.LINK {
+            let fits = match t.value(n, looks.word.MEDIA) { .Some(m) => looks.css.media_fits(m, screen), .None => true }
+            if fits && g == looks.word.STYLE { let text = t.all_text(n); add_sheet(mut s, mut t, folder, text.view_of(), 0, 0, 0) }
+            if fits && g == looks.word.LINK && !t.said(n, looks.word.DISABLED) {
+                let rel = t.value(n, looks.word.REL)
+                let is_sheet = false
+                if rel is .Some(r) { let low = looks.atoms.small(r); let x = std.text.from_utf8_lossy(low.view_of()); is_sheet = x.contains("stylesheet") && !x.contains("alternate") }
+                if is_sheet { if t.value(n, looks.word.HREF) is .Some(h) {
+                    let name = std.text.from_utf8_lossy(h)
+                    let base = t.atoms.add(name)
+                    if (try std.sys.Fs.read(joined(folder, name))).ok() is .Some(text) { add_sheet(mut s, mut t, folder, text.view_of(), base, 0, 0) }
+                } }
+            }
+        }
+        n = t.after(n, 1)
+    }
+}
+
+const ASKED: [looks.css.Prop; 74] = [
+    .Display, .Position, .Float, .Clear, .BoxSizing, .OverflowX, .OverflowY, .ZIndex, .Opacity, .Visibility, .Color, .BackColor, .FontSize, .FontWeight, .FontStyle, .FontFamily, .LineHeight, .LetterSpacing
+    .TextAlign, .TextTransform, .TextIndent, .WhiteCollapse, .WrapMode, .Direction, .ListType, .VerticalAlign, .WordBreak
+    .MarginTop, .MarginRight, .MarginBottom, .MarginLeft, .PaddingTop, .PaddingRight, .PaddingBottom, .PaddingLeft
+    .BorderTopWidth, .BorderRightWidth, .BorderBottomWidth, .BorderLeftWidth, .BorderTopStyle, .BorderRightStyle, .BorderBottomStyle, .BorderLeftStyle, .BorderTopColor, .BorderRightColor, .BorderBottomColor, .BorderLeftColor
+    .Width, .Height, .MinWidth, .MinHeight, .MaxWidth, .MaxHeight, .Top, .Right, .Bottom, .Left
+    .FlexDirection, .FlexWrap, .FlexGrow, .FlexShrink, .FlexBasis, .Order, .RowGap, .ColumnGap, .AlignItems, .AlignSelf, .AlignContent, .JustifyContent, .TableLayout, .BorderCollapse, .ObjectFit, .PointerEvents, .TextOverflow
+]
+
+fn ms(from: u64) -> u64 { (std.perf.now_ns() - from) / 1000 }
+
+pub fn main() fails { std.sys.IoError } { provide { std.sys.Host, looks.letters.Letters } { look()? } }
+
+/// Sizes of pictures, from a list: name, width, height, ratio.
+fn sizes(path: str) -> std.Map<str, looks.lay.View> needs { std.sys.Fs } {
+    let all: std.Map<str, looks.lay.View> = std.Map.new()
+    let .Some(data) = (try std.sys.Fs.read(path)).ok() else { return all }
+    let text = std.text.from_utf8_lossy(data.view_of())
+    for line in text.split("\n") {
+        let v: Vec<str> = []
+        for x in line.split("\t") { v.push(x.clone()) }
+        if v.len() == 4 { all.insert(v[0].clone(), looks.lay.View { address: 1, w: num(v[1]), h: num(v[2]), ratio: num(v[3]) }) }
+    }
+    all
+}
+fn num(x: str) -> f32 { ((try std.num.parse_f64(x)).ok() ?? 0.0).to_f32() }
+
+/// The bytes in an address `data:...;base64,...`.
+fn packed(text: str) -> Vec<u8> {
+    let v: [u8] = text
+    let (i, bits, count) = (0u64, 0u32, 0u32)
+    let out: Vec<u8> = []
+    while i < v.len && v[i] != ',' { i += 1 }
+    for k in i..v.len {
+        let c = v[k]
+        let x: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { continue }
+        bits = (bits & 0xFFFFFF) << 6 | x
+        count += 6
+        if count >= 8 { count -= 8; out.push((bits >> count & 255).to_u8()) }
+    }
+    out
+}
+
+fn is_drawing(v: [u8]) -> bool { for i in 0u64..std.num.min(v.len, 2000) { if v[i] == '<' && i + 4 <= v.len { if looks.atoms.alike(v[i..i + 4], "<svg") { return true } } }; false }
+
+fn unescaped(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < v.len {
+        if v[i] == '%' && i + 2 < v.len { let (a, b) = (hex(v[i + 1]), hex(v[i + 2])); if a < 16 && b < 16 { out.push((a * 16 + b).to_u8()); i += 3; continue } }
+        out.push(v[i])
+        i += 1
+    }
+    out
+}
+fn hex(c: u8) -> u32 { if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 99 } }
+
+fn drawing(mut p: looks.lay.Page, address: u32, text: [u8]) {
+    let d = marrow.parse(text)
+    let root = p.t.top()
+    // The parser puts it into a page: only the drawing is taken.
+    find_drawing(d, d.root(), mut p.t, root)
+    let _ = p.give_drawing(address, root)
+}
+
+fn find_drawing(d: marrow.Document, at: u32, mut t: looks.tree.Tree, to: u32) {
+    let n = d.first_child(at)
+    while n != 0 {
+        if d.kind(n) == .Element {
+            if d.namespace_of(n) == .Svg {
+                let e = t.element(.Svg, d.name(n))
+                for i in 0u64..d.attribute_count(n) { t.set_attr(e, d.attribute_name(n, i), d.attribute_value(n, i)) }
+                let _ = t.put(to, e, 0)
+                fill(d, n, mut t, e)
+            } else { find_drawing(d, n, mut t, to) }
+        }
+        n = d.next_sibling(n)
+    }
+}
+
+/// Makes the boxes, and gets what is missing, until nothing is.
+fn settle(mut p: looks.lay.Page, folder: str, list: str, screen: looks.css.Screen) needs { std.sys.Fs, std.sys.Stdio, looks.letters.Letters } fails { std.sys.IoError } {
+    let known = sizes(list)
+    for round in 0u8..5 {
+        let at = std.perf.now_ns()
+        p.renew_all()
+        p.refresh()
+        let laid = ms(at)
+        std.sys.Stdio.write_err_bytes("round $round: us $laid; ${p.boxes.len()} boxes, ${p.toks.len()} pieces, laid ${p.laid}, ${p.f.all.len()} words; wants ${p.wanted.len()} pictures, ${p.f.wanted.len()} fonts\n")?
+        p.laid = 0
+        if p.wanted.len() == 0 && p.f.wanted.len() == 0 { return }
+        let w = std.mem.replace(mut p.wanted, [])
+        for a in w {
+            let name = std.text.from_utf8_lossy(looks.css.address_of(p.t.atoms.text(a)))
+            if name.starts_with("data:") && !name.contains(";base64,") {
+                let v: [u8] = name
+                let i: u64 = 0
+                while i < v.len && v[i] != ',' { i += 1 }
+                drawing(mut p, a, unescaped(v[std.num.min(i + 1, v.len)..v.len]).view_of())
+                continue
+            }
+            let data = if name.starts_with("data:") { packed(name) } else { (try std.sys.Fs.read(joined(folder, name))).ok() ?? [] }
+            if is_drawing(data.view_of()) { drawing(mut p, a, data.view_of()) } else { let _ = p.give_picture(a, move data) }
+        }
+        let w = std.mem.replace(mut p.f.wanted, [])
+        for a in w {
+            let name = std.text.from_utf8_lossy(looks.css.address_of(p.t.atoms.text(a)))
+            let data = if name.starts_with("data:") { packed(name) } else { (try std.sys.Fs.read(joined(folder, name))).ok() ?? [] }
+            p.f.give(a, data.view_of())
+        }
+    }
+}
+
+fn dice(mut x: u64, n: u64) -> u64 { x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17); if n == 0 { 0 } else { (x >> 11) % n } }
+
+/// Changes the page at random and compares what is worked out in part with what is worked out anew.
+fn change(mut p: looks.lay.Page, seed: u64, count: u64) needs { std.sys.Stdio, looks.letters.Letters } fails { std.sys.IoError } {
+    let x: u64 = seed * 7919 + 12345
+    let names: Vec<u32> = []
+    let all: Vec<u32> = []
+    let n = p.t.node(1).first
+    while n != 0 { all.push(n); if p.t.is_element(n) { for c in p.t.classes_of(n) { names.push(c) } }; n = p.t.after(n, 1) }
+    let (sum, worst, laid, full, times): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let done: Vec<str> = []
+    for i in 0u64..count {
+        let n = all[dice(mut x, all.len())]
+        if p.t.node(n).parent == 0 || p.t.node(n).parent == 1 { continue }
+        let kind = dice(mut x, 8)
+        let word = ""
+        if p.t.is_element(n) {
+            match kind {
+                0 | 1 => if names.len() > 0 {
+                    let c = names[dice(mut x, names.len())]
+                    let v: Vec<u8> = []
+                    let had = false
+                    for k in p.t.classes_of(n) { if k == c { had = true } else { v.push_bytes(p.t.atoms.text(k)); v.push(' ') } }
+                    if !had { v.push_bytes(p.t.atoms.text(c)) }
+                    word = "class $n"
+                    p.set_attr(n, "class", v.view_of())
+                }
+                2 => { word = "style $n"; p.set_attr(n, "style", (["width:100px", "display:none", "position:absolute;left:5px", "color:red", "height:50%", "float:left", "display:flex", "display:inline", "margin:10px 0", "font-size:20px", "", "padding:1em;border:1px solid"])[dice(mut x, 12)]) }
+                3 => { word = "take $n"; p.take_out(n) }
+                4 => { let k = all[dice(mut x, all.len())]; word = "put $k in $n"; if p.t.node(k).parent > 1 && p.t.space_of(n) == .Html { let _ = p.put(n, k, p.t.node(n).first) } }
+                5 => { let t = p.t.element(.Html, "div"); let e = p.t.text("some new words"); let _ = p.put(t, e, 0); word = "new $t in $n"; if p.t.space_of(n) == .Html { let _ = p.put(n, t, 0); all.push(t); all.push(e) } }
+                6 => { word = "unstyle $n"; p.drop_attr(n, "style") }
+                _ => { word = "hide $n"; p.set_attr(n, "hidden", "") }
+            }
+        } else { word = "text $n"; p.set_text(n, (["short", "", "a few more words than there were before, so that lines break anew", " "])[dice(mut x, 4)]) }
+        p.laid = 0
+        let at = std.perf.now_ns()
+        p.refresh()
+        let t = ms(at)
+        sum += t; times += 1; laid += p.laid
+        if t > worst { worst = t }
+        if t > 8000 { let c = p.t.classes_of(n).len(); std.sys.Stdio.write_out("SLOW $t us laid ${p.laid} made ${p.s.made} $word deep ${p.t.node(n).depth} $c classes\n")? }
+        done.push(word)
+        if dice(mut x, 4) != 0 { continue }
+        let a = p.rects()
+        let odd: u32 = 0
+        for k in 2u64..a.len() {
+            if !p.t.is_element(k.to_u32()) { continue }
+            let same = match (a[k], p.rect(k.to_u32())) { (.None, .None) => true, (.Some(u), .Some(v)) => std.f32.abs(u.x0 - v.x0) < 0.02 && std.f32.abs(u.y1 - v.y1) < 0.02 && std.f32.abs(u.x1 - v.x1) < 0.02, _ => false }
+            if !same { odd += 1; if odd == 1 { let u = a[k] ?? looks.geom.Rect { x0: 0.0, y0: 0.0, x1: -9.0, y1: 0.0 }; let v = p.rect(k.to_u32()) ?? looks.geom.Rect { x0: 0.0, y0: 0.0, x1: -9.0, y1: 0.0 }; std.sys.Stdio.write_out("one asked differs: $k <${std.text.from_utf8_lossy(p.t.atoms.text(p.t.node(k.to_u32()).name))}> step $i: ${done.view_of().len()} ${u.x0} ${u.y0} ${u.x1} ${u.y1} | ${v.x0} ${v.y0} ${v.x1} ${v.y1}; in ${p.t.node(k.to_u32()).parent}\n")?; for q in done { std.sys.Stdio.write_out(" $q,")? } } }
+        }
+        let before: Vec<str> = []
+        for k in 0u64..a.len() { before.push(told(mut p, k.to_u32())) }
+        at = std.perf.now_ns()
+        p.renew_all()
+        p.refresh()
+        full += ms(at)
+        for k in 0u64..a.len() { let now = told(mut p, k.to_u32()); if now != before[k] { let y = "step $i: STYLE differs $k: ${before[k]} | $now;"; for q in done { y.push(" $q,") }; y.push("\n"); std.sys.Stdio.write_out(y)?; break } }
+        let b = p.rects()
+        let (bad, first) = (0u32, 0u32)
+        for k in 0u64..a.len() {
+            let same = match (a[k], b[k]) { (.None, .None) => true, (.Some(u), .Some(v)) => std.f32.abs(u.x0 - v.x0) < 0.02 && std.f32.abs(u.y0 - v.y0) < 0.02 && std.f32.abs(u.x1 - v.x1) < 0.02 && std.f32.abs(u.y1 - v.y1) < 0.02, _ => false }
+            if !same { bad += 1; if first == 0 { first = k.to_u32() } }
+        }
+        if bad > 0 {
+            let y = "step $i: $bad differ, first $first <${std.text.from_utf8_lossy(p.t.atoms.text(p.t.node(first).name))}>;"
+            for q in done { y.push(" $q,") }
+            let (u, v) = (a[first.to_u64()], b[first.to_u64()])
+            if u is .Some(r) { y.push(" ${r.x0} ${r.y0} ${r.x1} ${r.y1}") } else { y.push(" none") }
+            if v is .Some(r) { y.push(" | ${r.x0} ${r.y0} ${r.x1} ${r.y1}") } else { y.push(" | none") }
+            y.push("\n")
+            std.sys.Stdio.write_out(y)?
+        }
+        done.clear()
+    }
+    std.sys.Stdio.write_out("$times changes: ${sum / std.num.max(times, 1)} us each, worst $worst, laid ${laid / std.num.max(times, 1)}; all anew $full us in sum\n")?
+}
+
+/// Some computed styles of an element, to compare.
+fn told(mut p: looks.lay.Page, n: u32) -> str needs { looks.letters.Letters } {
+    let out = ""
+    if !p.t.is_element(n) || p.s.look_of(n) == 0 { return out }
+    for part in 0u8..3 { for name in ["color", "background-color", "font-size", "opacity", "display", "padding-left", "content", "transform", "border-top-color"] { let _ = p.style_text(n, part, name, mut out); out.push(";") } }
+    out
+}
+
+/// Random pages: laid out, changed and drawn. The number before a stop makes the page again.
+fn wild(from: u64, count: u64, compare: bool, shades: bool) needs { looks.letters.Letters, std.sys.Stdio } fails { std.sys.IoError } {
+    let (sum, worst, w_at, b) = (0u64, 0u64, 0u64, looks.band.Brush {})
+    for seed in from..from + count {
+        std.sys.Stdio.write_err_bytes("$seed ")?
+        let d = looks.wild.Dice { x: seed }
+        let t = looks.tree.Tree.new()
+        t.set_quirks(looks.tree.PAGE, d.next(4) == 0)
+        let html = t.element(.Html, "html")
+        let _ = t.put(looks.tree.PAGE, html, 0)
+        let body = t.element(.Html, "body")
+        let _ = t.put(html, body, 0)
+        d.fill(mut t, body, 0, false)
+        let s = looks.css.Styles.new(looks.css.Screen { w: 300.0, h: 200.0 }, mut t)
+        s.sheets.add(d.sheet(), 0, 1, 0, mut t.atoms)
+        let p = looks.lay.Page.new(move t, move s)
+        let at = std.perf.now_ns()
+        p.refresh()
+        let l = looks.lay.Draw {}
+        for round in 0u64..3 {
+            p.draw(mut l, 300, 200, 0.0, 0.0)
+            let points: Vec<u32> = Vec.filled(60000, 0)
+            let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+            for _ in 0u64..3 {
+                let n = d.next(p.t.nodes.len()).to_u32()
+                if n < 4 || p.t.node(n).parent == 0 || !p.t.is_element(n) { continue }
+                if count == 1 { std.sys.Stdio.write_out("round $round node $n\n")? }
+                if shades {
+                    match d.next(6) {
+                        0 | 1 => {
+                            let root = p.add_shadow(n, d.next(3) == 0)
+                            if root != 0 {
+                                for k in 0u64..3 {
+                                    let c = p.t.element(.Html, if k == 1 { "slot" } else if d.next(2) == 0 { "div" } else { "p" })
+                                    if k != 1 { p.t.set_attr(c, "class", if d.next(2) == 0 { "a" } else { "b" }) }
+                                    let _ = p.put(root, c, 0)
+                                    if k == 1 { let some = p.t.node(n).first; if some != 0 { p.set_slotted(c, [some][..]) } }
+                                }
+                                if p.s.sheets.count() < 2 { p.add_sheet(2, ":host{border:2px solid}:host(:hover) .a{width:33px}.a{height:9px}.b{float:left;width:50%}::slotted(*){margin:3px}slot+*{padding:2px}p:hover{height:40px}:focus-within .b{display:none}", "", 0) }
+                                p.set_sheets(root, [1u32, 2][..])
+                                p.set_sheets(looks.tree.PAGE, [1u32, 2][..])
+                            }
+                            continue
+                        }
+                        2 => { p.set_state(n, d.next(1 << 22).to_u32()); continue }
+                        3 => { if d.next(4) == 0 { p.free(n) }; continue }
+                        4 => { let _ = p.set_scroll(n, 5.0, 9.0); let _ = p.at(d.next(300).to_f32(), d.next(200).to_f32()); let out: Vec<u8> = []; p.shown_text(n, mut out); let _ = p.set_scroll(n, 0.0, 0.0); continue }
+                        _ => {}
+                    }
+                }
+                match d.next(4) { 0 => p.take_out(n), 1 => p.set_attr(n, "style", "display:none"), 2 => p.drop_attr(n, "style"), _ => { let k = d.next(p.t.nodes.len()).to_u32(); if k > 3 && p.t.node(k).parent != 0 { let _ = p.put(n, k, 0) } } }
+            }
+            p.refresh()
+            let a = p.rects()
+            if compare {
+                p.renew_all()
+                p.refresh()
+                let c = p.rects()
+                for k in 0u64..a.len() {
+                    let same = match (a[k], c[k]) { (.None, .None) => true, (.Some(u), .Some(v)) => { let e = 0.03 + 0.00002 * (std.f32.abs(u.x0) + std.f32.abs(u.y0) + std.f32.abs(u.x1) + std.f32.abs(u.y1)); !(std.f32.abs(u.x0 - v.x0) > e || std.f32.abs(u.y0 - v.y0) > e || std.f32.abs(u.x1 - v.x1) > e || std.f32.abs(u.y1 - v.y1) > e) }, _ => false }
+                    if !same {
+                        let (u, v) = (a[k] ?? looks.geom.Rect { x0: -9.0, y0: 0.0, x1: 0.0, y1: 0.0 }, c[k] ?? looks.geom.Rect { x0: -9.0, y0: 0.0, x1: 0.0, y1: 0.0 })
+                        std.sys.Stdio.write_out("DIFF seed $seed round $round node $k <${std.text.from_utf8_lossy(p.t.atoms.text(p.t.node(k.to_u32()).name))}> ${u.x0} ${u.y0} ${u.x1} ${u.y1} | ${v.x0} ${v.y0} ${v.x1} ${v.y1}\n")?
+                        if count > 1 { break }
+                    }
+                }
+            }
+        }
+        p.f.close()
+        let time = ms(at)
+        sum += time
+        if time > worst { worst = time; w_at = seed }
+    }
+    std.sys.Stdio.write_out("\n$count pages: ${sum / count} us each, worst $worst at $w_at; peak ${(std.perf.peak_rss_bytes() ?? 0) / 1024} KB\n")?
+}
+
+fn look() needs { looks.letters.Letters, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let folder = args[0]
+    if folder == "wpt" { tests(args.view_of())?; return }
+    if folder == "wild" { wild(std.num.parse_u64(args[1]) ?? 1, std.num.parse_u64(args[2]) ?? 100, args.len() > 3, args.len() > 4)?; return }
+    let screen = looks.css.Screen {}
+    if args.len() > 2 { screen.w = (std.num.parse_u64(args[1]) ?? 1280).to_f32(); screen.h = (std.num.parse_u64(args[2]) ?? 800).to_f32() }
+    let html = std.sys.Fs.read(joined(folder, "page.html"))?
+    let at = std.perf.now_ns()
+    let t = looks.tree.Tree.new()
+    {
+        let d = marrow.parse(html.view_of())
+        t.set_quirks(looks.tree.PAGE, d.quirks() == .Yes)
+        t.set_low_lines(looks.tree.PAGE, d.quirks() != .No)
+        fill(d, d.root(), mut t, looks.tree.PAGE)
+    }
+    let parse = ms(at)
+    at = std.perf.now_ns()
+    let s = looks.css.Styles.new(screen, mut t)
+    sheets(mut s, mut t, folder, screen)
+    let read = ms(at)
+    at = std.perf.now_ns()
+    let fonts = looks.letters.Fonts.new()
+    fonts.bring(s.sheets.faces, s.sheets.named, 0, 0)
+    s.all(mut t, mut fonts)
+    let cascade = ms(at)
+    if args.len() > 3 && args[3] == "styles" {
+        let n = t.node(1).first
+        let out: str = ""
+        while n != 0 {
+            if t.is_element(n) {
+                out.push(std.text.from_utf8_lossy(t.atoms.text(t.node(n).name)))
+                let l = s.look_of(n)
+                if l != 0 {
+                    let x = s.style(l)
+                    for p in ASKED { out.push("\t"); if !x.say(p, mut s.kept, t.atoms, mut out) { out.push("?") } }
+                }
+                out.push("\n")
+                if out.len > 60000 { std.sys.Stdio.write_out(out)?; out = "" }
+            }
+            n = t.after(n, 1)
+        }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    if args.len() > 3 && args[3] == "tags" {
+        let n = t.node(1).first
+        let k: u64 = 0
+        while n != 0 {
+            if t.is_element(n) {
+                let out = "$k ${std.text.from_utf8_lossy(t.atoms.text(t.node(n).name))}"
+                for i in 0u64..t.attr_count(n) { let (a, v) = t.attr_at(n, i); let x = std.text.from_utf8_lossy(v); out.push(" ${std.text.from_utf8_lossy(t.atoms.text(a))}='$x'") }
+                out.push("\n")
+                std.sys.Stdio.write_out(out)?
+                k += 1
+            }
+            n = t.after(n, 1)
+        }
+        return
+    }
+    if args.len() > 4 {
+        let (tw, sw) = (t.weight(), s.weight())
+        let p = looks.lay.Page.new(move t, move s)
+        settle(mut p, folder, args[4], screen)?
+        std.sys.Stdio.write_err_bytes("us: parse $parse, sheets $read, cascade $cascade; bytes: tree $tw, styles $sw, boxes ${p.box_weight()}, fonts ${p.f.weight()}; page ${p.height()}; peak ${(std.perf.peak_rss_bytes() ?? 0) / 1024} KB\n")?
+        if args[3] == "again" {
+            // Works all out again and again, for a look from outside: everything, or only one step of it.
+            let (a, b, c) = (0u64, 0u64, 0u64)
+            let count = std.num.parse_u64(args[5]) ?? 100
+            for _ in 0u64..count {
+                let at = std.perf.now_ns()
+                p.renew_all()
+                p.style_again()
+                a += ms(at); at = std.perf.now_ns()
+                p.refresh()
+                b += ms(at); at = std.perf.now_ns()
+                if args.len() > 6 { let s = looks.css.Styles.new(screen, mut p.t); sheets(mut s, mut p.t, folder, screen); c += ms(at) }
+            }
+            std.sys.Stdio.write_out("$folder: cascade ${a / count}, layout ${b / count}, sheets ${c / count} us\n")?
+            return
+        }
+        if args[3] == "parts" { std.sys.Stdio.write_out("${p.parts()}\n")?; return }
+        if args[3] == "poke" {
+            let all: Vec<u32> = []
+            let n = p.t.node(1).first
+            while n != 0 { if p.t.is_element(n) && (p.t.tag(n) == looks.word.BUTTON || p.t.tag(n) == looks.word.A) && p.box_of_node(n) { all.push(n) }; n = p.t.after(n, 1) }
+            for kind in ["--card-shift-x: -3px", "transform:translateX(3px)", "width:77px"] {
+                let (sum, laid, count) = (0u64, 0u64, 0u64)
+                for i in 0u64..60 {
+                    let n = all[i * 7 % all.len()]
+                    p.set_attr(n, "style", "$kind")
+                    p.laid = 0
+                    let at = std.perf.now_ns()
+                    p.refresh()
+                    sum += ms(at); laid += p.laid; count += 1
+                    p.set_attr(n, "style", "")
+                    p.refresh()
+                }
+                std.sys.Stdio.write_out("poke $kind: ${sum / count} us each, laid ${laid / count}\n")?
+            }
+            return
+        }
+        if args[3] == "change" { change(mut p, std.num.parse_u64(args[5]) ?? 1, std.num.parse_u64(args[6]) ?? 100)?; return }
+        if args[3] == "draw" && args.len() > 8 { p.set_state((std.num.parse_u64(args[8]) ?? 0).to_u32(), looks.tree.FOCUS | looks.tree.FOCUS_IN | looks.tree.FOCUS_SEEN); p.refresh() }
+        if args[3] == "draw" { picture(mut p, args[0], args[4], args[5], if args.len() > 6 { std.num.parse_u64(args[6]) ?? 800 } else { 800 }, screen, if args.len() > 7 { std.num.parse_u64(args[7]) ?? 2 } else { 2 })?; return }
+        if args[3] == "letters" { std.sys.Stdio.write_out(letters(mut p))?; return }
+        if args[3] != "boxes" { return }
+        let r = p.rects()
+        let n = p.t.node(1).first
+        let out: str = ""
+        while n != 0 {
+            if p.t.is_element(n) {
+                out.push(std.text.from_utf8_lossy(p.t.atoms.text(p.t.node(n).name)))
+                let v = r[n.to_u64()] ?? looks.geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+                for x in [v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0] { out.push(" "); std.text.push_f64_trimmed(mut out, x.to_f64(), 3) }
+                out.push(" ${p.t.node(n).depth}\n")
+                if out.len > 60000 { std.sys.Stdio.write_out(out)?; out = "" }
+            }
+            n = p.t.after(n, 1)
+        }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    let count: u64 = 0
+    for i in 0u64..t.nodes.len() { if t.nodes[i].kind == .Element { count += 1 } }
+    std.sys.Stdio.write_out("$count elements, ${s.sheets.blocks.len()} rules, ${s.sheets.decls.len()} lines, ${s.looks.len()} looks, ${s.texts.len()} texts, made ${s.made}\n")?
+    std.sys.Stdio.write_out("us: parse $parse, sheets $read, cascade $cascade\n")?
+    std.sys.Stdio.write_out("bytes: tree ${t.weight()}, styles ${s.weight()}, of these sheets ${s.sheets.weight()}\n")?
+    std.sys.Stdio.write_out("${s.sheets.parts()}\nkept ${s.kept.weight()} texts ${s.texts.len()} of ${std.mem.size_of<looks.css.Text>()} owns ${s.owns.len()} of ${std.mem.size_of<looks.css.Own>()}, atoms ${t.atoms.weight()}\n")?
+    std.sys.Stdio.write_out("peak ${(std.perf.peak_rss_bytes() ?? 0) / 1024} KB\n")?
+}
+
+/// Draws the upper part of the page into a file.
+fn picture(mut p: looks.lay.Page, folder: str, list: str, out: str, high: u64, screen: looks.css.Screen, rounds: u64) needs { looks.letters.Letters, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let d = looks.lay.Draw {}
+    // More than 9 rounds say how large: 200 is twice as large, 150 one and a half times.
+    let k = if rounds > 9 { rounds.to_f32() / 100.0 } else { 1.0 }
+    let rounds: u64 = if rounds > 9 { 2 } else { rounds }
+    let (w, high) = (std.f32.ceil(screen.w * k).to_u64(), std.f32.ceil(high.to_f32() * k).to_u64())
+    let (listed, drawn) = (0u64, 0u64)
+    let b = looks.band.Brush {}
+    let points: Vec<u32> = Vec.filled(w * high, 0)
+    for round in 0u64..rounds {
+        let at = std.perf.now_ns()
+        p.draw_at(mut d, w, high, 0.0, 0.0, k)
+        let l = ms(at)
+        // Backgrounds are asked for by the first drawing that would show them.
+        if round == 0 { std.sys.Stdio.write_err_bytes("first list: us $l\n")?; settle(mut p, folder, list, screen)? } else { listed = l }
+        at = std.perf.now_ns()
+        let _ = b.draw(mut d.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+        drawn = ms(at)
+    }
+    std.sys.Stdio.write_err_bytes("us: list $listed, draw $drawn; ${d.l.ops.len()} marks, letters ${d.l.masks.data.len()} bytes; peak ${(std.perf.peak_rss_bytes() ?? 0) / 1024} KB\n")?
+    if looks.png.Writer.start(w, high) is .Some(q) { q.add(points.view_of()); std.sys.Fs.write(out, q.out)? }
+}
+
+/// The places of the middle third of each text, and the one at its beginning.
+fn letters(mut p: looks.lay.Page) -> str needs { looks.letters.Letters } {
+    let n = p.t.node(1).first
+    let out: str = ""
+    while n != 0 {
+        let up = p.t.shown_up(n)
+        let g = p.t.tag(up)
+        if p.t.node(n).kind == .Text && g != looks.word.SCRIPT && g != looks.word.STYLE && p.t.letters(n).len > 2 {
+            let len = p.t.letters(n).len
+            let (a, b) = (len / 3, len * 2 / 3)
+            while a > 0 && p.t.letters(n)[a] & 0xC0 == 0x80 { a -= 1 }
+            while b > 0 && b < len && p.t.letters(n)[b] & 0xC0 == 0x80 { b -= 1 }
+            out.push("${n} $len $a $b")
+            for q in [(a, b), (a, a)] {
+                let all: Vec<looks.geom.Rect> = []
+                p.text_rects(n, q.0, q.1, mut all)
+                out.push(" |")
+                for r in all { for x in [r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0] { out.push(" "); std.text.push_f64_trimmed(mut out, x.to_f64(), 2) } }
+            }
+            out.push("\n")
+        }
+        n = p.t.after(n, 1)
+    }
+    out
+}
