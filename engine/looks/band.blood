@@ -547,7 +547,9 @@ priv fn affords(mut b: Brush, g: looks.list.Layer, bounds: looks.geom.IRect) -> 
 /// A group with effects, whole.
 priv fn keep(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32, start: u64, bounds: looks.geom.IRect) -> Option<Kept> {
     let far = looks.list.far_all(g.effects)
-    let area = g.area.grown(far).meet(bounds.grown(far))
+    let tilt = looks.list.tilt_of(g.effects)
+    // What is seen from the side comes from other places than where it is seen.
+    let area = if tilt.is_some() { g.area.grown(far) } else { g.area.grown(far).meet(bounds.grown(far)) }
     if area.is_empty() || !may(mut b, area) { return .None }
     if g.effects.len() == 1 { if g.effects[0] is .Blur(s) { if s >= WIDE_BLUR { return keep_small(mut b, l, g, number, start, g.area.meet(area), area, s) } } }
     let .Some(data) = layer(mut b, area) else { return .None }
@@ -560,6 +562,7 @@ priv fn keep(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32,
         match e {
             .Blur(s) => looks.blur.colors(mut data.view_of_mut(), w, h, s)
             .Colors(m) => looks.blend.change(mut data.view_of_mut(), m)
+            .Tilt(_) => {}
             .Drop { x, y, sigma, color } => {
                 let (dx, dy) = (std.f32.round(x).to_i64(), std.f32.round(y).to_i64())
                 let under: Vec<u8> = Vec.with_capacity(w * h)
@@ -575,7 +578,61 @@ priv fn keep(mut b: Brush, l: looks.list.List, g: looks.list.Layer, number: u32,
             }
         }
     }
-    .Some(Kept { layer: number, area, data })
+    let .Some(t) = tilt else { return .Some(Kept { layer: number, area, data }) }
+    let .Some(seen) = layer(mut b, bounds) else { return .None }
+    b.work += bounds.w() * bounds.h() * 20
+    if may(mut b, bounds) { aside(data, area, t, bounds, mut seen.view_of_mut()) }
+    b.held -= data.len()
+    if data.len() <= 1048576 { b.old_layers.push(data) }
+    .Some(Kept { layer: number, area: bounds, data: seen })
+}
+
+/// The points of `to`, looked up in a picture that is seen from the side.
+priv fn aside(from: [u32], area: looks.geom.IRect, t: looks.geom.Tilt, to: looks.geom.IRect, mut out: [u32]) {
+    let .Some(back) = t.back() else { return }
+    let v = back.v
+    let i = 0u64
+    for y in to.y0..to.y1 {
+        for x in to.x0..to.x1 {
+            let at = i
+            i += 1
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let w = v[6] * px + v[7] * py + v[8]
+            if !(w > 0.0) { continue }
+            let (sx, sy) = ((v[0] * px + v[1] * py + v[2]) / w, (v[3] * px + v[4] * py + v[5]) / w)
+            if !(sx > area.x0.to_f64() - 2.0 && sx < area.x1.to_f64() + 2.0 && sy > area.y0.to_f64() - 2.0 && sy < area.y1.to_f64() + 2.0) { continue }
+            // How far the next point lies away there: where it is far, several are looked up, or fine things flicker.
+            let step = std.f64.max(std.f64.abs(v[0] - sx * v[6]) + std.f64.abs(v[1] - sx * v[7]), std.f64.abs(v[3] - sy * v[6]) + std.f64.abs(v[4] - sy * v[7])) / w
+            let n = if step <= 1.3 { 1u32 } else if step <= 2.6 { 2 } else { 4 }
+            if n == 1 { out[at] = looked(from, area, sx, sy); continue }
+            let sums = [0u32, 0, 0, 0]
+            for q in 0..n { for r in 0..n {
+                let (ax, ay) = (x.to_f64() + (r.to_f64() + 0.5) / n.to_f64(), y.to_f64() + (q.to_f64() + 0.5) / n.to_f64())
+                let z = v[6] * ax + v[7] * ay + v[8]
+                if !(z > 0.0) { continue }
+                let c = looked(from, area, (v[0] * ax + v[1] * ay + v[2]) / z, (v[3] * ax + v[4] * ay + v[5]) / z)
+                for j in 0u32..4 { sums[j.to_u64()] += c >> (j * 8) & 255 }
+            } }
+            let all = n * n
+            out[at] = (sums[0] + all / 2) / all | (sums[1] + all / 2) / all << 8 | (sums[2] + all / 2) / all << 16 | (sums[3] + all / 2) / all << 24
+        }
+    }
+}
+
+/// The colour at a place between four points; outside there is nothing.
+@inline
+priv fn looked(from: [u32], area: looks.geom.IRect, x: f64, y: f64) -> u32 {
+    let (u, v) = (x - 0.5 - area.x0.to_f64(), y - 0.5 - area.y0.to_f64())
+    if !(u > -1.0 && v > -1.0 && u < area.w().to_f64() && v < area.h().to_f64()) { return 0 }
+    let (left, top) = (std.f64.floor(u), std.f64.floor(v))
+    let (fx, fy) = (((u - left) * 256.0).to_u32(), ((v - top) * 256.0).to_u32())
+    let (c, r) = (left.to_i64(), top.to_i64())
+    looks.pixels.between(looks.pixels.between(one_of(from, area, c, r), one_of(from, area, c + 1, r), fx), looks.pixels.between(one_of(from, area, c, r + 1), one_of(from, area, c + 1, r + 1), fx), fy)
+}
+
+@inline
+priv fn one_of(from: [u32], area: looks.geom.IRect, c: i64, r: i64) -> u32 {
+    if c < 0 || r < 0 || c >= area.w().to_i64() || r >= area.h().to_i64() { 0 } else { from[r.to_u64() * area.w() + c.to_u64()] }
 }
 
 /// Puts a finished layer down.

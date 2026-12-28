@@ -465,21 +465,25 @@ fn Page.near_changed(mut p: Page) -> bool {
     for i in 1u64..p.boxes.len() {
         let x = p.boxes[i]
         if x.node == 0 || p.s.owns[p.s.looks[x.look.to_u64()].own.to_u64()].shown != 1 || p.box_of[x.node.to_u64()] != i.to_u32() { continue }
-        let (at, from, up, cut) = (x.y - p.view_at.1, x.x - p.view_at.0, x.up, [false, false])
+        // What is left of it from above to below and from left to right, seen from the box around it.
+        let (at, low, from, to, up, out) = (x.y, x.y + x.h, x.x, x.x + x.w, x.up, false)
         while up != 0 {
             let u = p.boxes[up.to_u64()]
-            at += u.y
-            from += u.x
             let g = if u.node == 0 { looks.word.BODY } else { p.t.tag(u.node) }
             let o = p.s.looks[u.look.to_u64()].own.to_u64()
-            if g != looks.word.BODY && g != looks.word.HTML { cut = [cut[0] || p.s.owns[o].over_x != looks.css.VISIBLE, cut[1] || p.s.owns[o].over_y != looks.css.VISIBLE] }
+            if g != looks.word.BODY && g != looks.word.HTML {
+                if p.s.owns[o].over_x != looks.css.VISIBLE { from = std.f32.max(from, 0.0); to = std.f32.min(to, u.w); out = out || from > to + 0.02 }
+                if p.s.owns[o].over_y != looks.css.VISIBLE { at = std.f32.max(at, 0.0); low = std.f32.min(low, u.h); out = out || at > low + 0.02 }
+            }
+            at += u.y
+            low += u.y
+            from += u.x
+            to += u.x
             up = u.up
         }
         // The browsers look one and a half windows further, but not out of a box that hides what stands beyond its edge.
-        let far: f32 = if cut[1] { 0.0 } else { 1.5 }
-        let wide: f32 = if cut[0] { 0.0 } else { 1.5 }
-        let w = p.s.sheets.screen.w
-        let now = at <= h * (1.0 + far) && at + x.h >= -h * far && from <= w * (1.0 + wide) && from + x.w >= -w * wide
+        let (w, dx, dy) = (p.s.sheets.screen.w, p.view_at.0, p.view_at.1)
+        let now = !out && at - dy <= h * 2.5 && low - dy >= -h * 1.5 && from - dx <= w * 2.5 && to - dx >= -w * 1.5
         if now == (p.near.lookup(x.node) ?? false) { continue }
         p.near.insert(x.node, now)
         p.freshen(i.to_u32())
@@ -719,8 +723,10 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
             let auto = p.s.owns[e].width.unit == .Auto && !p.shrinks(c) && !narrow
             // A table gets narrower too.
             let is_table = x.kind == .Table && p.s.owns[e].width.unit == .Auto
+            // So does one that is as wide as its content.
+            let fits = !is_table && (p.s.owns[e].width.unit == .FitContent || p.s.owns[e].width.unit == .Auto && (narrow || p.shrinks(c)))
             // A box without a width of its own takes what is left; long words in it do not push it down.
-            let need = (if auto { std.f32.min(p.hold_w(c, 0.0, w, extra), cw) } else if is_table { std.f32.min(p.wants(c).0, cw) } else { cw }) + z.m[1] + z.m[3]
+            let need = (if auto { std.f32.min(p.hold_w(c, 0.0, w, extra), cw) } else if is_table { std.f32.min(p.wants(c).0, cw) } else if fits { std.f32.min(p.hold_w(c, p.wants(c).0, w, extra), cw) } else { cw }) + z.m[1] + z.m[3]
             // Boxes that fill the line leave no place, not even for something that needs no width.
             let least = std.f32.max(need, 0.02)
             let high = 1.0f32
@@ -730,6 +736,7 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
                 let wide = slot.right - slot.left
                 if auto { cw = p.hold_w(c, std.f32.max(wide - z.m[1] - z.m[3], need - z.m[1] - z.m[3]), w, extra) }
                 if is_table { cw = p.fit_width(c, w, inner_h, std.f32.max(wide - z.m[1] - z.m[3], 0.0)) }
+                if fits { let x = p.wants(c); cw = p.hold_w(c, std.f32.max(x.0, std.f32.min(x.1, std.f32.max(wide - z.m[1] - z.m[3], 0.0))), w, extra) }
                 left_at = slot.left - ox + p.across_at(x.look, z, wide - z.m[1] - z.m[3] - cw, t.rtl, t.align, 0)
                 p.lay(c, Room { w: cw, whole_w: w, whole_h: inner_h }, mut fl, ox + left_at, oy + to)
                 let h = p.boxes[c.to_u64()].h
@@ -789,7 +796,7 @@ fn Page.lay_block(mut p: Page, b: u32, q: Room, mut fl: Floats, ox: f32, oy: f32
         h = end + low
         if p.s.owns[o].ratio > 0.0 {
             let v = p.by_ratio_h(b, q.w, q.whole_w)
-            h = if p.s.owns[o].min_h.unit == .Auto && p.s.owns[o].over_y == looks.css.VISIBLE { std.f32.max(v, h) } else { v }
+            h = if p.s.owns[o].min_h.unit == .Auto && (p.s.owns[o].over_y == looks.css.VISIBLE || p.s.owns[o].over_y == looks.css.CLIP) { std.f32.max(v, h) } else { v }
         }
         h = std.f32.max(h, p.fills(b, q.whole_h, s))
         let natural = h

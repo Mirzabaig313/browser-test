@@ -17,13 +17,15 @@ pub const MOST_CUTS: u64 = 64
 @derive(Copy)
 pub enum Shape { Box(looks.geom.IRect), Path(u32) }
 
-@derive(Copy, Eq, Show)
+@derive(Copy)
 pub enum Effect {
     Blur(f32)
     /// Four rows for red, green, blue and cover: factors for the four, and what is added, from 0 to 1.
     Colors([f32; 20])
     /// A shadow in the shape of all that the group holds.
     Drop { x: f32, y: f32, sigma: f32, color: looks.pixels.Color }
+    /// All that the group holds, seen from the side; the last effect of a group.
+    Tilt(looks.geom.Tilt)
 }
 
 pub struct Group { pub alpha: f32 = 1.0, pub blend: looks.blend.Blend = .Normal, pub effects: Vec<Effect> = [] }
@@ -502,6 +504,8 @@ pub fn List.group(mut l: List, g: Group) {
         // Blurs inside of blurs reach further each time; what is farther away than one of the widest adds nothing that can be seen.
         let all = looks.geom.IRect { x0: 0, y0: 0, x1: l.w.to_i32(), y1: l.h.to_i32() }
         l.clip = l.clip.grown(far_all(effects)).meet(all.grown(looks.blur.reach(looks.blur.MOST_SIGMA)))
+        // Seen from the side, other points come into sight.
+        if tilt_of(effects).is_some() { l.clip = all.grown(MOST_ASIDE) }
     }
     let alpha = if g.alpha > 0.0 { (std.f32.min(g.alpha, 1.0) * 255.0 + 0.5).to_u32() } else { 0 }
     l.open.push(.Group { at: .Some(l.ops.len()), before, content })
@@ -524,11 +528,23 @@ pub fn List.end_group(mut l: List) {
     l.layers[n].area = own.meet(inside)
     // What is kept is chosen from what the outer group has so far: nothing else needs a look.
     let keeps = l.layers[n].blend == .Keep
-    let bounds = if keeps { if content.is_empty() { content } else { before.meet(content) } } else if own.is_empty() { own } else { own.grown(far_all(l.layers[n].effects)).meet(before) }
+    let bounds = if keeps { if content.is_empty() { content } else { before.meet(content) } } else if own.is_empty() { own } else { touched(own, l.layers[n].effects).meet(before) }
     if bounds.is_empty() || (l.layers[n].alpha == 0 && !keeps) { l.ops.truncate(first); return }
     l.ops[first].bounds = bounds
     l.content = l.content.join(bounds)
     l.ops.push(Op { bounds, kind: .End })
+}
+
+/// How far outside of the picture something is still drawn that is seen from the side.
+const MOST_ASIDE: i32 = 2048
+
+pub fn tilt_of(effects: [Effect]) -> Option<looks.geom.Tilt> { for e in effects { if e is .Tilt(t) { return .Some(t) } }; .None }
+
+/// Where the effects of a group can change points.
+fn touched(own: looks.geom.IRect, effects: [Effect]) -> looks.geom.IRect {
+    let r = own.grown(far_all(effects))
+    let .Some(t) = tilt_of(effects) else { return r }
+    t.around(looks.geom.Rect { x0: r.x0.to_f32(), y0: r.y0.to_f32(), x1: r.x1.to_f32(), y1: r.y1.to_f32() }).outer().grown(1)
 }
 
 /// How far effects reach beyond what they are made from.
@@ -538,7 +554,7 @@ pub fn far_all(effects: [Effect]) -> i32 {
         n += match e {
             .Blur(s) => looks.blur.reach(s)
             .Drop { x, y, sigma, .. } => looks.blur.reach(sigma) + up(std.f32.max(std.f32.abs(x), std.f32.abs(y)))
-            .Colors(_) => 0
+            .Colors(_) | .Tilt(_) => 0
         }
     }
     n
@@ -551,6 +567,7 @@ priv fn sound(e: Effect) -> Option<Effect> {
             if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(sigma) { return .None }
             .Some(Effect.Drop { x: std.f32.clamp(x, -2000.0, 2000.0), y: std.f32.clamp(y, -2000.0, 2000.0), sigma: std.f32.clamp(sigma, 0.0, looks.blur.MOST_SIGMA), color })
         }
+        .Tilt(t) => .Some(Effect.Tilt(t))
         .Colors(m) => {
             for v in m { if !std.f32.is_finite(v) { return .None } }
             .Some(Effect.Colors(m))

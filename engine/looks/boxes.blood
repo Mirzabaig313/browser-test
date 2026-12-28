@@ -130,6 +130,8 @@ pub struct View {
     pub flat: bool = false
     /// It failed, but has a size: it stands in its line like a box with an empty line on top.
     pub failed: bool = false
+    /// Its style says both sides, or one and the shape: then it stands with its foot on the line, as every picture.
+    pub known: bool = false
     /// It is a formula: its number in `Page.formulas`, from 1 on.
     pub formula: u32 = 0
 }
@@ -193,6 +195,8 @@ pub struct Page {
     whole_text: Vec<u8> = []
     /// Words that are parted now, by their place in `toks`, as they were.
     parted: std.Map<u32, Tok> = std.Map.new()
+    /// What the parts of a word ask for, in sizes of the font: the first, the widest between, the last. Without places: a first one of -1.
+    parts_of: std.Map<u64, (f32, f32, f32)> = std.Map.new()
     /// Pieces that stand in a `::first-line`, as they are without it.
     dressed: std.Map<u32, Tok> = std.Map.new()
     /// The words of the block that is read are needed again.
@@ -319,6 +323,7 @@ pub fn Page.build(mut p: Page) needs { looks.letters.Letters } {
     p.lines.clear()
     p.toks.clear()
     p.parted.clear()
+    p.parts_of.clear()
     p.dressed.clear()
     p.whole_words.clear()
     p.subs.clear()
@@ -1077,10 +1082,10 @@ fn Page.image(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     let alt: Vec<u8> = match p.t.value(n, looks.word.ALT) { .Some(v) => v.to_vec(), .None => [] }
     if alt.len() == 0 && p.t.tag(n) == looks.word.INPUT { alt.push_bytes(p.t.value(n, looks.word.VALUE) ?? b"Submit") }
     let o = p.own_of(look)
-    let broken = address.len() > 0 && !(o.width.is_said() && (o.height.is_said() || o.ratio != 0.0))
-    if broken || alt.len() > 0 && !(o.width.is_said() && o.height.is_said() && p.s.quirks) {
+    let known = o.width.is_said() && o.height.is_said() || o.ratio != 0.0 && (o.width.is_said() || o.height.is_said())
+    if address.len() > 0 && !known || alt.len() > 0 && !(known && p.s.quirks) {
         let t = p.text_of(look)
-        if o.display == looks.css.INLINE { o.display = looks.css.INLINE_BLOCK; o.width = looks.css.AUTO; o.height = looks.css.AUTO; o.over_x = looks.css.VISIBLE; o.over_y = looks.css.VISIBLE; o.ratio = 0.0 } else { o.ratio = std.f32.abs(o.ratio) }
+        if o.display == looks.css.INLINE { o.display = looks.css.INLINE_BLOCK; o.width = looks.css.AUTO; o.height = looks.css.AUTO; o.over_x = looks.css.VISIBLE; o.over_y = looks.css.VISIBLE; o.ratio = 0.0 } else { o.ratio = std.f32.abs(o.ratio); if o.display == looks.css.BLOCK { o.display = looks.css.FLOW_ROOT } }
         let look = p.s.derive(look.to_u64() | 3 << 40, 0, t, o)
         let b = p.make(.Block, look, n)
         let f = p.flow(b, look, false)
@@ -1099,6 +1104,7 @@ fn Page.image(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     let side: f32 = if address.len() == 0 || p.t.said(n, looks.word.ALT) && alt.len() == 0 { 0.0 } else { 16.0 }
     if o.ratio == 0.0 && !(address.len() > 0 && alt.len() == 0 && o.width.is_said()) { v.w = side; v.h = side }
     v.failed = address.len() > 0
+    v.known = o.width.is_said() && o.height.is_said() || o.ratio > 0.0 && !o.soft_ratio && (o.width.is_said() || o.height.is_said())
     p.picture(n, look, v)
 }
 

@@ -135,6 +135,10 @@ pub struct Text {
     pub unparted: bool = false
     /// `hyphens: auto`.
     pub parted: bool = false
+    /// `hyphenate-limit-chars`: the least letters of the word, before and after the place, one byte each; 0: as the language wants.
+    pub part_limits: u32 = 0
+    /// `hyphenate-character`: the text, if one is said.
+    pub part_sign: Val = Val.Word(0)
     /// Room between signs of Chinese and Japanese and others: bit 1 letters, bit 2 digits.
     pub airs: u8 = 0
     /// Letters are not drawn fuller than their outlines.
@@ -283,6 +287,8 @@ pub struct Own {
     pub solid: bool = false
     /// Turned around, nothing of it is to be seen.
     pub no_back: bool = false
+    /// What `transform-origin` counts in, for the elements of a drawing: the whole drawing, or 1 and more the element itself.
+    pub turn_box: u8 = 0
     pub shift: u32 = 0
     pub scale: u32 = 0
     pub turn: f32 = 0.0
@@ -329,7 +335,7 @@ pub struct Style { pub t: Text = Text {}, pub o: Own = Own {} }
 pub enum Prop {
     // Taken over by children.
     Direction, FontSize, FontFamily, FontWeight, FontStyle, FontCaps, LineHeight, Color, Accent, TextFill
-    LetterSpacing, WordSpacing, TextAlign, TextAlignLast, TextJustify, Hyphens, AutoSpace, Smoothing, TextIndent, TextTransform, WhiteCollapse, WrapMode, WrapStyle, WordBreak, OverflowWrap, LineBreak, TabSize
+    LetterSpacing, WordSpacing, TextAlign, TextAlignLast, TextJustify, Hyphens, PartLimits, PartSign, AutoSpace, Smoothing, TextIndent, TextTransform, WhiteCollapse, WrapMode, WrapStyle, WordBreak, OverflowWrap, LineBreak, TabSize
     ListType, ListImage, ListPosition, Visibility, PrintColor, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
     Fill, Stroke, StrokeWidth, FillRule, ClipRule, FillOpacity, StrokeOpacity, LineCap, LineJoin, DashArray, DashOffset, MiterLimit
     // Not taken over.
@@ -346,7 +352,7 @@ pub enum Prop {
     BackColor, BackImage, BackX, BackY, BackSize, BackRepeat, BackOrigin, BackClip
     MaskImage, MaskX, MaskY, MaskSize, MaskRepeat
     TextOverflow, Contain, ContentShown, GuessWidth, GuessHeight, AnimLine, RangeFrom, RangeTo, ViewLine, ScrollLine, LineInset, LineScope, BoxOrient, ClipMargin, LineClamp, BlockClamp, TextBoxTrim, TextBoxEdge, VerticalAlign, DecoLine, DecoColor, DecoStyle, DecoThickness, Content, CounterReset, CounterIncrement, CounterSet
-    TableLayout, Bidi, ObjectFit, ObjectPosition, Transform, TransformOrigin, Eye, EyeAt, IsSolid, NoBack, Translate, Scale, Rotate, ClipPath, Clip, Appearance, ColumnCount, ColumnWidth, BreakInside, BreakBefore, BreakAfter
+    TableLayout, Bidi, ObjectFit, ObjectPosition, Transform, TransformOrigin, Eye, EyeAt, IsSolid, NoBack, TurnBox, Translate, Scale, Rotate, ClipPath, Clip, Appearance, ColumnCount, ColumnWidth, BreakInside, BreakBefore, BreakAfter
     AlignItems, JustifyItems, AlignSelf, JustifySelf, AlignContent, JustifyContent, RowGap, ColumnGap, Order, FlexDirection, FlexWrap, FlexGrow, FlexShrink, FlexBasis
     GridColumns, GridRows, GridAutoColumns, GridAutoRows, GridAutoFlow, GridAreas, GridRowStart, GridRowEnd, GridColumnStart, GridColumnEnd
     ContainerType, ContainerName, StopColor, StopOpacity
@@ -408,6 +414,8 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .AutoSpace => s.t.airs = as_word(v)
         .Smoothing => s.t.thin = as_on(v)
         .TextIndent => s.t.indent = as_len(v)
+        .PartLimits => s.t.part_limits = std.f32.clamp(as_num(v), 0.0, 16777215.0).to_u32()
+        .PartSign => s.t.part_sign = match v { .Text(_) => v, _ => Val.Word(0) }
         .TextTransform => s.t.case = as_word(v)
         // Bit 1: spaces, bit 2: ends of lines.
         .WhiteCollapse => { s.t.keep_spaces = as_word(v) & 5 != 0; s.t.keep_lines = as_word(v) & 6 != 0; s.t.break_spaces = as_word(v) == 4 }
@@ -564,10 +572,12 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .ObjectPosition => { let x = two(v, k); s.o.fit_x = x.x; s.o.fit_y = x.y }
         .Transform => s.o.moves = as_list(v)
         .TransformOrigin => { let x = two(v, k); s.o.origin_x = x.x; s.o.origin_y = x.y; s.o.origin_z = match v { .List(l) if k.get(l).len == 3 => as_num(k.item(l, 2)), _ => 0.0 } }
-        .Eye => s.o.eye = as_num(v)
+        // `none` is 0; an eye at 0 stands as near as one can, see `Solid.seen`.
+        .Eye => s.o.eye = match v { .Word(_) => 0.0, _ => std.f32.max(as_num(v), 0.0001) }
         .EyeAt => { let x = two(v, k); s.o.eye_x = x.x; s.o.eye_y = x.y }
         .IsSolid => s.o.solid = as_on(v)
         .NoBack => s.o.no_back = as_on(v)
+        .TurnBox => s.o.turn_box = as_word(v)
         .Translate => s.o.shift = as_list(v)
         .Scale => s.o.scale = as_list(v)
         .Rotate => s.o.turn = as_num(v)
@@ -652,6 +662,8 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .WordSpacing => .Len(px(s.t.word))
         .TextAlign => .Word(s.t.align)
         .TextIndent => .Len(s.t.indent)
+        .PartLimits => if s.t.part_limits == 0 { .Word(0) } else { .Num(s.t.part_limits.to_f32()) }
+        .PartSign => s.t.part_sign
         .TextAlignLast => .Word(s.t.align_last)
         .TextJustify => flag(s.t.unjustified)
         .Hyphens => .Word(if s.t.unparted { 0 } else if s.t.parted { 2 } else { 1 })
@@ -808,10 +820,11 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .ObjectPosition => pair(mut k, s.o.fit_x, s.o.fit_y)
         .Transform => listed(s.o.moves)
         .TransformOrigin => if s.o.origin_z == 0.0 { pair(mut k, s.o.origin_x, s.o.origin_y) } else { Val.List(k.add([Val.Len(s.o.origin_x), Val.Len(s.o.origin_y), Val.Len(px(s.o.origin_z))])) }
-        .Eye => if s.o.eye > 0.0 { .Len(px(s.o.eye)) } else { .Num(0.0) }
+        .Eye => if s.o.eye > 0.0 { .Len(px(if s.o.eye > 0.0001 { s.o.eye } else { 0.0 })) } else { .Word(0) }
         .EyeAt => pair(mut k, s.o.eye_x, s.o.eye_y)
         .IsSolid => flag(s.o.solid)
         .NoBack => flag(s.o.no_back)
+        .TurnBox => .Word(s.o.turn_box)
         .Translate => listed(s.o.shift)
         .Scale => listed(s.o.scale)
         .Rotate => .Num(s.o.turn)

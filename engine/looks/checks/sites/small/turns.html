@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>Turns</title><style>
+body{margin:0;background:#eee}.row{display:flex;gap:20px;padding:20px}.cell{width:120px;height:120px;position:relative;background:#fff}
+.a,.b{position:absolute;left:10px;top:10px;width:80px;height:80px}.a{background:linear-gradient(90deg,#c22 50%,#26c 50%)}.b{background:#2a6;opacity:1}
+.p{perspective:300px}.k{transform-style:preserve-3d}</style>
+<div class=row>
+<div class=cell><div class=a style="transform:rotateY(180deg)"></div></div>
+<div class=cell><div class=a style="transform:rotateY(180deg);backface-visibility:hidden"></div></div>
+<div class=cell><div class=a style="transform:rotateY(60deg);transform-origin:0 50%"></div></div>
+<div class="cell p"><div class=a style="transform:rotateY(45deg)"></div></div>
+<div class="cell p"><div class=a style="transform:rotateX(45deg)"></div></div>
+</div><div class=row>
+<div class="cell k"><div class=a style="transform:translateZ(20px)"></div><div class=b style="left:30px;top:30px;transform:translateZ(5px)"></div></div>
+<div class=cell><div class=a style="transform:translateZ(20px)"></div><div class=b style="left:30px;top:30px;transform:translateZ(5px)"></div></div>
+<div class="cell k" style="transform:rotateY(180deg)"><div class=a style="backface-visibility:hidden"></div><div class=b style="transform:rotateY(180deg);backface-visibility:hidden"></div></div>
+<div class="cell p"><div class=k style="position:absolute;inset:0"><div class=a style="transform:rotateY(50deg)"></div><div class=b style="transform:rotateY(-50deg)"></div></div></div>
+<div class=cell><div class=a></div><div class=b style="left:30px;top:30px;mix-blend-mode:multiply"></div></div>
+</div>

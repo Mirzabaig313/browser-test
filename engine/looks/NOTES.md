@@ -9,6 +9,7 @@ fonts and pictures, because these come from strangers. The parser of HTML is not
 | File | What it does |
 | --- | --- |
 | `geom.blood` | places, boxes, moves and turns |
+| `depth.blood` | the order of boxes in a space with depth, and the parting of those that cut through each other |
 | `path.blood` | outlines, round corners, lines, dashes, letters made bolder; curves into straight pieces |
 | `cover.blood` | how much of each point a shape covers, exactly by its area |
 | `pixels.blood` | points, colours multiplied by their cover, pictures and making them smaller |
@@ -155,10 +156,11 @@ element goes up to the next. Over a page of 165,000 points this is the differenc
 - A picture whose address nobody has answered has no size of its own; one that was answered without a picture is a broken one.
 - Hyphens (`hyphens: auto`) come from CoreFoundation, which is opened while the program runs. A sandbox that forbids that gives a page without hyphens, not an error.
   Linux has no rules of its own, so there they are part of `letters` (crate `hypher`): English, German, French, Spanish, Italian, Danish, Dutch, Ukrainian. Rules of other
-  languages are under licences that ask for more than MIT does, so words of those stay whole. As in Chrome there, English keeps three letters after the hyphen, a word
-  with a sign inside stays whole, and the last word of a paragraph may be parted; on macOS that one stays whole.
+  languages are under licences that ask for more than MIT does, so words of those stay whole. As in Chrome there, every language keeps three letters after the hyphen, a word
+  with a sign inside stays whole, and the last word of a paragraph may be parted; on macOS that one stays whole. Where nothing fits, a word parts at its
+  first place, and the least width of a text is that of its widest part. `hyphenate-limit-chars` and `hyphenate-character` count.
 - Fields take `accent-color`. The letters of a page can have another colour than `color` (`-webkit-text-fill-color`): lines, shadows and frames keep `color`.
-- Depth: `perspective`, `transform-style: preserve-3d`, `backface-visibility` and all steps of `transform` that leave the plane count with sixteen numbers and are then drawn flat, as they look at the middle of the box. So shifts towards the eye and turns without `perspective` are exact; a side that runs towards the eye does not get narrower. Boxes that keep their depth are drawn in the order of their middles and do not cut through each other. The depth of `translate`, `scale` and `rotate` is not counted.
+- Depth: `perspective`, `transform-style: preserve-3d`, `backface-visibility` and all steps of `transform` that leave the plane count with sixteen numbers and are first drawn flat, as they look at the middle of the box. If a side runs towards the eye, the finished points of the box (borders, text and pictures alike) are then looked up through a matrix with a third row (`Tilt`), so the far side gets narrower; what lies behind the eye is left out. Frames and clicks go the same way. The points are looked up between four neighbours: very near parts are a little softer than in Chrome. Boxes that keep their depth are drawn from the farthest to the nearest, those of boxes in them too; where two cut through each other, both are parted along the line where they meet (`depth.blood`). This holds for up to 64 boxes in one space that are all in front of the eye; else they lie in the order of their middles, one whole above the other. The depth of `translate`, `scale` and `rotate` is not counted.
 - `foreignObject` in an inline SVG is a box of its own below the box of the drawing, laid out in the frame that the element says. In a picture file and in a copy by `use` it is not drawn.
 - Of a font for formulas at most 64 forms and 32 pieces of a sign are read, and each letter is measured once for each font.
 - The fields for dates and times show month, day, year and hours up to 12, whatever the language of the page. Their widths are up to 13 points off with fonts whose letters differ in width.
@@ -196,6 +198,12 @@ Measured on ten saved pages: matching selectors and settling custom properties w
 asked only below `.menu`; custom properties are settled once for each set; tests of selectors take 12 bytes; the text of a sheet is
 let go after reading; equal styles are kept once. Rules that fit nothing now are kept, as scripts may add classes.
 
+After a small change (Linux, `viewer PAGE 1280 800 poke`): with 10,000 siblings in one block it takes about 1,040 µs, and only 30 of them go into finding
+and styling what changed. The rest is the walk over the finished siblings while laying out, about 100 ns for each. The same elements in groups take 10 to
+29 µs, a table of 10,000 rows 4 to 8 ms. So a queue of changed places (arxiv.org/abs/2411.10659) would save about 3 %. The next step for speed is this walk
+in `flow.blood` and in the tables: a finished sibling has to be jumped over in runs, with the place, the margins and the floating boxes behind a run kept,
+and only moved when what stands above it got higher.
+
 ## Limits
 
 | What | Limit | Then |
@@ -226,7 +234,8 @@ Places that are no numbers or further away than 100 million points are not drawn
 
 - Without a clock (`tick`) animations that end stand at their end, endless ones at their beginning; a negative delay counts.
 - Animations that follow scrolling (`animation-timeline`) follow `scroll_to` and the window, without a clock.
-- `content-visibility: auto` leaves out what lies further away than one and a half windows; after `scroll_to` on the page more may be laid out.
+- `content-visibility: auto` leaves out what lies further away than one and a half windows, or outside of a box around it that hides what reaches out; after `scroll_to` on the page more may be laid out.
+  Open: in a small page Chrome left such a box out at one and a half windows if a box around it has `overflow: hidden` or `clip`; on a website it laid one out there. The website counted.
 - `Page.set_screen` sets size, points per point, touch, darkness and less motion at once. The page adds its sheets again after it.
 - A font with `font-display: optional` counts only if the page itself holds its rule: in a sheet that had to be fetched it would come too late.
 - A font is asked for when a line or a length (`ch`, `ex`) needs it, not when a style only names it.
@@ -276,7 +285,7 @@ No wrong results of the compiler were found.
 
 - `filter` other than `blur`, and `backdrop-filter`; borders `groove` and `ridge` as two halves, `double` around round corners,
   dashed outlines; copies by `use` that take their colour from where they are used.
-- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `pattern`, `marker`, `filter`.
+- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `marker`, `filter`.
 - Formulas: signs that grow sideways, `menclose`, `columnalign`, borders and padding of the parts, pieces of HTML in them (their words are shown).
 - Pictures: AVIF (its size is read, so the page keeps its shape; the place stays empty), moving GIF and WebP, colour profiles, the small sign for a broken picture, `-webkit-gradient(...)`, a page's fragment (`a.svg#part`).
 - Letters in colours: cones between two circles that do not share their middle, and some of the ways to put layers together (`in`, `out`, `atop`, `xor`);
@@ -289,6 +298,12 @@ No wrong results of the compiler were found.
 - `@font-face` files that differ only in `font-stretch` are not told apart; an axis for the width is used.
 - `@scope` without a root in brackets, and the rule that the nearer scope wins.
 - The places of lines that a clamp hides are not those of Chrome.
+- British English parts words by the American rules. A word over several elements counts as whole for the least width, and a word behind a hyphen of its own
+  (`one-two`) parts in fewer places than in Chrome.
+- Known differences from Chrome on websites, causes open: some words with `hyphens: auto` part one place earlier or later in German and British text; in a font
+  with `line-height` below its own height lines come out up to one point lower each; on one website an item in a `column-reverse` box that is too small stands at the other end, small copies of it (`backflex.html`) come out right;
+  bold text in a font of the page that has no bold ends some lines elsewhere.
+- `transform` on rows of a table, `non-scaling-stroke`, boxes out of the flow in a space with depth.
 - `calc-size()`, `border-shape`; custom properties in keyframes, gradients between two steps.
 - Style sheets in other codings than UTF-8: whoever fetches them must turn them into UTF-8.
 

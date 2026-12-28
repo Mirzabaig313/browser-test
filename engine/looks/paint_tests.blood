@@ -277,3 +277,31 @@ test "a colour of a canvas that is more than its cover adds light" {
     assert looks.pixels.over_bright(0xff000000u32, 0x353587ffu32) == 0xff3587ffu32
     assert looks.pixels.over_bright(0xff204060u32, 0x00102030u32) == 0xff306090u32
 }
+
+test "a group that is seen from the side" {
+    let l = looks.list.List.sized(100, 100)
+    let red = l.color(RED)
+    // The left side is near, the right one far: there it is half as high.
+    let t = looks.geom.Tilt { v: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0125, 0.0, 1.0] }
+    l.group(looks.list.Group { effects: [.Tilt(t)] })
+    l.fill_box(rect(0.0, 0.0, 80.0, 80.0), sharp(), red)
+    l.end_group()
+    let p = painted(mut l)
+    assert p[70 * 100 + 2] == 0xff0000ffu32
+    assert p[70 * 100 + 30] == 0xffffffffu32
+    assert p[38 * 100 + 38] == 0xff0000ffu32
+    assert p[43 * 100 + 38] == 0xffffffffu32
+    assert p[20 * 100 + 42] == 0xffffffffu32
+    let back = t.back() ?? looks.geom.Tilt { v: [0.0; 9] }
+    let at = t.at(40.0, 20.0) ?? (0.0, 0.0)
+    let again = back.at(at.0, at.1) ?? (0.0, 0.0)
+    assert std.f64.abs(again.0 - 40.0) < 0.001 && std.f64.abs(again.1 - 20.0) < 0.001
+}
+
+test "what lies behind the eye is not seen" {
+    let t = looks.geom.Tilt { v: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.02, 0.0, 1.0] }
+    let r = t.around(rect(0.0, 0.0, 100.0, 10.0))
+    assert r.x0 == 0.0 && r.x1 > 1000.0 && r.x1 < 1.0e6
+    assert t.around(rect(60.0, 0.0, 100.0, 10.0)).is_empty()
+    assert t.at(60.0, 0.0).is_none()
+}

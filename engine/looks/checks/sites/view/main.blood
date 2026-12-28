@@ -417,18 +417,20 @@ fn look() needs { looks.letters.Letters, std.sys.Env, std.sys.Stdio, std.sys.Fs 
             let n = p.t.node(1).first
             while n != 0 { if p.t.is_element(n) && (p.t.tag(n) == looks.word.BUTTON || p.t.tag(n) == looks.word.A) && p.box_of_node(n) { all.push(n) }; n = p.t.after(n, 1) }
             for kind in ["--card-shift-x: -3px", "transform:translateX(3px)", "width:77px"] {
-                let (sum, laid, count) = (0u64, 0u64, 0u64)
+                let (sum, laid, count, styled) = (0u64, 0u64, 0u64, 0u64)
                 for i in 0u64..60 {
                     let n = all[i * 7 % all.len()]
                     p.set_attr(n, "style", "$kind")
                     p.laid = 0
                     let at = std.perf.now_ns()
+                    p.style_again()
+                    styled += std.perf.now_ns() - at
                     p.refresh()
-                    sum += ms(at); laid += p.laid; count += 1
+                    sum += std.perf.now_ns() - at; laid += p.laid; count += 1
                     p.set_attr(n, "style", "")
                     p.refresh()
                 }
-                std.sys.Stdio.write_out("poke $kind: ${sum / count} us each, laid ${laid / count}\n")?
+                std.sys.Stdio.write_out("poke $kind: ${sum / count / 1000} us each, ${styled / count / 1000} for the style, laid ${laid / count}\n")?
             }
             return
         }
@@ -436,6 +438,7 @@ fn look() needs { looks.letters.Letters, std.sys.Env, std.sys.Stdio, std.sys.Fs 
         if args[3] == "draw" && args.len() > 8 { p.set_state((std.num.parse_u64(args[8]) ?? 0).to_u32(), looks.tree.FOCUS | looks.tree.FOCUS_IN | looks.tree.FOCUS_SEEN); p.refresh() }
         if args[3] == "draw" { picture(mut p, args[0], args[4], args[5], if args.len() > 6 { std.num.parse_u64(args[6]) ?? 800 } else { 800 }, screen, if args.len() > 7 { std.num.parse_u64(args[7]) ?? 2 } else { 2 })?; return }
         if args[3] == "letters" { std.sys.Stdio.write_out(letters(mut p))?; return }
+        if args[3] == "says" && args.len() > 4 { says(p, std.num.parse_u64(args[4]) ?? 0)?; return }
         if args[3] != "boxes" { return }
         let r = p.rects()
         let n = p.t.node(1).first
@@ -460,6 +463,23 @@ fn look() needs { looks.letters.Letters, std.sys.Env, std.sys.Stdio, std.sys.Fs 
     std.sys.Stdio.write_out("bytes: tree ${t.weight()}, styles ${s.weight()}, of these sheets ${s.sheets.weight()}\n")?
     std.sys.Stdio.write_out("${s.sheets.parts()}\nkept ${s.kept.weight()} texts ${s.texts.len()} of ${std.mem.size_of<looks.css.Text>()} owns ${s.owns.len()} of ${std.mem.size_of<looks.css.Own>()}, atoms ${t.atoms.weight()}\n")?
     std.sys.Stdio.write_out("peak ${(std.perf.peak_rss_bytes() ?? 0) / 1024} KB\n")?
+}
+
+/// What the style of an element, by its number among all, and of the four above it say about their sizes.
+fn says(p: looks.lay.Page, which: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let (n, left) = (p.t.node(1).first, which)
+    while n != 0 { if p.t.is_element(n) { if left == 0 { break }; left -= 1 }; n = p.t.after(n, 1) }
+    for _ in 0u64..5 {
+        if n == 0 || !p.t.is_element(n) { return }
+        let k = p.s.look_of(n)
+        let o = p.s.owns[p.s.looks[k.to_u64()].own.to_u64()]
+        let out: str = ""
+        let names = ["width", "height", "min-w", "min-h", "max-w", "max-h", "basis", "gap-x", "gap-y", "guess", "top", "bottom"]
+        let lens = [o.width, o.height, o.min_w, o.min_h, o.max_w, o.max_h, o.basis, o.gap_x, o.gap_y, o.guess_h, o.inset[0], o.inset[2]]
+        for i in 0u64..12 { if lens[i].unit != .Auto && (i != 9 || lens[i].v != 0.0) { out.push(" ${names[i]} ${lens[i]}") } }
+        std.sys.Stdio.write_out("$n:$out | shown ${o.shown} contain ${o.contain} container ${o.container} clamp ${o.clamp} old ${o.old_box} ratio ${o.ratio} way ${o.flex_way} wrap ${o.flex_wrap} grow ${o.grow} shrink ${o.shrink} content ${o.align_content} self ${o.align_self} items ${o.align_items} zoom ${o.zoom}\n")?
+        n = p.t.shown_up(n)
+    }
 }
 
 /// Draws the upper part of the page into a file.

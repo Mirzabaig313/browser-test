@@ -6,7 +6,7 @@ P=open(HERE+'/truth.py').read(); P=P[P.index('PROPS="""')+9:]; P=P[:P.index('"""
 def one(n):
     if 1:
         T=[x.rstrip('\n').split('\t') for x in open(f'{W}/truth/{n}.txt',encoding='utf8')]
-        v=lambda m:subprocess.run([os.environ['VIEW'],f'{W}/pages/{n}','1280','800',m,f'{W}/sizes/{n}.tsv'],capture_output=True,text=True,errors='replace').stdout.splitlines()
+        v=lambda m:subprocess.run([os.environ['VIEW'],f'{W}/pages/{n}','1280','800',m,f'{W}/sizes/{n}.tsv'],capture_output=True,text=True,errors='replace',timeout=60).stdout.splitlines()
         B=[x.split() for x in v('boxes')]
         tags={}
         for g in v('tags'):

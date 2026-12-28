@@ -32,6 +32,12 @@ fn Page.drawn(mut p: Page, mut d: Draw, n: u32, r: looks.geom.Rect, s: State, is
     d.reach(s.cut)
 }
 
+/// So many elements are measured at most to find the box that one turns in.
+const MOST_BOUNDS: u32 = 4000
+/// So many points may the tiles of patterns have together, and so deep may they stand in each other.
+const MOST_TILES: u64 = 8000000
+const MOST_WITHIN: u32 = 4
+
 const NO_FRAME: looks.geom.Rect = looks.geom.Rect { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
 
 fn Draw.spread_frame(mut d: Draw, path: looks.path.Path, m: looks.geom.Affine) {
@@ -96,7 +102,8 @@ pub fn Page.drawn_way(mut p: Page, n: u32, near: bool) -> Option<looks.geom.Affi
 
 /// The same for an element whose look is known; 0: only its attributes count.
 fn Page.inner_way(p: Page, c: u32, look: u32, before: looks.geom.Affine, whole_w: f32, whole_h: f32) -> (looks.geom.Affine, f32, f32) {
-    let (m, w, h) = (before.after(p.turns_of(c, look)), whole_w, whole_h)
+    let left = MOST_BOUNDS
+    let (m, w, h) = (before.after(p.turns_of(c, look, whole_w, whole_h, mut left)), whole_w, whole_h)
     if p.t.svg_tag(c) != looks.word.SVG { return (m, w, h) }
     m = m.after(looks.geom.Affine.moved(p.side(c, looks.word.X, w, 0.0), p.side(c, looks.word.Y, h, 0.0)))
     let (view, vw, vh) = p.fitted_view(c, p.side(c, looks.word.WIDTH, w, w), p.side(c, looks.word.HEIGHT, h, h))
@@ -113,14 +120,14 @@ pub fn Page.drawn_frame(mut p: Page, n: u32, own: bool) -> Option<looks.geom.Rec
     if p.t.svg_tag(n) == looks.word.FOREIGNOBJECT {
         let b = p.box_of[n.to_u64()]
         if b == 0 { return .None }
-        if !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
+        if !own { return .Some(p.seen_rect(b, looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
         let (_, _, w, h) = p.drawing_way(n)?
         return .Some(p.foreign_frame(n, w, h))
     }
     while p.t.svg_tag(n) == looks.word.TSPAN { let up = p.t.shown_up(n); if up == 0 { return .None }; n = up }
     let (b, way, w, h) = p.drawing_way(n)?
     let x = p.boxes[b.to_u64()]
-    if x.node == n && !own { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, x.w, x.h))) }
+    if x.node == n && !own { return .Some(p.seen_rect(b, looks.geom.Rect.sized(0.0, 0.0, x.w, x.h))) }
     let m = p.way_to(b).after(way)
     let d = Draw { frame: .Some(NO_FRAME) }
     if x.node == n { p.shapes(mut d, n, State {}, w, h, 0) } else {
@@ -167,9 +174,23 @@ fn Page.drawing_way(p: Page, n: u32) -> Option<(u32, looks.geom.Affine, f32, f32
 }
 
 /// The turns that an element of a drawing says of itself: by its style, else by its attribute.
-fn Page.turns_of(p: Page, n: u32, look: u32) -> looks.geom.Affine {
-    if look != 0 && p.is_moved(p.s.looks[look.to_u64()].own.to_u64()) { return p.matrix(look, 0.0, 0.0) }
-    match p.t.value(n, looks.word.TRANSFORM) { .Some(v) => moves_of(v), .None => looks.geom.Affine {} }
+/// `w` and `h` are what shares count from; `left` is how many elements may still be measured.
+fn Page.turns_of(p: Page, n: u32, look: u32, w: f32, h: f32, mut left: u32) -> looks.geom.Affine {
+    let is_styled = look != 0 && p.is_moved(p.s.looks[look.to_u64()].own.to_u64())
+    let m = if is_styled { looks.geom.Affine {} } else { match p.t.value(n, looks.word.TRANSFORM) { .Some(v) => moves_of(v), .None => return looks.geom.Affine {} } }
+    if look == 0 { return m }
+    let o = p.own_of(look)
+    if !is_styled && o.turn_box == 0 && o.origin_x.is_zero() && o.origin_y.is_zero() { return m }
+    let r = looks.geom.Rect.sized(0.0, 0.0, w, h)
+    if o.turn_box != 0 {
+        let box = NO_FRAME
+        p.bounds_of(n, looks.geom.Affine {}, w, h, mut box, mut left)
+        r = if box.x1 < box.x0 { looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) } else { box }
+        if o.turn_box == 2 || o.turn_box == 4 { let t = p.text_of(look); if t.stroke != looks.css.Val.Word(0) { let k = std.f32.max(p.s.kept.points(t.stroke_width, w), 0.0) / 2.0; r = looks.geom.Rect { x0: r.x0 - k, y0: r.y0 - k, x1: r.x1 + k, y1: r.y1 + k } } }
+    }
+    let (x, y) = (r.x0, r.y0)
+    if is_styled { m = p.matrix(look, r.w(), r.h()) } else { x += p.s.kept.points(o.origin_x, r.w()); y += p.s.kept.points(o.origin_y, r.h()) }
+    looks.geom.Affine.moved(x, y).after(m).after(looks.geom.Affine.moved(-x, -y))
 }
 
 /// The frame that `foreignObject` says. Its size may come from its style.
@@ -192,7 +213,8 @@ fn Page.foreign_way(p: Page, b: u32) -> Option<(looks.geom.Affine, f32, f32)> {
     let look = p.s.look_of(n)
     if look == 0 { return .None }
     let r = p.foreign_frame(n, w, h)
-    .Some((m.after(p.turns_of(n, look)).after(looks.geom.Affine.moved(r.x0, r.y0)), r.w(), r.h()))
+    let left = MOST_BOUNDS
+    .Some((m.after(p.turns_of(n, look, w, h, mut left)).after(looks.geom.Affine.moved(r.x0, r.y0)), r.w(), r.h()))
 }
 
 /// The way from the units of `viewBox` into a place of this size, and how large the place is in those units.
@@ -231,7 +253,7 @@ fn Page.side(p: Page, n: u32, word: u8, whole: f32, or: f32) -> f32 {
     let .Some(x) = next_number(v, mut i) else { return or }
     if i < v.len && v[i] == '%' { return x * whole / 100.0 }
     if i + 1 < v.len && v[i] == 'e' && v[i + 1] == 'm' { return x * 16.0 }
-    x
+    x * match looks.atoms.pick("cm mm in pt pc", v[i..v.len]) { .Some(0) => 96.0f32 / 2.54, .Some(1) => 96.0 / 25.4, .Some(2) => 96.0, .Some(3) => 96.0 / 72.0, .Some(4) => 16.0, _ => 1.0 }
 }
 
 fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: u32) needs { looks.letters.Letters } {
@@ -242,7 +264,8 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
     let asks = d.frame.is_some()
     if p.s.owns[k].display == looks.css.NONE || p.s.owns[k].opacity <= 0.0 && !asks { return }
     let s = s
-    if asks && n == d.unmoved {} else if p.is_moved(k) { s.m = s.m.after(p.matrix(look, 0.0, 0.0)) } else if p.t.value(n, looks.word.TRANSFORM) is .Some(v) { s.m = s.m.after(moves_of(v)) }
+    let left = MOST_BOUNDS
+    if !asks || n != d.unmoved { s.m = s.m.after(p.turns_of(n, look, w, h, mut left)) }
     let t = p.text_of(look)
     if !asks { if p.t.value(n, looks.word.CLIP_PATH) is .Some(v) {
         let c = p.named(mut d, v)
@@ -256,9 +279,10 @@ fn Page.shape(mut p: Page, mut d: Draw, n: u32, s: State, w: f32, h: f32, deep: 
                 if p.t.is_element(e) {
                     let one = Outline {}
                     p.outline_of(e, w, h, mut one)
-                    if p.t.value(e, looks.word.TRANSFORM) is .Some(v) { m = moves_of(v) } else { m = looks.geom.Affine {} }
-                    for q in one.path.steps { o.path.steps.push(q.moved(m)) }
                     let l = p.s.any_look(mut p.t, mut p.f, e)
+                    let some = MOST_BOUNDS
+                    m = p.turns_of(e, l, w, h, mut some)
+                    for q in one.path.steps { o.path.steps.push(q.moved(m)) }
                     if l != 0 { if p.text_of(l).odd_clip { o.path.odd = true } }
                 }
                 e = p.t.shown_next(e)
@@ -364,7 +388,7 @@ fn Page.bounds_of(p: Page, n: u32, m: looks.geom.Affine, w: f32, h: f32, mut r: 
     if g == looks.word.G || g == looks.word.A || g == looks.word.SWITCH {
         let c = p.t.shown_first(n)
         while c != 0 && left > 0 {
-            if p.t.is_element(c) { p.bounds_of(c, match p.t.value(c, looks.word.TRANSFORM) { .Some(v) => m.after(moves_of(v)), .None => m }, w, h, mut r, mut left) }
+            if p.t.is_element(c) { p.bounds_of(c, m.after(p.turns_of(c, p.s.look_of(c), w, h, mut left)), w, h, mut r, mut left) }
             c = p.t.shown_next(c)
         }
         return
@@ -472,14 +496,8 @@ fn Page.sayer(p: Page, chain: [u32], word: u8) -> u32 { for c in chain { if p.t.
 
 fn Page.chain_side(p: Page, chain: [u32], word: u8, whole: f32, or: f32) -> f32 { p.side(p.sayer(chain, word), word, whole, or * whole) }
 
-/// A colour or gradient for a shape that takes up `area`.
-fn Page.paint_of(mut p: Page, mut d: Draw, v: looks.css.Val, t: looks.css.Text, alpha: f32, area: looks.geom.Rect, s: State, w: f32, h: f32) -> Option<looks.ink.Fill> needs { looks.letters.Letters } {
-    if v is .Ink(k) { let c = looks.css.faded(s.ink ?? k.over(t.color), alpha); return if c >> 24 == 0 { .None } else { .Some(plain(c)) } }
-    let .Text(name) = v else { return .None }
-    let n = p.named(mut d, p.t.atoms.text(name))
-    let g = p.t.svg_tag(n)
-    if n == 0 || g != looks.word.LINEARGRADIENT && g != looks.word.RADIALGRADIENT { return .None }
-    // What is missing comes from the gradient that this one names.
+/// A gradient or pattern, and those that it names one after the other.
+fn Page.chain_of(p: Page, mut d: Draw, n: u32) -> Vec<u32> {
     let chain: Vec<u32> = [n]
     while chain.len() < 8 {
         let last = chain[chain.len() - 1]
@@ -487,6 +505,76 @@ fn Page.paint_of(mut p: Page, mut d: Draw, v: looks.css.Val, t: looks.css.Text, 
         if next == 0 || chain.contains(next) { break }
         chain.push(next)
     }
+    chain
+}
+
+/// Does the first of a chain that says something there say `word`?
+fn Page.chain_says(p: Page, chain: [u32], name: str, word: str) -> bool {
+    let a = p.t.atoms.find(name) ?? return false
+    for c in chain { if p.t.attr(c, a) is .Some(v) { return looks.atoms.alike(looks.css.trimmed(v), word) } }
+    false
+}
+
+/// A `<pattern>` for a shape that takes up `area`: one tile is drawn apart and repeated.
+fn Page.tiles(mut p: Page, mut d: Draw, n: u32, alpha: f32, area: looks.geom.Rect, s: State, w: f32, h: f32) -> Option<looks.ink.Fill> needs { looks.letters.Letters } {
+    let chain = p.chain_of(mut d, n)
+    for c in chain { if p.t.svg_tag(c) != looks.word.PATTERN { return .None } }
+    let by_page = p.chain_says(chain.view_of(), "patternUnits", "userspaceonuse")
+    let by_box = p.chain_says(chain.view_of(), "patternContentUnits", "objectboundingbox")
+    if area.is_empty() && (!by_page || by_box) { return .None }
+    let (uw, uh) = if by_page { (w, h) } else { (1.0f32, 1.0f32) }
+    let r = looks.geom.Rect.sized(p.chain_side(chain.view_of(), looks.word.X, uw, 0.0), p.chain_side(chain.view_of(), looks.word.Y, uh, 0.0), p.chain_side(chain.view_of(), looks.word.WIDTH, uw, 0.0), p.chain_side(chain.view_of(), looks.word.HEIGHT, uh, 0.0))
+    if !by_page { r = looks.geom.Rect.sized(area.x0 + r.x0 * area.w(), area.y0 + r.y0 * area.h(), r.w() * area.w(), r.h() * area.h()) }
+    if !(r.w() > 0.0) || !(r.h() > 0.0) { return .None }
+    let place = s.m
+    if p.t.atoms.find("patternTransform") is .Some(a) { for c in chain { if p.t.attr(c, a) is .Some(v) { place = place.after(moves_of(v)); break } } }
+    let (kx, ky) = (std.f32.sqrt(place.a * place.a + place.b * place.b), std.f32.sqrt(place.c * place.c + place.d * place.d))
+    let (tw, th) = (std.f32.clamp(std.f32.round(r.w() * kx), 1.0, 1024.0), std.f32.clamp(std.f32.round(r.h() * ky), 1.0, 1024.0))
+    let sayer = p.sayer(chain.view_of(), looks.word.VIEWBOX)
+    let has_view = p.t.said(sayer, looks.word.VIEWBOX)
+    // Without the box of the shape in it the same tile serves all.
+    let same = has_view || !by_box
+    let key = (n.to_u64() << 32 | tw.to_u64() << 16 | th.to_u64(), std.f32.to_bits(r.w()).to_u64() << 32 | std.f32.to_bits(r.h()).to_u64())
+    let number = NOTHING
+    if same { for x in d.tiles { if x.0 == key { number = x.1 } } }
+    if number == NOTHING {
+        let size = tw.to_u64() * th.to_u64()
+        if d.within >= MOST_WITHIN || d.uses >= MOST_USES || d.tiled + size > MOST_TILES { return .None }
+        let holder = n
+        for c in chain { let e = p.t.shown_first(c); while e != 0 && !p.t.is_element(e) { e = p.t.shown_next(e) }; if e != 0 { holder = c; break } }
+        let to = State { m: looks.geom.Affine.scale(tw / r.w(), th / r.h()) }
+        let (iw, ih) = (w, h)
+        if has_view {
+            let (m, vw, vh) = p.fitted_view(sayer, r.w(), r.h())
+            to.m = to.m.after(m)
+            iw = vw
+            ih = vh
+        } else if by_box { to.m = to.m.after(looks.geom.Affine.scale(area.w(), area.h())) }
+        let apart = Draw { l: looks.list.List.sized(tw.to_u64(), th.to_u64()), ready: std.Map.new(), drawing: d.drawing, uses: d.uses + 1, within: d.within + 1, tiled: d.tiled + size }
+        apart.cuts.push(Cut { up: 0, m: looks.geom.Affine {}, r: looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) })
+        while apart.curves.len() < 4 { apart.curves.push(looks.list.curve(apart.curves.len())) }
+        p.shapes(mut apart, holder, to, iw, ih, 1)
+        d.uses = apart.uses
+        d.tiled = apart.tiled
+        let one = apart.l
+        let .Some(points) = looks.band.to_pixels(mut one) else { return .None }
+        number = d.l.add_picture(move points)
+        if same { d.tiles.push((key, number)) }
+    }
+    d.l.place = place
+    .Some(d.l.picture(number, looks.ink.Lie { place: looks.geom.Affine { a: r.w() / tw, d: r.h() / th, e: r.x0, f: r.y0 }, across: true, down: true, alpha }))
+}
+
+/// A colour, gradient or pattern for a shape that takes up `area`.
+fn Page.paint_of(mut p: Page, mut d: Draw, v: looks.css.Val, t: looks.css.Text, alpha: f32, area: looks.geom.Rect, s: State, w: f32, h: f32) -> Option<looks.ink.Fill> needs { looks.letters.Letters } {
+    if v is .Ink(k) { let c = looks.css.faded(s.ink ?? k.over(t.color), alpha); return if c >> 24 == 0 { .None } else { .Some(plain(c)) } }
+    let .Text(name) = v else { return .None }
+    let n = p.named(mut d, p.t.atoms.text(name))
+    let g = p.t.svg_tag(n)
+    if n != 0 && g == looks.word.PATTERN { return p.tiles(mut d, n, alpha, area, s, w, h) }
+    if n == 0 || g != looks.word.LINEARGRADIENT && g != looks.word.RADIALGRADIENT { return .None }
+    // What is missing comes from the gradient that this one names.
+    let chain = p.chain_of(mut d, n)
     let stops: Vec<looks.ink.Stop> = []
     for c in chain {
         let e = p.t.shown_first(c)
@@ -759,6 +847,9 @@ fn arc(mut p: looks.path.Path, x0: f32, y0: f32, rx: f32, ry: f32, turn: f32, la
     }
 }
 
+/// The last character that is no space.
+fn last_of(v: [u8]) -> u8 { let i = v.len; while i > 0 { i -= 1; if !looks.tree.is_space(v[i]) { return v[i] } }; 0 }
+
 /// The attribute `transform`.
 fn moves_of(v: [u8]) -> looks.geom.Affine {
     let m = looks.geom.Affine {}
@@ -772,14 +863,18 @@ fn moves_of(v: [u8]) -> looks.geom.Affine {
         i += 1
         let (n, c): ([f32; 6], u64) = ([0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0)
         while c < 6 { let .Some(x) = next_number(v, mut i) else { break }; n[c] = x; c += 1 }
+        // One wrong step, and none of them holds.
+        while i < v.len && looks.tree.is_space(v[i]) { i += 1 }
+        if i >= v.len || v[i] != ')' || last_of(v[from..i]) == ',' { return looks.geom.Affine {} }
+        i += 1
         let one = match looks.atoms.pick("translate scale rotate skewx skewy matrix", name) {
-            .Some(0) => looks.geom.Affine.moved(n[0], n[1])
-            .Some(1) => looks.geom.Affine.scale(n[0], if c > 1 { n[1] } else { n[0] })
-            .Some(2) => looks.geom.Affine.moved(n[1], n[2]).after(looks.geom.Affine.turn(n[0])).after(looks.geom.Affine.moved(-n[1], -n[2]))
-            .Some(3) => looks.geom.Affine { c: slant(n[0]) }
-            .Some(4) => looks.geom.Affine { b: slant(n[0]) }
+            .Some(0) if c == 1 || c == 2 => looks.geom.Affine.moved(n[0], n[1])
+            .Some(1) if c == 1 || c == 2 => looks.geom.Affine.scale(n[0], if c > 1 { n[1] } else { n[0] })
+            .Some(2) if c == 1 || c == 3 => looks.geom.Affine.moved(n[1], n[2]).after(looks.geom.Affine.turn(n[0])).after(looks.geom.Affine.moved(-n[1], -n[2]))
+            .Some(3) if c == 1 => looks.geom.Affine { c: slant(n[0]) }
+            .Some(4) if c == 1 => looks.geom.Affine { b: slant(n[0]) }
             .Some(5) if c == 6 => looks.geom.Affine { a: n[0], b: n[1], c: n[2], d: n[3], e: n[4], f: n[5] }
-            _ => looks.geom.Affine {}
+            _ => return looks.geom.Affine {}
         }
         m = m.after(one)
     }

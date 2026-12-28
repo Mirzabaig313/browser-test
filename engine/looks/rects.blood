@@ -72,6 +72,23 @@ fn Page.keeps_depth(p: Page, b: u32) -> bool {
     p.s.owns[o].solid && p.s.owns[o].over_x == looks.css.VISIBLE && p.s.owns[o].over_y == looks.css.VISIBLE && p.s.owns[o].opacity >= 1.0 && p.s.owns[o].clip == 0 && p.s.owns[o].blur == 0.0 && p.s.owns[o].mix == 0
 }
 
+/// Does the box `up`, that `b` stands in, keep the depth of `b`? Only for the elements that are straight in it: one between them presses flat what it holds.
+fn Page.is_deep_in(p: Page, b: u32, up: u32) -> bool {
+    if !p.keeps_depth(up) { return false }
+    let (n, home) = (p.boxes[b.to_u64()].node, p.boxes[up.to_u64()].node)
+    if n == 0 || n == home { return true }
+    let at = p.t.shown_up(n)
+    let left = 100u32
+    while left > 0 && at != 0 && at != home {
+        // The rows of a table have no box of their own, but say for themselves if they keep the depth.
+        let o = p.own_of(p.s.look_of(at))
+        if o.display != looks.css.CONTENTS && !(o.solid && p.box_of[at.to_u64()] == 0) { break }
+        at = p.t.shown_up(at)
+        left -= 1
+    }
+    at == home
+}
+
 /// The box around, over those that only hold lines, and how far this one stands from its corner.
 fn Page.home_of(p: Page, b: u32) -> (u32, f32, f32) {
     let (at, x, y) = (b, 0.0f32, 0.0f32)
@@ -96,7 +113,7 @@ fn Page.space_of(p: Page, b: u32, left: u32) -> looks.geom.Solid {
         let (ex, ey) = (p.s.kept.points(p.s.owns[o].eye_x, u.w), p.s.kept.points(p.s.owns[o].eye_y, u.h))
         m = looks.geom.Solid.moved(ex, ey, 0.0).after(looks.geom.Solid.seen(p.s.owns[o].eye)).after(looks.geom.Solid.moved(-ex, -ey, 0.0)).after(m)
     }
-    if left > 0 && p.keeps_depth(up) { p.space_of(up, left - 1).after(m) } else { m }
+    if left > 0 && p.is_deep_in(b, up) { p.space_of(up, left - 1).after(m) } else { m }
 }
 
 /// How deep boxes with depth may stand in each other.
@@ -104,7 +121,10 @@ const MOST_DEPTH: u32 = 16
 
 fn Page.flat_of(p: Page, b: u32) -> looks.geom.Affine {
     let x = p.boxes[b.to_u64()]
-    let m = p.space_of(b, MOST_DEPTH).flat(x.w / 2.0, x.h / 2.0)
+    let s = p.space_of(b, MOST_DEPTH)
+    let m = s.flat(x.w / 2.0, x.h / 2.0)
+    // Its middle is behind the eye: a corner may not be.
+    if m.a == 0.0 && m.b == 0.0 && m.c == 0.0 && m.d == 0.0 { for i in 0u64..4 { if m.a == 0.0 && m.b == 0.0 && m.c == 0.0 && m.d == 0.0 { m = s.flat(if i % 2 == 0 { 0.0 } else { x.w }, if i < 2 { 0.0 } else { x.h }) } } }
     // Seen exactly from its edge it is nothing itself, but what stands in it with its own depth is not: that needs a way back.
     if p.keeps_depth(b) && std.f32.abs(m.a * m.d - m.b * m.c) < 0.00001 { let f = p.home_of(b); looks.geom.Affine.moved(f.1, f.2) } else { m }
 }
@@ -117,8 +137,16 @@ pub fn Page.matrix_of(p: Page, b: u32) -> looks.geom.Affine {
     if !p.has_depth(b) { return p.matrix(x.look, x.w, x.h) }
     let (up, dx, dy) = p.home_of(b)
     let m = p.flat_of(b)
-    if up != 0 && p.keeps_depth(up) { match p.flat_of(up).back() { .Some(back) => m = back.after(m), .None => return looks.geom.Affine.scale(0.0, 0.0) } }
+    if up != 0 && p.is_deep_in(b, up) { match p.flat_of(up).back() { .Some(back) => m = back.after(m), .None => return looks.geom.Affine.scale(0.0, 0.0) } }
     looks.geom.Affine.moved(-dx, -dy).after(m)
+}
+
+/// What makes a box narrower on its far side, after it was drawn with `m`: from page to page. None for most.
+fn Page.tilt_of(p: Page, b: u32, m: looks.geom.Affine) -> Option<looks.geom.Tilt> {
+    if p.plain || p.boxes[b.to_u64()].kind == .Lines || p.is_foreign(b) || !p.has_depth(b) { return .None }
+    let s = p.space_of(b, MOST_DEPTH)
+    if s.v[3] == 0.0 && s.v[7] == 0.0 { return .None }
+    s.tilt(m.after(p.flat_of(b).back() ?? return .None), m)
 }
 
 /// Does depth play a part for this box: by its own steps, or because of the box around?
@@ -129,7 +157,7 @@ fn Page.has_depth(p: Page, b: u32) -> bool {
     let left = 100u32
     while up != 0 && left > 0 && p.boxes[up.to_u64()].kind == .Lines { up = p.boxes[up.to_u64()].up; left -= 1 }
     if up == 0 { return false }
-    p.s.owns[p.s.looks[p.boxes[up.to_u64()].look.to_u64()].own.to_u64()].solid && p.keeps_depth(up)
+    p.s.owns[p.s.looks[p.boxes[up.to_u64()].look.to_u64()].own.to_u64()].solid && p.is_deep_in(b, up)
 }
 
 /// Is it turned around, so that its back would be to be seen?
@@ -173,10 +201,51 @@ pub fn Page.rects(p: Page) -> Vec<Option<looks.geom.Rect>> {
 }
 
 /// Where frames are gathered: of all elements, or of `only` one.
-priv struct Frames { all: Vec<Option<looks.geom.Rect>> = [], only: u32 = 0, one: Option<looks.geom.Rect> = .None, each: bool = false, pieces: Vec<looks.geom.Rect> = [], bare: std.Map<u32, bool> = std.Map.new() }
+priv struct Frames { all: Vec<Option<looks.geom.Rect>> = [], only: u32 = 0, one: Option<looks.geom.Rect> = .None, each: bool = false, pieces: Vec<looks.geom.Rect> = [], tilts: Vec<(u32, looks.geom.Tilt)> = [], bare: std.Map<u32, bool> = std.Map.new() }
 
 fn put_rect(mut out: Frames, n: u32, m: looks.geom.Affine, r: looks.geom.Rect) {
-    if out.only == 0 { join_rect(mut out.all[n.to_u64()], m.around(r)) } else if out.only == n && out.each { if out.pieces.len() < 100_000 { out.pieces.push(m.around(r)) } } else if out.only == n { join_rect(mut out.one, m.around(r)) }
+    if out.only != 0 && out.only != n { return }
+    let r = seen_from(out.tilts, m, r)
+    if out.only == 0 { join_rect(mut out.all[n.to_u64()], r) } else if out.each { if out.pieces.len() < 100_000 { out.pieces.push(r) } } else { join_rect(mut out.one, r) }
+}
+
+/// The box around `r`, through all that is seen from the side: the innermost is the last.
+fn seen_from(tilts: Vec<(u32, looks.geom.Tilt)>, m: looks.geom.Affine, r: looks.geom.Rect) -> looks.geom.Rect {
+    let n = tilts.len()
+    if n == 0 { return m.around(r) }
+    // The first one takes the box itself, not the one around it.
+    let r = tilts[n - 1].1.after(m).around(r)
+    for i in 1u64..n { r = tilts[n - 1 - i].1.around(r) }
+    r
+}
+
+/// The tilts that hold for box `b`, whose way to the page is `m`, after those of the box around it. What keeps its depth is seen on its own, not with that box.
+fn Page.add_tilt(p: Page, b: u32, m: looks.geom.Affine, mut to: Vec<(u32, looks.geom.Tilt)>) {
+    if to.len() > 0 && p.has_depth(b) { let up = p.home_of(b).0; if up != 0 && p.is_deep_in(b, up) && to[to.len() - 1].0 == up { let _ = to.try_pop() } }
+    if to.len() < 40 { if p.tilt_of(b, m) is .Some(t) { to.push((b, t)) } }
+}
+
+/// Where a part of a box is seen on the page.
+fn Page.seen_rect(p: Page, b: u32, r: looks.geom.Rect) -> looks.geom.Rect { seen_from(p.tilts_to(b), p.way_to(b), r) }
+
+/// The tilts for a box, with those of all boxes around it.
+fn Page.tilts_to(p: Page, b: u32) -> Vec<(u32, looks.geom.Tilt)> {
+    let out: Vec<(u32, looks.geom.Tilt)> = []
+    let (any, at) = (false, b)
+    while at != 0 && !any { any = p.boxes[at.to_u64()].kind != .Lines && p.has_depth(at); at = p.boxes[at.to_u64()].up }
+    if !any || p.plain { return out }
+    let path: Vec<u32> = []
+    at = b
+    while at != 0 { path.push(at); at = p.boxes[at.to_u64()].up }
+    let m = looks.geom.Affine {}
+    for i in 0u64..path.len() {
+        let c = path[path.len() - 1 - i]
+        let x = p.boxes[c.to_u64()]
+        let by = p.slide(c)
+        m = m.after(looks.geom.Affine.moved(x.x + by.0, x.y + by.1))
+        if x.kind != .Lines { m = m.after(p.matrix_of(c)); p.add_tilt(c, m, mut out) }
+    }
+    out
 }
 
 fn join_rect(mut to: Option<looks.geom.Rect>, r: looks.geom.Rect) {
@@ -244,6 +313,9 @@ fn Page.rects_in(p: Page, b: u32, m: looks.geom.Affine, first: bool, mut out: Fr
         straight = m
         if x.kind != .Lines { m = m.after(p.matrix_of(b)) }
     }
+    // `tilts` is changed only where depth is: most pages have none.
+    let before: Option<Vec<(u32, looks.geom.Tilt)>> = .None
+    if !first && x.kind != .Lines && !p.plain && p.has_depth(b) { before = .Some(out.tilts.clone()); p.add_tilt(b, m, mut out.tilts) }
     if x.node != 0 && !first { put_rect(mut out, x.node, m, looks.geom.Rect.sized(0.0, 0.0, x.w, x.h)) }
     // A block in an inline element counts for that one too.
     if x.holder != 0 && !x.is_out && !first { let n = x.holder; let left = p.t.steps(); while n != 0 && n != p.s.top && p.box_of[n.to_u64()] == 0 { left -= 1; put_rect(mut out, n, straight, p.line_of_block(b)); n = p.t.shown_up(n) } }
@@ -274,4 +346,5 @@ fn Page.rects_in(p: Page, b: u32, m: looks.geom.Affine, first: bool, mut out: Fr
     }
     let c = x.first
     while c != 0 { p.rects_in(c, m, false, mut out); c = p.boxes[c.to_u64()].next }
+    if before is .Some(old) { out.tilts = old }
 }

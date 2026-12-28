@@ -418,18 +418,38 @@ pub fn Page.at(mut p: Page, x: f32, y: f32) -> u32 needs { looks.letters.Letters
 
 /// A look for what lies under a point.
 @derive(Copy)
-struct Probe { x: f32, y: f32, found: u32 }
+struct Probe { x: f32, y: f32, found: u32
+    /// This cut and those around it have been asked already.
+    passed: u32 = 0
+}
 
 /// Does the point lie in `r`, and inside of all cuts?
 fn Draw.is_hit(d: Draw, q: Probe, m: looks.geom.Affine, r: looks.geom.Rect, cut: u32) -> bool {
-    if !holds_point(m, r, q) { return false }
+    holds_point(m, r, q) && d.in_cuts(q, cut)
+}
+
+fn Draw.in_cuts(d: Draw, q: Probe, cut: u32) -> bool {
     let c = cut
-    while c != 0 {
+    while c != 0 && c != q.passed {
         let k = c.to_u64()
-        if !holds_point(d.cuts[k].m, d.cuts[k].r, q) { return false }
+        if !holds_point(d.cuts[k].m, d.cuts[k].r, q) || d.cuts[k].corners.len() > 0 && !in_corners(d.cuts[k].m, d.cuts[k].corners, q) { return false }
         c = d.cuts[k].up
     }
     true
+}
+
+/// Does the point lie inside of these corners, all of whose sides turn the same way?
+fn in_corners(m: looks.geom.Affine, all: Vec<looks.geom.Point>, q: Probe) -> bool {
+    let .Some(back) = m.back() else { return false }
+    let at = back.at(q.x, q.y)
+    let (left, right) = (false, false)
+    for i in 0u64..all.len() {
+        let (a, b) = (all[i], all[(i + 1) % all.len()])
+        let v = (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x)
+        left = left || v > 0.0
+        right = right || v < 0.0
+    }
+    !(left && right)
 }
 
 fn holds_point(m: looks.geom.Affine, r: looks.geom.Rect, q: Probe) -> bool {

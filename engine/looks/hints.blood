@@ -204,7 +204,7 @@ fn Desk.svg_hints(mut d: Desk, mut t: looks.tree.Tree, n: u32) {
         let (name, v) = t.attr_at(n, i)
         let .Some(p) = prop_of(name) else { continue }
         match p {
-            .Fill | .Stroke | .StrokeWidth | .FillRule | .ClipRule | .FillOpacity | .StrokeOpacity | .LineCap | .LineJoin | .DashArray | .DashOffset | .MiterLimit | .Opacity | .StopColor | .StopOpacity | .Display | .Visibility | .Color | .FontSize | .FontFamily | .FontWeight | .FontStyle | .Overflow => {
+            .TransformOrigin | .Fill | .Stroke | .StrokeWidth | .FillRule | .ClipRule | .FillOpacity | .StrokeOpacity | .LineCap | .LineJoin | .DashArray | .DashOffset | .MiterLimit | .Opacity | .StopColor | .StopOpacity | .Display | .Visibility | .Color | .FontSize | .FontFamily | .FontWeight | .FontStyle | .Overflow => {
                 if has_var(v) { let own = v.to_vec(); d.say(p, .Later(t.atoms.add(own.view_of()))); continue }
                 let old = d.loose
                 d.loose = true

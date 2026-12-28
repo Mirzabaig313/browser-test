@@ -213,6 +213,17 @@ test "a word parts between and inside of elements" {
     }
 }
 
+test "a word parts at its first place where nothing fits, and only if it is long enough" {
+    provide { looks.letters.Letters } {
+        let p = page("p{font-size:10px;line-height:10px;width:1px;margin:0;hyphens:auto}.l{hyphenate-limit-chars:8}.b{hyphenate-limit-chars:auto 5}.w{width:min-content}", [(0, "p", "", "highway"), (0, "p", "l", "highway"), (0, "p", "b", "highway"), (0, "p", "w", "highway")])
+        p.t.set_attr(p.t.node(looks.tree.PAGE).first, "lang", "en")
+        assert place(mut p, 0) == "0 0 1 20"
+        assert place(mut p, 1) == "0 20 1 10"
+        assert place(mut p, 2) == "0 30 1 10"
+        assert place(mut p, 3).ends_with(" 20")
+    }
+}
+
 test "the middle of an element is that of what stands in it" {
     provide { looks.letters.Letters } {
         let p = page("div{position:absolute;top:0;left:0;line-height:40px;font-size:10px}b{display:inline-block;width:10px;height:20px}span{line-height:0;vertical-align:middle}b{vertical-align:baseline}.m{vertical-align:middle}", [(0, "div", "", ""), (1, "span", "", ""), (2, "b", "", ""), (0, "div", "", ""), (1, "b", "m", "")])
@@ -797,6 +808,46 @@ test "a card that is turned with all that stands in it" {
         assert place(mut q, 0) == "50 0 0 100"
         let r = page("div{height:100px;width:200px;transform:scale(2);transform-origin:100% 100% 0}", [(0, "div", "", "")])
         assert place(mut r, 0) == "-200 -100 400 200"
+    }
+}
+
+test "a turned box gets narrower on its far side, and is found where it is seen" {
+    provide { looks.letters.Letters } {
+        let p = page("body{margin:0}.e{perspective:300px;width:120px;height:120px}.y{position:relative;left:10px;top:10px;width:80px;height:80px;transform:rotateY(45deg)}", [(0, "div", "e", ""), (1, "div", "y", "")])
+        assert place(mut p, 1).starts_with("17 4 5")
+        let (e, y) = (p.at(100.0, 60.0), p.at(20.0, 60.0))
+        assert e != y
+        // Above its far side there is nothing of it, at the same height on the near side there is.
+        assert p.at(74.0, 7.0) == e
+        assert p.at(19.0, 7.0) == y
+        assert p.at(19.0, 92.0) == y
+        assert p.at(74.0, 92.0) == e
+        assert p.at(78.0, 50.0) == e
+    }
+}
+
+fn lies_at(a: Option<looks.geom.Rect>, x: f32, y: f32, w: f32) -> bool { match a { .Some(r) => std.f32.abs(r.x0 - x) < 0.1 && std.f32.abs(r.y0 - y) < 0.1 && std.f32.abs(r.w() - w) < 0.1, .None => false } }
+
+test "elements of a drawing turn around its corner, or in their own box" {
+    provide { looks.letters.Letters } {
+        let p = page("body{margin:0}svg{display:block;width:200px;height:100px}.r{transform:rotate(45deg)}.f{transform-box:fill-box;transform-origin:center}", [(0, "s-svg", "", ""), (1, "s-rect", "r", ""), (1, "s-rect", "f r", ""), (1, "s-rect", "", "")])
+        let first: u32 = 0
+        for n in 0u64..p.t.nodes.len() { if first == 0 && p.t.svg_tag(n.to_u32()) == looks.word.RECT { first = n.to_u32() } }
+        for n in first..first + 3 { p.t.set_attr(n, "x", "20"); p.t.set_attr(n, "y", "20"); p.t.set_attr(n, "width", "60"); p.t.set_attr(n, "height", "30") }
+        p.t.set_attr(first + 2, "transform", "rotate(90,)")
+        assert lies_at(p.drawn_frame(first, false), -21.213, 28.284, 63.64)
+        assert lies_at(p.drawn_frame(first + 1, false), 18.18, 3.18, 63.64)
+        assert lies_at(p.drawn_frame(first + 2, false), 20.0, 20.0, 60.0)
+    }
+}
+
+test "of two boxes that cut through each other the nearer half is found on each side" {
+    provide { looks.letters.Letters } {
+        let p = page("body{margin:0}.e{perspective:300px;width:120px;height:120px}.k{transform-style:preserve-3d;width:120px;height:120px}.a{position:absolute;left:10px;top:10px;width:80px;height:80px}.y{transform:rotateY(50deg)}.z{transform:rotateY(-50deg)}", [(0, "div", "e", ""), (1, "div", "k", ""), (2, "div", "a y", ""), (2, "div", "a z", "")])
+        let (y, z) = (p.at(30.0, 50.0), p.at(70.0, 50.0))
+        assert y != z && y != 0 && z != 0
+        assert p.at(40.0, 50.0) == y && p.at(60.0, 50.0) == z
+        assert z.to_i64() - y.to_i64() == 1
     }
 }
 

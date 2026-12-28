@@ -395,7 +395,7 @@ fn Styles.element(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fo
     }
     s.in_details = t.tag(t.shown_up(n)) == looks.word.DETAILS
     s.in_drawing = t.node(n).space == .Svg && t.node(t.shown_up(n)).space == .Svg
-    if s.in_drawing && parent_zoom != 1.0 { h = looks.atoms.join(h, 17); g = looks.atoms.join(g, 19) }
+    if s.in_drawing { h = looks.atoms.join(h, 17); g = looks.atoms.join(g, 19) }
     if s.in_details { h = looks.atoms.join(h, 11); g = looks.atoms.join(g, 13) }
     if s.known.lookup((h, g)) is .Some(l) { return l }
     s.made += 1
@@ -494,6 +494,8 @@ fn text_hash(t: Text) -> u64 {
     if t.stretch != 100.0 { h = looks.atoms.join(h, std.f32.to_bits(t.stretch).to_u64() << 8 | 2) }
     if t.axes != 0 { h = looks.atoms.join(h, t.axes.to_u64() << 8 | 1) }
     h = looks.atoms.join(h, val_bits(t.fill))
+    if t.part_limits != 0 { h = looks.atoms.join(h, t.part_limits.to_u64() << 8 | 3) }
+    if t.part_sign != Val.Word(0) { h = looks.atoms.join(h, val_bits(t.part_sign) ^ 4) }
     if t.small_caps != 0 { h = looks.atoms.join(h, t.small_caps.to_u64() << 8 | 2) }
     let bits: u64 = t.tongue.to_u64() << 12 | t.align.to_u64() | t.case.to_u64() << 4 | t.cursor.to_u64() << 8
     bits = bits << 12 | t.line_mode.to_u64() | t.align_last.to_u64() << 4 | t.airs.to_u64() << 8
@@ -908,6 +910,8 @@ fn Styles.cascade(mut s: Styles, mut t: looks.tree.Tree, mut f: looks.letters.Fo
     for i in 0u64..page { s.run(which, i, true, mut own_vars) }
 
     let x = Style { t: up.t, o: s.first.o }
+    // The elements of a drawing turn around its corner.
+    if whole && s.in_drawing { x.o.origin_x = Len {}; x.o.origin_y = Len {} }
     if whole { if s.tongue is .Some(k) { x.t.tongue = k } }
     x.t.vars = s.pass_vars(up.t.vars)
     if own_vars.len() > 0 { let from = x.t.vars; x.t.vars = s.own_vars(mut t.atoms, from, own_vars) }

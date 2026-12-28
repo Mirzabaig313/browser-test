@@ -30,6 +30,12 @@ pub struct Draw {
     named: Vec<u32> = []
     drawing: u32 = 0
     uses: u32 = 0
+    /// The tiles of patterns that were drawn: from which, how large, and their pictures; their points together; and how many patterns stand around this one.
+    tiles: Vec<((u64, u64), u32)> = []
+    tiled: u64 = 0
+    within: u32 = 0
+    /// Only this part of the next box is drawn, in its own points: another one cuts through it.
+    part: Vec<looks.geom.Point> = []
     /// Nothing is drawn: only what lies under a point is looked for.
     probe: Option<Probe> = .None
     /// Nothing is drawn: only how far the shapes of a drawing reach is looked for. `unmoved`: the element whose own move does not count.
@@ -38,7 +44,10 @@ pub struct Draw {
 }
 
 /// Only what lies inside is seen: a box with round corners, or the shape of `clip-path`.
-struct Cut { up: u32, m: looks.geom.Affine, r: looks.geom.Rect, radii: looks.path.Radii = looks.path.Radii {}, path: Option<looks.path.Path> = .None }
+struct Cut { up: u32, m: looks.geom.Affine, r: looks.geom.Rect, radii: looks.path.Radii = looks.path.Radii {}, path: Option<looks.path.Path> = .None
+    /// The corners of a part of a box that another one cuts through.
+    corners: Vec<looks.geom.Point> = []
+}
 
 /// Where drawing goes on: the way to the page, and the cuts for boxes in the flow, out of it, and fixed ones.
 @derive(Copy)
@@ -97,6 +106,8 @@ pub fn Page.draw_at(mut p: Page, mut d: Draw, w: u64, h: u64, x: f32, y: f32, k:
     d.floor = 0
     d.canvas = 0
     d.uses = 0
+    d.tiles.clear()
+    d.tiled = 0
     d.named.clear()
     d.ids.clear()
     d.cut_of.clear()
@@ -179,6 +190,16 @@ fn Draw.reach(mut d: Draw, to: u32) {
 
 fn Draw.add_cut(mut d: Draw, move c: Cut) -> u32 { d.cuts.push(move c); (d.cuts.len() - 1).to_u32() }
 
+/// Only the part of a box that was asked for is drawn; `s` is the way into the box.
+fn Draw.cut_part(mut d: Draw, mut s: State) {
+    let corners = std.mem.take(mut d.part)
+    if corners.len() == 0 { return }
+    let c = d.add_cut(Cut { up: s.cut, m: s.m, r: looks.geom.Rect { x0: -1.0e6, y0: -1.0e6, x1: 1.0e6, y1: 1.0e6 }, path: .Some(looks.path.Path.polygon(corners)), corners })
+    s.cut = c
+    s.cut_out = c
+    s.cut_fixed = c
+}
+
 fn Draw.start_group(mut d: Draw, g: looks.list.Group) -> u64 { let f = d.floor; d.l.group(g); d.floor = d.on.len(); f }
 
 fn Draw.end_group(mut d: Draw, floor: u64) {
@@ -201,6 +222,8 @@ fn Page.enter(p: Page, b: u32, s: State) -> State {
 /// A box that is drawn as one picture with all that is raised in it.
 fn Page.whole(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
     let s = p.enter(b, s)
+    let outer = s.cut
+    let part = std.mem.take(mut d.part)
     let x = p.boxes[b.to_u64()]
     let k = p.s.looks[x.look.to_u64()].own.to_u64()
     let (alpha, blur, mix, clip, mask) = (p.s.owns[k].opacity, p.s.owns[k].blur, p.s.owns[k].mix, p.s.owns[k].clip, p.has_pictures(p.s.owns[k].masks[0]))
@@ -221,12 +244,24 @@ fn Page.whole(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.
         s.cut_out = c
         s.cut_fixed = c
     }
-    if d.probe.is_some() || !(alpha < 1.0 || blur > 0.0 || mix != 0 || mask) { p.ordered(mut d, b, s); return }
-    d.reach(s.cut)
+    let tilt = p.tilt_of(b, s.m)
+    d.part = part
+    d.cut_part(mut s)
+    // What keeps its depth is seen piece by piece: each of the boxes in it from its own side.
+    if tilt.is_some() && p.keeps_depth(b) { p.ordered(mut d, b, s, tilt); return }
+    if d.probe.is_some() || !(alpha < 1.0 || blur > 0.0 || mix != 0 || mask) {
+        let before = d.aside(outer, tilt)
+        if before.is_open { p.ordered(mut d, b, s, .None) }
+        d.end_aside(before)
+        return
+    }
+    // The cuts of the box itself are seen from the side with it.
+    d.reach(if tilt.is_some() { outer } else { s.cut })
     let g = looks.list.Group { alpha, blend: blend_of(mix) }
     if blur > 0.0 { g.effects.push(.Blur(blur * s.m.stretch())) }
+    if tilt is .Some(t) { g.effects.push(.Tilt(t)) }
     let floor = d.start_group(g)
-    p.ordered(mut d, b, s)
+    p.ordered(mut d, b, s, .None)
     if mask {
         d.reach(s.cut)
         let inner = d.start_group(looks.list.Group { blend: .Keep })
@@ -236,12 +271,38 @@ fn Page.whole(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.
     d.end_group(floor)
 }
 
+/// What held before something is drawn that is seen from the side.
+@derive(Copy)
+priv struct Aside { is_open: bool = true, group: Option<u64> = .None, probe: Option<Probe> = .None }
+
+/// All that is drawn until `end_aside` is seen from the side. When a point is looked for, the point is moved instead; `is_open` is false if it can't lie in there.
+fn Draw.aside(mut d: Draw, outer: u32, tilt: Option<looks.geom.Tilt>) -> Aside {
+    let .Some(t) = tilt else { return Aside {} }
+    let .Some(q) = d.probe else {
+        d.reach(outer)
+        return Aside { group: .Some(d.start_group(looks.list.Group { effects: [.Tilt(t)] })) }
+    }
+    let shut = Aside { is_open: false }
+    if !d.in_cuts(q, outer) { return shut }
+    let back = t.back() ?? return shut
+    // The way back is only good for what lies in front of the eye.
+    let at = back.at(q.x.to_f64(), q.y.to_f64()) ?? return shut
+    d.probe = .Some(Probe { x: at.0.to_f32(), y: at.1.to_f32(), found: q.found, passed: outer })
+    Aside { probe: .Some(q) }
+}
+
+fn Draw.end_aside(mut d: Draw, a: Aside) {
+    if a.group is .Some(floor) { d.end_group(floor) }
+    if a.probe is .Some(q) { let old = q; if d.probe is .Some(now) { old.found = now.found }; d.probe = .Some(old) }
+}
+
 fn blend_of(n: u8) -> looks.blend.Blend {
     match n { 1 => .Multiply, 2 => .Screen, 3 => .Overlay, 4 => .Darken, 5 => .Lighten, 6 => .ColorDodge, 7 => .ColorBurn, 8 => .HardLight, 9 => .SoftLight, 10 => .Difference, 11 => .Exclusion, 12 => .Hue, 13 => .Saturation, 14 => .Color, 15 => .Luminosity, _ => .Normal }
 }
 
-fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
-    p.own(mut d, b, s)
+/// `tilt`: only for what the box draws itself, not for the boxes in it that have their own depth.
+fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State, tilt: Option<looks.geom.Tilt>) needs { looks.letters.Letters } {
+    if p.own_of(p.boxes[b.to_u64()].look).solid && p.keeps_depth(b) { if p.in_space(mut d, b, s) { return } }
     let inner = p.inner(mut d, b, s)
     let later: Vec<Later> = []
     p.walk(mut d, b, inner, .Gather, mut later)
@@ -251,13 +312,85 @@ fn Page.ordered(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letter
         for i in 0u64..later.len() { if later[i].row == 0 { let c = later[i].b; let x = p.boxes[c.to_u64()]; later[i].z = (std.f32.clamp(p.space_of(c, MOST_DEPTH).near(x.w, x.h), -1.0e6, 1.0e6) * 64.0).to_i32() } }
         later.sort_by({ a, b => a.z.cmp(b.z) })
     }
+    let first = d.aside(s.cut, tilt)
+    if first.is_open { p.own(mut d, b, s) }
+    d.end_aside(first)
     let i: u64 = 0
     while i < later.len() && later[i].z < 0 { p.late(mut d, later[i]); i += 1 }
     let none: Vec<Later> = []
-    p.walk(mut d, b, inner, .Backs, mut none)
-    p.walk(mut d, b, inner, .Floats, mut none)
-    p.walk(mut d, b, inner, .Text, mut none)
+    let second = d.aside(s.cut, tilt)
+    if second.is_open {
+        p.walk(mut d, b, inner, .Backs, mut none)
+        p.walk(mut d, b, inner, .Floats, mut none)
+        p.walk(mut d, b, inner, .Text, mut none)
+    }
+    d.end_aside(second)
     while i < later.len() { p.late(mut d, later[i]); i += 1 }
+}
+
+/// Something that has its own place in space: what the box `b` draws itself, or a box in it, drawn by `later`.
+@derive(Copy)
+priv struct Thing { b: u32, s: State, later: Option<Later> = .None }
+
+/// All that lies in space in the box `b`, also in boxes in it that keep the depth, too. `s` is the way into `b`.
+fn Page.things(mut p: Page, mut d: Draw, b: u32, s: State, deep: u32, mut out: Vec<Thing>, mut sides: Vec<looks.depth.Side>) needs { looks.letters.Letters } {
+    let me = p.boxes[b.to_u64()]
+    let own = looks.depth.Side { s: p.space_of(b, MOST_DEPTH), w: me.w, h: me.h }
+    // Turned around, only what has a place of its own in it may still be seen.
+    let hidden = p.own_of(me.look).no_back && p.is_turned(b)
+    if !hidden { out.push(Thing { b, s }); sides.push(own) }
+    let inner = p.inner(mut d, b, s)
+    let later: Vec<Later> = []
+    p.walk(mut d, b, inner, .Gather, mut later)
+    later.sort_by({ a, b => a.z.cmp(b.z) })
+    for x in later {
+        let c = p.boxes[x.b.to_u64()]
+        // What has no depth of its own lies in the plane of this box.
+        if x.row != 0 || !p.has_depth(x.b) || !p.is_deep_in(x.b, p.home_of(x.b).0) { if !hidden { out.push(Thing { b, s, later: .Some(x) }); sides.push(own) }; continue }
+        let o = p.own_of(c.look)
+        if x.whole && o.solid && deep < MOST_DEPTH && p.keeps_depth(x.b) {
+            if !(o.away && o.is_out()) { let to = p.enter(x.b, x.s); p.things(mut d, x.b, to, deep + 1, mut out, mut sides) }
+            continue
+        }
+        out.push(Thing { b, s, later: .Some(x) })
+        sides.push(looks.depth.Side { s: p.space_of(x.b, MOST_DEPTH), w: c.w, h: c.h })
+    }
+}
+
+/// Draws a box that keeps the depth of those in it, from the farthest to the nearest; where two cut through each other, both are parted. False: nothing was drawn,
+/// because all lie in one plane or no order can be found.
+fn Page.in_space(mut p: Page, mut d: Draw, b: u32, s: State) -> bool needs { looks.letters.Letters } {
+    let (all, sides): (Vec<Thing>, Vec<looks.depth.Side>) = ([], [])
+    p.things(mut d, b, s, 0, mut all, mut sides)
+    if sides.len() == 0 { return true }
+    if all.len() == 1 && all[0].b == b || lie_flat(sides) && !(p.own_of(p.boxes[b.to_u64()].look).no_back && p.is_turned(b)) { return false }
+    let order = looks.depth.in_order(sides) ?? return false
+    for q in order {
+        let one = all[q.which.to_u64()]
+        d.part = q.cut
+        if one.later is .Some(x) { p.late(mut d, x); d.part = []; continue }
+        let part = std.mem.take(mut d.part)
+        let to = one.s
+        let before = d.aside(to.cut, p.tilt_of(one.b, to.m))
+        d.part = part
+        d.cut_part(mut to)
+        if before.is_open {
+            p.own(mut d, one.b, to)
+            let none: Vec<Later> = []
+            let inner = p.inner(mut d, one.b, to)
+            p.walk(mut d, one.b, inner, .Backs, mut none)
+            p.walk(mut d, one.b, inner, .Floats, mut none)
+            p.walk(mut d, one.b, inner, .Text, mut none)
+        }
+        d.end_aside(before)
+    }
+    true
+}
+
+/// Do all of them lie in the plane of the first?
+fn lie_flat(all: Vec<looks.depth.Side>) -> bool {
+    for x in all { for i in [2u64, 3, 6, 7, 14] { if std.f32.abs(x.s.v[i] - all[0].s.v[i]) > 0.0001 { return false } } }
+    true
 }
 
 fn Page.late(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters } { if x.row != 0 { p.row_back(mut d, x) } else if x.whole { p.whole(mut d, x.b, x.s) } else { p.piece(mut d, x.b, x.s) } }
@@ -266,13 +399,20 @@ fn Page.late(mut p: Page, mut d: Draw, x: Later) needs { looks.letters.Letters }
 fn Page.piece(mut p: Page, mut d: Draw, b: u32, s: State) needs { looks.letters.Letters } {
     let s = p.enter(b, s)
     let k = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64()
+    let part = std.mem.take(mut d.part)
     if p.s.owns[k].away && p.s.owns[k].is_out() { return }
-    p.own(mut d, b, s)
-    let inner = p.inner(mut d, b, s)
-    let none: Vec<Later> = []
-    p.walk(mut d, b, inner, .Backs, mut none)
-    p.walk(mut d, b, inner, .Floats, mut none)
-    p.walk(mut d, b, inner, .Text, mut none)
+    let before = d.aside(s.cut, p.tilt_of(b, s.m))
+    d.part = part
+    d.cut_part(mut s)
+    if before.is_open {
+        p.own(mut d, b, s)
+        let inner = p.inner(mut d, b, s)
+        let none: Vec<Later> = []
+        p.walk(mut d, b, inner, .Backs, mut none)
+        p.walk(mut d, b, inner, .Floats, mut none)
+        p.walk(mut d, b, inner, .Text, mut none)
+    }
+    d.end_aside(before)
 }
 
 /// What holds inside of a box: it may hide what reaches out of it.

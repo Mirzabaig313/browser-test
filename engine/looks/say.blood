@@ -9,7 +9,7 @@ fn words_of(p: Prop) -> str {
         .OverflowWrap => "normal break-word anywhere", .LineBreak => "auto anywhere loose normal strict", .TextAlignLast => "auto start left right end center justify", .TextJustify => "auto none", .Hyphens => "none manual", .ListPosition => "outside inside", .Visibility => "visible hidden", .PrintColor => "economy exact", .BorderCollapse => "separate collapse", .CaptionSide => "top bottom"
         .PointerEvents => "auto none", .FillRule | .ClipRule => "nonzero evenodd", .Accent => "auto", .Fill | .Stroke => "none", .LineCap => "butt round square", .LineJoin => "miter round bevel"
         .Display => "none contents block inline flow-root inline-block flex inline-flex grid inline-grid table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group table-caption list-item"
-        .Position => POSITION, .Float => FLOAT, .Clear => CLEARS, .BoxSizing => "content-box border-box", .OverflowX | .OverflowY => "visible hidden clip auto", .Gutter => "auto stable stable", .BarWidth => "auto thin none", .MixBlend => BLEND, .Isolation => "auto isolate", .IsSolid => "flat preserve-3d", .NoBack => "visible hidden", .BackFixed => "scroll fixed"
+        .Position => POSITION, .Float => FLOAT, .Clear => CLEARS, .BoxSizing => "content-box border-box", .OverflowX | .OverflowY => "visible hidden clip auto", .Gutter => "auto stable stable", .BarWidth => "auto thin none", .MixBlend => BLEND, .Isolation => "auto isolate", .IsSolid => "flat preserve-3d", .NoBack => "visible hidden", .TurnBox => "view-box fill-box border-box content-box stroke-box", .BackFixed => "scroll fixed"
         .BorderTopStyle | .BorderRightStyle | .BorderBottomStyle | .BorderLeftStyle => LINES, .OutlineStyle => "none solid dashed dotted double groove ridge inset outset hidden auto"
         .TextOverflow => "clip ellipsis", .VerticalAlign => VALIGN, .TableLayout => "auto fixed", .BreakInside => "auto avoid avoid-column avoid-page avoid-region", .BreakBefore | .BreakAfter => "auto column all always page left right recto verso avoid avoid-page avoid-column avoid-region region", .Bidi => BIDI, .ObjectFit => FIT, .Appearance => "auto none"
         .AlignItems | .JustifyItems | .AlignSelf | .JustifySelf => ITEMS, .AlignContent | .JustifyContent => SPREAD
@@ -88,6 +88,11 @@ pub fn Style.say(s: Style, p: Prop, mut k: Store, a: looks.atoms.Atoms, mut out:
         }
         .ListType => { let t = a.text(s.t.list); if t.len == 0 { out.push("none") } else { out.push(std.text.from_utf8_slice(t) ?? "") }; return true }
         .MaxWidth | .MaxHeight => { let l = if p == .MaxWidth { s.o.max_w } else { s.o.max_h }; if l.unit == .Auto { out.push("none") } else { say_length(l, k, mut out) }; return true }
+        .PartLimits => {
+            for i in 0u32..3 { let n = s.t.part_limits >> 8 * i & 255; if i > 0 { if s.t.part_limits == 0 { break }; out.push(" ") }; if n == 0 { out.push("auto") } else { out.push("$n") } }
+            return true
+        }
+        .PartSign => { if s.t.part_sign is .Text(n) { quote(a.text(n), mut out) } else { out.push("auto") }; return true }
         .ZIndex if s.o.z.is_none() => { out.push("auto"); return true }
         .BackImage | .Transform | .BoxShadow | .TextShadow if v == Val.Word(0) => { out.push("none"); return true }
         .RowGap | .ColumnGap => { let l = as_len(v); if l.is_zero() { out.push("normal") } else { say_length(l, k, mut out) }; return true }

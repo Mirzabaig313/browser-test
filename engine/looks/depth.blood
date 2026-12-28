@@ -1,0 +1,139 @@
+/// Flat things in space: which of them lie behind which others, and where they cut through each other.
+namespace looks.depth
+
+/// More things or parts than this are put in order by their middles alone.
+const MOST_SIDES: u64 = 64
+const MOST_PARTS: u64 = 256
+/// Nearer to a plane than this, in points, is in it.
+const NEAR: f64 = 0.05
+/// Further than this from the corner of its box nothing is drawn.
+const WIDE: f64 = 100000.0
+
+/// A box in space, `w` times `h`.
+@derive(Copy)
+pub struct Side { pub s: looks.geom.Solid, pub w: f32, pub h: f32 }
+
+/// One thing or a part of it: what lies inside of `cut`, in its own points; without points it is whole.
+pub struct Part { pub which: u32, pub cut: Vec<looks.geom.Point> }
+
+@derive(Copy)
+priv struct Spot { x: f64, y: f64 }
+
+priv struct Piece { which: u32, corners: Vec<Spot>, cut: Vec<Spot> }
+
+/// The plane of a side: `a*x + b*y + c*z = d`, its front to the eye.
+@derive(Copy)
+priv struct Plane { a: f64, b: f64, c: f64, d: f64 }
+
+/// From the farthest to the nearest, for an eye in front of all. Those in one plane keep their order. `.None`: one of them reaches behind the eye,
+/// or there are too many.
+pub fn in_order(all: [Side]) -> Option<Vec<Part>> {
+    if all.len() > MOST_SIDES { return .None }
+    let pieces: Vec<Piece> = []
+    for i in 0u64..all.len() {
+        let (w, h) = (all[i].w.to_f64(), all[i].h.to_f64())
+        let corners: Vec<Spot> = [Spot { x: 0.0, y: 0.0 }, Spot { x: w, y: 0.0 }, Spot { x: w, y: h }, Spot { x: 0.0, y: h }]
+        for c in corners { if seen_at(all[i].s, c).is_none() { return .None } }
+        pieces.push(Piece { which: i.to_u32(), corners, cut: [] })
+    }
+    let out: Vec<Part> = []
+    let left = MOST_PARTS
+    if !put_down(all, move pieces, 0, mut left, mut out) { return .None }
+    .Some(out)
+}
+
+/// Where a place of a side is, as the eye sees it: straight ahead, the nearer the larger the last number.
+fn seen_at(s: looks.geom.Solid, p: Spot) -> Option<(f64, f64, f64)> {
+    let v = s.v
+    let w = v[3].to_f64() * p.x + v[7].to_f64() * p.y + v[15].to_f64()
+    if !(w > 0.001) { return .None }
+    let r = ((v[0].to_f64() * p.x + v[4].to_f64() * p.y + v[12].to_f64()) / w, (v[1].to_f64() * p.x + v[5].to_f64() * p.y + v[13].to_f64()) / w, (v[2].to_f64() * p.x + v[6].to_f64() * p.y + v[14].to_f64()) / w)
+    if std.f64.is_finite(r.0) && std.f64.is_finite(r.1) && std.f64.is_finite(r.2) { .Some(r) } else { .None }
+}
+
+/// None for a side without any width.
+fn plane_of(s: Side) -> Option<Plane> {
+    let (w, h) = (std.f64.max(s.w.to_f64(), 1.0), std.f64.max(s.h.to_f64(), 1.0))
+    let (o, p, q) = (seen_at(s.s, Spot { x: 0.0, y: 0.0 })?, seen_at(s.s, Spot { x: w, y: 0.0 })?, seen_at(s.s, Spot { x: 0.0, y: h })?)
+    let (ux, uy, uz, vx, vy, vz) = (p.0 - o.0, p.1 - o.1, p.2 - o.2, q.0 - o.0, q.1 - o.1, q.2 - o.2)
+    let (a, b, c) = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+    let long = std.f64.sqrt(a * a + b * b + c * c)
+    if !(long > 0.000001) { return .None }
+    let k = if c < 0.0 { -1.0 / long } else { 1.0 / long }
+    let (a, b, c) = (a * k, b * k, c * k)
+    .Some(Plane { a, b, c, d: a * o.0 + b * o.1 + c * o.2 })
+}
+
+/// The first piece stands in the middle; what lies behind it comes before, what lies in front of it after. False: too much.
+fn put_down(all: [Side], move pieces: Vec<Piece>, deep: u32, mut left: u64, mut out: Vec<Part>) -> bool {
+    if pieces.len() == 0 { return true }
+    if left == 0 || deep > 256 { return false }
+    left -= 1
+    let first = all[pieces[0].which.to_u64()]
+    let (behind, same, before): (Vec<Piece>, Vec<Piece>, Vec<Piece>) = ([], [], [])
+    let plane = plane_of(first)
+    let at: u64 = 0
+    for piece in pieces {
+        at += 1
+        let .Some(e) = plane else { if at == 1 { same.push(piece.clone()) } else { before.push(piece.clone()) }; continue }
+        if at == 1 { same.push(piece.clone()); continue }
+        let side = all[piece.which.to_u64()]
+        let (low, high) = (0.0f64, 0.0f64)
+        for c in piece.corners {
+            let .Some(p) = seen_at(side.s, c) else { continue }
+            let far = e.a * p.0 + e.b * p.1 + e.c * p.2 - e.d
+            low = std.f64.min(low, far)
+            high = std.f64.max(high, far)
+        }
+        if low >= -NEAR && high <= NEAR { same.push(piece.clone()) } else if low >= -NEAR { before.push(piece.clone()) } else if high <= NEAR { behind.push(piece.clone()) } else {
+            // The line where the plane meets it, in the points of the side: the front lies where this is above nothing.
+            let v = side.s.v
+            let line: [f64; 3] = [0.0, 0.0, 0.0]
+            for i in 0u64..3 { let k = if i == 2 { 12u64 } else { i * 4 }; line[i] = e.a * v[k].to_f64() + e.b * v[k + 1].to_f64() + e.c * v[k + 2].to_f64() - e.d * v[k + 3].to_f64() }
+            let cut: Vec<Spot> = if piece.cut.len() > 0 { piece.cut.clone() } else { [Spot { x: -WIDE, y: -WIDE }, Spot { x: WIDE, y: -WIDE }, Spot { x: WIDE, y: WIDE }, Spot { x: -WIDE, y: WIDE }] }
+            let (one, two) = (half(piece.corners, line, 1.0), half(piece.corners, line, -1.0))
+            if one.len() > 2 { before.push(Piece { which: piece.which, corners: one, cut: half(cut, line, 1.0) }) }
+            if two.len() > 2 { behind.push(Piece { which: piece.which, corners: two, cut: half(cut, line, -1.0) }) }
+        }
+    }
+    if !put_down(all, move behind, deep + 1, mut left, mut out) { return false }
+    for piece in same {
+        let cut: Vec<looks.geom.Point> = []
+        for c in piece.cut { cut.push(looks.geom.Point { x: c.x.to_f32(), y: c.y.to_f32() }) }
+        out.push(Part { which: piece.which, cut })
+    }
+    put_down(all, move before, deep + 1, mut left, mut out)
+}
+
+/// What of a shape lies on one side of a line.
+fn half(shape: Vec<Spot>, line: [f64; 3], sign: f64) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let n = shape.len()
+    for i in 0u64..n {
+        let (p, q) = (shape[i], shape[(i + 1) % n])
+        let (a, b) = ((line[0] * p.x + line[1] * p.y + line[2]) * sign, (line[0] * q.x + line[1] * q.y + line[2]) * sign)
+        if a >= 0.0 { out.push(p) }
+        if a > 0.0 && b < 0.0 || a < 0.0 && b > 0.0 { let k = a / (a - b); out.push(Spot { x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k }) }
+    }
+    out
+}
+
+fn turned(angle: f32) -> Side { Side { s: looks.geom.Solid.moved(50.0, 0.0, 0.0).after(looks.geom.Solid.turn(0.0, 1.0, 0.0, angle)).after(looks.geom.Solid.moved(-50.0, 0.0, 0.0)), w: 100.0, h: 100.0 } }
+fn far(z: f32) -> Side { Side { s: looks.geom.Solid.moved(0.0, 0.0, z), w: 10.0, h: 10.0 } }
+
+test "two boxes that cut through each other are parted where they meet" {
+    let r = in_order([turned(50.0), turned(-50.0)]) ?? []
+    assert r.len() == 3
+    // The left half of the first is near: the second is behind it there, and in front of it on the right.
+    assert r[0].which == 1 && r[1].which == 0 && r[2].which == 1
+    assert r[1].cut.len() == 0
+    for p in r[0].cut { assert p.x <= 50.01 }
+    for p in r[2].cut { assert p.x >= 49.99 }
+}
+
+test "boxes in one plane keep their order, others come from the farthest on" {
+    let r = in_order([far(5.0), far(20.0), far(5.0), far(-3.0)]) ?? []
+    assert r.len() == 4
+    assert r[0].which == 3 && r[1].which == 0 && r[2].which == 2 && r[3].which == 1
+    assert in_order([Side { s: looks.geom.Solid.seen(10.0).after(looks.geom.Solid.moved(0.0, 0.0, 20.0)), w: 10.0, h: 10.0 }]).is_none()
+}

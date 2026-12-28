@@ -447,7 +447,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         if t.wraps && t.break_all && !is_break && to < text.len && !marks[to] && text[to] != ' ' && looks.words.parts_all(ends_with, looks.words.letter_at(text, to).0) { p.toks[z].breaks = true }
         if t.line_mode == 4 && t.wraps && to < text.len { p.toks[z].breaks = true }
         // In a narrow column a long word parts more than once.
-        if p.toks[z].parts { for _ in 0u64..std.num.min(std.num.max(piece.len / 4, 1), 8) * 2 { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
+        if p.toks[z].parts { for _ in 0u64..std.num.min(std.num.max(piece.len / 3, 1), 8) * 2 { p.toks.push(Tok { kind: WORD, look: x.look, level, soft: true, gone: true, idle: true }) } }
         if is_break {
             if ends_with == 0xAD { p.add_hyphen(x.look, t, level); let own = p.toks.len() - 1; p.toks[own].named = true } else { p.toks[z].breaks = true }
         }
@@ -461,6 +461,15 @@ fn is_hard_space(text: [u8], i: u64) -> bool { text[i] == 0xC2 && i + 1 < text.l
 /// The hyphen of a place where a word may part.
 fn Page.add_hyphen(mut p: Page, look: u32, t: looks.css.Text, level: u8) needs { looks.letters.Letters } {
     let cuts: Vec<(u32, u32)> = []
+    if t.part_sign is .Text(n) {
+        let own: Vec<u8> = []
+        own.push_bytes(p.t.atoms.text(n))
+        if own.len() == 0 { own.push_bytes("\u{200B}") }
+        p.f.split(p.t.atoms, t, own.view_of(), mut cuts)
+        let a = p.f.word(p.f.how(p.t.atoms, t, if cuts.len() > 0 { cuts[0].1 } else { p.pen_of(look).face }, false), own.view_of())
+        p.toks.push(Tok { kind: WORD, look, a, level, w: p.f.all[a.to_u64()].w * t.size + t.letter, breaks: true, soft: true, gone: true })
+        return
+    }
     p.f.split(p.t.atoms, t, "\u{2010}", mut cuts)
     let face = p.pen_of(look).face
     let own = cuts.len() > 0 && cuts[0].1 == face
@@ -488,7 +497,8 @@ fn Page.is_last_word(p: Page, i: u64, end: u64) -> bool {
 }
 
 /// Parts the word that `i` belongs to, on the line that begins at `from`. `room` is left where the piece `i` begins. Gives where the next line begins, 0: it does not part.
-fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: f32) -> u64 needs { looks.letters.Letters } {
+/// With `must` it parts at its first place, also if that is too long.
+fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: f32, must: bool) -> u64 needs { looks.letters.Letters } {
     if !p.whole_words.contains(p.toks[i].a) { return 0 }
     // A word may be spread over several elements: these are its pieces up to this one, with the room that is left where each begins.
     let (all, k, left): (Vec<(u64, f32)>, u64, f32) = ([(i, room)], i, room)
@@ -518,7 +528,7 @@ fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: 
         p.word_of(c.a, mut word)
     }
     let places: [u32; 32] = [0; 32]
-    let n = looks.letters.Letters.parts(tongue, word.view_of(), mut places)
+    let n = places_in(p.text_of(p.toks[i].look), tongue, word.view_of(), mut places)
     for x in 0u64..n {
         let cut = places[x].to_u64()
         if cut > stop { continue }
@@ -528,7 +538,75 @@ fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: 
         let next = p.part_at(one.0, cut - starts[z], one.1)
         if next != 0 { return next }
     }
+    if must && n > 0 && places[n - 1].to_u64() <= stop {
+        let cut = places[n - 1].to_u64()
+        let z = 0u64
+        while z + 1 < starts.len() && starts[z + 1] < cut { z += 1 }
+        return p.part_at(all[all.len() - 1 - z].0, cut - starts[z], 1.0e9)
+    }
     0
+}
+
+/// Where a word may part, from the last place to the first, as the language and the style want it.
+fn places_in(t: looks.css.Text, tongue: [u8], word: [u8], mut to: [u32; 32]) -> u64 needs { looks.letters.Letters } {
+    let n = looks.letters.Letters.parts(tongue, word, mut to)
+    if t.part_limits == 0 || n == 0 { return n }
+    let (all, before, after) = ((t.part_limits & 255).to_u64(), (t.part_limits >> 8 & 255).to_u64(), (t.part_limits >> 16 & 255).to_u64())
+    // Signs around the word don't count.
+    let (from, end) = (0u64, 0u64)
+    let k: u64 = 0
+    let is_in = false
+    while k < word.len {
+        let (c, n) = looks.words.letter_at(word, k)
+        if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0xC0 && !(c >= 0x2000 && c < 0x2C00) { if !is_in { from = k; is_in = true }; end = k + n }
+        k += n
+    }
+    if letters_in(word, from, end) < std.num.max(all, before + after) { return 0 }
+    let kept: u64 = 0
+    for i in 0u64..n {
+        let cut = to[i].to_u64()
+        if cut <= from || cut >= end || letters_in(word, from, cut) < before || letters_in(word, cut, end) < after { continue }
+        to[kept] = to[i]
+        kept += 1
+    }
+    kept
+}
+fn letters_in(word: [u8], from: u64, end: u64) -> u64 { let n = 0u64; for i in from..std.num.min(end, word.len) { if word[i] & 0xC0 != 0x80 { n += 1 } }; n }
+
+/// What the parts of the word `a` ask for, each with its hyphen, see `parts_of`.
+fn Page.parts_wanted(mut p: Page, x: Tok, tongue: [u8]) -> (f32, f32, f32) needs { looks.letters.Letters } {
+    let key = x.a.to_u64() | p.text_of(x.look).part_limits.to_u64() << 32
+    if p.parts_of.lookup(key) is .Some(v) { return v }
+    let none = (-1.0f32, 0.0f32, 0.0f32)
+    let word: Vec<u8> = []
+    p.word_of(x.a, mut word)
+    let places: [u32; 32] = [0; 32]
+    let n = if word.len() > 0 { places_in(p.text_of(x.look), tongue, word.view_of(), mut places) } else { 0 }
+    let out = none
+    if n > 0 {
+        let t = p.text_of(x.look)
+        let h = p.f.how(p.t.atoms, t, p.f.all[x.a.to_u64()].face, false)
+        let was = p.toks.len()
+        p.add_hyphen(x.look, t, 0)
+        let line = p.f.all[p.toks[was].a.to_u64()].w
+        p.toks.truncate(was)
+        let at: u64 = 0
+        out = (0.0, 0.0, 0.0)
+        // The places come from the last to the first.
+        for k in 0u64..n {
+            let cut = places[n - 1 - k].to_u64()
+            if cut <= at || cut >= word.len() { continue }
+            let a = p.f.word(h, word[at..cut])
+            let w = p.f.all[a.to_u64()].w + line
+            if at == 0 { out.0 = w } else { out.1 = std.f32.max(out.1, w) }
+            at = cut
+        }
+        let a = p.f.word(h, word[at..word.len()])
+        out.2 = p.f.all[a.to_u64()].w
+        if at == 0 { out = none }
+    }
+    p.parts_of.insert(key, out)
+    out
 }
 
 /// The letters of a word that may part.
@@ -729,6 +807,8 @@ fn Page.measure(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters
     line += indent
     chunk += std.f32.max(indent, 0.0)
     let run = Span {}
+    let tongue: Vec<u8> = []
+    if t.parted { tongue.push_bytes(p.tongue_of(b)) }
     for i in at..end {
         let x = p.toks[i]
         let (a, w) = (x.w, x.w)
@@ -751,6 +831,15 @@ fn Page.measure(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters
                     min = std.f32.max(min, std.f32.max(chunk, p.f.widest(x.a) * v.size + v.letter))
                     chunk = 0.0
                     a = 0.0
+                } else if x.parts && tongue.len() > 0 && v.size > 0.0 {
+                    // A word in one element may be as narrow as its widest part.
+                    let k = i + 1
+                    while k < end && (p.toks[k].idle || p.toks[k].kind == CLOSES) { k += 1 }
+                    let alone = chunk <= 0.0 && (x.breaks || k >= end || p.toks[k].kind == BLANK || p.toks[k].kind == SPACE || p.toks[k].kind == LINE_END)
+                    if alone && (p.f.is_linux() || !p.is_last_word(i, end)) {
+                        let z = p.parts_wanted(x, tongue.view_of())
+                        if z.0 >= 0.0 { min = std.f32.max(min, std.f32.max(z.0, z.1) * v.size + v.letter); a = z.2 * v.size }
+                    }
                 }
             }
             ATOM => { let z = p.outer_wants(x.a); a = z.0; w = z.1 }
@@ -864,7 +953,7 @@ fn Page.lay_atom(mut p: Page, b: u32, whole: f32, whole_h: f32) -> AtomSize need
     let line = if x.kind == .Mark && x.data == COLOR { x.h - 6.0 } else { line }
     let small = x.kind == .Mark && (x.data == TICK || x.data == DOT || x.data == SLIDER || x.data == HOLLOW || x.data == EMPTY && !p.s.owns[o].plain_look)
     if x.kind == .Picture { let k = p.views[x.data.to_u64()].formula; if k != 0 { let e = p.sides(look, whole); return AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line: s.m[0] + e.b[0] + e.p[0] + p.formulas[k.to_u64() - 1].up, x: s.m[3], y: s.m[0] } } }
-    if x.kind == .Picture && p.views[x.data.to_u64()].failed && !(p.s.owns[o].width.is_said() && p.s.owns[o].height.is_said()) {
+    if x.kind == .Picture && p.views[x.data.to_u64()].failed && !p.views[x.data.to_u64()].known {
         let (e, pen) = (p.sides(look, whole), p.pen(p.s.looks[look.to_u64()].text))
         line = e.b[0] + e.p[0] + pen.up
         return AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line: s.m[0] + line, x: s.m[3], y: s.m[0] }
@@ -1121,11 +1210,12 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
                     }
                 } else if c.kind == LINE_END { j += 1; break } else if c.kind == BLANK { if x != 0.0 || solid != 0.0 { x += c.w } } else {
                     if run.end(x + c.w) > room + 0.004 && c.w > 0.0 && !(c.shuts > 0 && x + c.w - c.shuts.to_f32() * p.s.texts[p.s.looks[c.look.to_u64()].text.to_u64()].size / 2.0 <= room + 0.05) {
-                        if tongue.len() > 0 && (last_break == 0 || p.f.is_linux() || !p.is_last_word(j, end)) { let next = p.part_word(j, i, end, tongue.view_of(), room - x); if next != 0 { j = next; break } }
+                        if tongue.len() > 0 && (last_break == 0 || p.f.is_linux() || !p.is_last_word(j, end)) { let next = p.part_word(j, i, end, tongue.view_of(), room - x, false); if next != 0 { j = next; break } }
                         if last_break != 0 { j = last_break; break }
                         if slot.right - slot.left < whole - 0.01 && !cuts_text && fl.reaches(slot.y) && rounds < 200 && slot.next > slot.y { next_slot = true; break }
                         // Inside of a word only if there is no other place.
                         if last_help != 0 { j = last_help; break }
+                        if !cuts_text && tongue.len() > 0 { let next = p.part_word(j, i, end, tongue.view_of(), 0.0, true); if next != 0 { j = next; break } }
                     }
                     x += c.w
                     if c.w > 0.0 { solid = x }

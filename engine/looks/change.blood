@@ -489,7 +489,7 @@ pub fn Page.rect(mut p: Page, n: u32) -> Option<looks.geom.Rect> needs { looks.l
     p.refresh()
     if n.to_u64() >= p.box_of.len() { return .None }
     let b = p.box_of[n.to_u64()]
-    if b != 0 { return .Some(p.way_to(b).around(looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
+    if b != 0 { return .Some(p.seen_rect(b, looks.geom.Rect.sized(0.0, 0.0, p.boxes[b.to_u64()].w, p.boxes[b.to_u64()].h))) }
     if p.t.node(n).space == .Svg { return p.drawn_frame(n, false) }
     if p.s.look_of(n) == 0 { return .None }
     // It stands in lines or is a part of a table: look in the box around it.
@@ -497,8 +497,8 @@ pub fn Page.rect(mut p: Page, n: u32) -> Option<looks.geom.Rect> needs { looks.l
     let left = p.t.steps()
     while up != 0 && p.box_of[up.to_u64()] == 0 { left -= 1; up = p.t.shown_up(up) }
     if up == 0 { return .None }
-    let out = Frames { only: n }
     let top = p.box_of[up.to_u64()]
+    let out = Frames { only: n, tilts: p.tilts_to(top) }
     p.rects_in(top, p.way_to(top), true, mut out)
     out.one
 }
@@ -510,8 +510,8 @@ pub fn Page.frames(mut p: Page, n: u32, mut out: Vec<looks.geom.Rect>) needs { l
     let up = p.t.shown_up(n)
     let left = p.t.steps()
     while up != 0 && p.box_of[up.to_u64()] == 0 { left -= 1; up = p.t.shown_up(up) }
-    let all = Frames { only: n, each: true }
     let top = p.box_of[up.to_u64()]
+    let all = Frames { only: n, each: true, tilts: p.tilts_to(top) }
     p.rects_in(top, p.way_to(top), true, mut all)
     for r in all.pieces { out.push(r) }
 }

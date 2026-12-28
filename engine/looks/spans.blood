@@ -22,6 +22,7 @@ pub fn Page.text_rects(mut p: Page, n: u32, from: u64, to: u64, mut out: Vec<loo
     // Spaces that fall into one with others are nowhere.
     if a == b && (from < to || put_len(all.view_of(), s.space, t) == 0) { return }
     let m = p.way_to(s.box)
+    let tilts = p.tilts_to(s.box)
     let l = p.boxes[s.box.to_u64()].data.to_u64()
     let (at, end) = (p.lines[l].at.to_u64(), (p.lines[l].at + p.lines[l].len).to_u64())
     let (pos, row, level) = (0u32, 0u64, 0u8)
@@ -32,7 +33,7 @@ pub fn Page.text_rects(mut p: Page, n: u32, from: u64, to: u64, mut out: Vec<loo
         while row < p.lines[l].rows.len() && i.to_u32() >= p.lines[l].rows[row].to {
             row += 1
             if now is .Some(r) { line.push(r); now = .None }
-            put_line(mut line, m, mut out)
+            put_line(mut line, m, tilts, mut out)
         }
         if c.soft || c.idle { continue }
         let len: u32 = match c.kind { WORD => p.f.all[c.a.to_u64()].bytes, SPACE | BLANK | LINE_END => 1, ATOM => 3, _ => 0 }
@@ -48,20 +49,20 @@ pub fn Page.text_rects(mut p: Page, n: u32, from: u64, to: u64, mut out: Vec<loo
         if c.level != level { if now is .Some(z) { line.push(z); now = .None }; level = c.level }
         let q = p.pen_of(c.look).m
         let r = looks.geom.Rect { x0: std.f32.min(x0, x1), y0: c.y - q.up, x1: std.f32.max(x0, x1), y1: c.y + q.down }
-        if a == b { out.push(m.around(r)); return }
+        if a == b { out.push(seen_from(tilts, m, r)); return }
         now = if now is .Some(z) { .Some(looks.geom.Rect { x0: std.f32.min(z.x0, r.x0), y0: std.f32.min(z.y0, r.y0), x1: std.f32.max(z.x1, r.x1), y1: std.f32.max(z.y1, r.y1) }) } else { .Some(r) }
     }
     if now is .Some(r) { line.push(r) }
-    put_line(mut line, m, mut out)
+    put_line(mut line, m, tilts, mut out)
 }
 
 /// The frames of one line, from left to right.
-fn put_line(mut line: Vec<looks.geom.Rect>, m: looks.geom.Affine, mut out: Vec<looks.geom.Rect>) {
+fn put_line(mut line: Vec<looks.geom.Rect>, m: looks.geom.Affine, tilts: Vec<(u32, looks.geom.Tilt)>, mut out: Vec<looks.geom.Rect>) {
     for i in 0u64..line.len() {
         let k = i
         while k > 0 && line[k].x0 < line[k - 1].x0 { let r = line[k]; line[k] = line[k - 1]; line[k - 1] = r; k -= 1 }
     }
-    for r in line { if r.x1 > r.x0 { out.push(m.around(r)) } }
+    for r in line { if r.x1 > r.x0 { out.push(seen_from(tilts, m, r)) } }
     line.clear()
 }
 

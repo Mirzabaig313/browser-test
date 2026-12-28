@@ -17,8 +17,10 @@ def small():
         n=f.stem; d=W/'pages'/n; d.mkdir(); shutil.copy(f,d/'page.html'); e=measure(n)
         if e: print(n,'failed:',e); bad+=1; continue
         T=[x.split('\t') for x in (W/'truth'/f'{n}.txt').read_text().splitlines()]
-        v=lambda m:subprocess.run([os.environ['VIEW'],str(d),'1280','800',m,str(W/'sizes'/f'{n}.tsv')],capture_output=True,text=True).stdout.splitlines()
-        B=v('boxes'); G=v('tags'); print(f'{n}: {len(T)} elements, {len(B)} here')
+        v=lambda m:subprocess.run([os.environ['VIEW'],str(d),'1280','800',m,str(W/'sizes'/f'{n}.tsv')],capture_output=True,text=True,timeout=60).stdout.splitlines()
+        try: B=v('boxes'); G=v('tags')
+        except subprocess.TimeoutExpired: print(n,'has no end here',flush=True); bad+=1; continue
+        print(f'{n}: {len(T)} elements, {len(B)} here')
         for i,(t,b) in enumerate(zip(T,B)):
             c=[float(x) for x in t[1].split()]; o=[float(x) for x in b.split()[1:5]]
             if t[2]!='none' and max(abs(x-y) for x,y in zip(c,o))>0.1: bad+=1; print('  ',G[i][:110],'| Chrome',*c,'| here',*o)
