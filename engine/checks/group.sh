@@ -1,7 +1,7 @@
 #!/bin/bash
 # group.sh GROUP PROGRAMS RESULTS   runs one group of checks (page, look, net, 3d, unit), all of it, and ends with 1 when one was bad.
 # Two more groups compare with Chrome for Testing, whose program is in CHROME: sites:small or sites:FILE.txt (looks/checks/sites, layout of
-# recorded websites), and public:0-3 or public:17,20:pictures=90 (stage/checks/public, 3D pages; numbers and then options without their --).
+# recorded websites), web:0-10 (world/checks/websites.py, real websites, beside Lightpanda when its program is in LIGHTPANDA), and public:0-3 or public:17,20:pictures=90 (stage/checks/public, 3D pages; numbers and then options without their --).
 # PROGRAMS has owl-keeper, owl-world and libowl_stage.dylib, and in test/ the keeper that is built for tests.
 group=${1%%:*}; more=${1#"$group"}; more=${more#:}; R=$(cd "$2" && pwd); mkdir -p "$3"; X=$(cd "$3" && pwd); cd "$(dirname "$0")/.."; K=$R/owl-keeper; T=$R/test/owl-keeper; W=world/checks; code=0
 export PYTHONDONTWRITEBYTECODE=1
@@ -25,6 +25,8 @@ case $group in
         g letters 400 sh looks/build.sh; echo "paths of this computer in the library: $(strings looks/letters/lib/libowl_letters.a | grep -c "$HOME")"
         g viewer 600 sh looks/checks/sites/build.sh "$R/viewer"; export VIEW="$R/viewer" WORK; WORK=$(mktemp -d)
         l=$more; [ "$l" = small ] || l=looks/checks/sites/$l; g sites 2000 python3 looks/checks/sites/sites.py "$l"; g causes 300 python3 looks/checks/sites/causes.py; cat "$X/sites.txt" "$X/causes.txt" ;;
+  web)  case $more in [0-9]*-[0-9]*) ;; *) echo "web:FROM-TO"; exit 2 ;; esac
+        g web 2300 python3 -I world/checks/websites.py "$K" "$CHROME" "$X/web.json" --from "${more%-*}" --to "${more#*-}" ${LIGHTPANDA:+--beside "$LIGHTPANDA"}; cat "$X/web.txt" ;;
   public) n=${more%%:*}; o=${more#"$n"}; case $more in *[!a-z0-9,:=-]*|"") echo "public:NUMBERS or public:NUMBERS:pictures=90"; exit 2 ;; esac
         a=(); for x in ${o//:/ }; do a+=("--${x%%=*}"); [ "$x" = "${x#*=}" ] || a+=("${x#*=}"); done
         g run 2300 python3 stage/checks/public/run.py "$K" "$X/public" "$n" --chrome "$CHROME" "${a[@]}"; g compare 300 node stage/checks/public/look.mjs "$X/public"; cat "$X/run.txt" "$X/compare.txt"

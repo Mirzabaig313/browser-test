@@ -47,6 +47,15 @@ def footprint(pid):
     return r[9] / 1048576 if lib.proc_pid_rusage(pid, 4, r) == 0 else 0
 
 
+def short():
+    """What this Mac has too little of to go on: 2 GB of disk and of memory have to be free."""
+    disk = os.statvfs(out)
+    ask = lambda name: int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout)
+    if disk.f_bavail * disk.f_frsize < 2e9:
+        return "disk"
+    return "memory" if ask("kern.memorystatus_level") / 100 * ask("hw.memsize") < 2e9 else ""
+
+
 def family(pid):
     kids = {}
     for line in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
@@ -149,6 +158,8 @@ def theirs(x):
 
 for n in numbers:
     x = pages[n]
+    if short():
+        sys.exit(f"stopped before page {n}: too little {short()} is free")
     for d, f in (("ours", ours), ("chrome", theirs)):
         if d == "chrome" and not chrome:
             continue

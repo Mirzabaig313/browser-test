@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Groups with spaces between: page look net unit; empty for these. And 3d, sites:small, public:0-3 (see engine/checks/group.sh), or build for the programs alone"
+        description: "Groups with spaces between: page look net unit; empty for these. And 3d, sites:small, web:0-10, public:0-3 (see engine/checks/group.sh), or build for the programs alone"
         default: ''
         type: string
       note:
@@ -87,7 +87,9 @@ jobs:
             cp -R "$(dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)")/" "$HOME/.blood/toolchains/v0.0.23/"
             ln -s ../toolchains/v0.0.23/blood "$HOME/.blood/bin/blood"; echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
             rustup toolchain install 1.101.0 --profile minimal --no-self-update > /dev/null 2>&1; rustup default 1.101.0;; esac
-          case "$GROUP" in sites*|public*)
+          case "$GROUP" in web*)
+            node fetch.mjs lightpanda; echo "LIGHTPANDA=$(node -e 'import("./fetch.mjs").then(f => console.log(f.where("lightpanda")))')" >> "$GITHUB_ENV";; esac
+          case "$GROUP" in sites*|public*|web*)
             node fetch.mjs chromium; echo "CHROME=$(node -e 'import("./fetch.mjs").then(f => console.log(f.where("chromium")))')" >> "$GITHUB_ENV";; esac
       - name: Check
         env:
