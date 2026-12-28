@@ -56,7 +56,7 @@ const withFrames = () => {
   const openBox = (e) => {
     const d = e.o$d, up = d.o$box ?? null; if (!hasWindow(d) || boxOf(e)) return;
     const box = { e, up, deep: up ? up.deep + 1 : 1, name: attr(e, 'name') ?? '', flags: flagsFor(e, up), doc: null, n: 0, shut: false, first: true, turn: 0, asked: 0, held: false, wait: 0, built: true, done: true, gone: false, win: null, view: null, world: null, refused: null };
-    more(e).box = box; boxes.add(box);
+    more(e).box = box; boxes.add(box); if (live) live.frame(box);
     setDoc(box, frameDoc(true, 'text/html', d.o$set, 'about:blank')); fillBlank(box.doc);
     if (up === null) nameFrames();
     if (box.name) nameBox(box);
@@ -74,18 +74,18 @@ const withFrames = () => {
   const fillBlank = (d) => { new Builder('', null, false, false, d, false, false).run(); d.o$quirks = true; d.o$ready = 'complete'; };
   /** Puts a document into the frame, instead of the one that was there. It knows its frame before anything is in it, because frames in it begin at once. */
   const setDoc = (box, d, head) => {
-    const around_ = box.e.o$d; if (head) for (const [t, r] of rulesIn(head)) addRules(d, t, r, true); else if (tally.policed) inheritRules(d, around_);
+    const around_ = box.e.o$d, fresh = box.doc === null; if (head) for (const [t, r] of rulesIn(head)) addRules(d, t, r, true); else if (tally.policed) inheritRules(d, around_);
     if (box.doc !== null) { if (box.world || box.win) quit(box); if (box.world) endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; }
     // The window stays with the first document that follows the empty one, with all that was set on it.
     if (box.win !== null && !box.first) box.win = null;
     box.doc = d; d.o$box = box; d.o$from = box.e.o$d.o$base(); box.wait = 0; box.shut = !!box.up?.shut || (box.flags !== null && !box.flags.has('allow-same-origin'));
-    const at = box.e.o$d.o$url; d.o$referrer = /^https?:/.test(at) && d.o$url !== 'about:blank' ? plainUrl(at) : ''; touch();
+    const at = box.e.o$d.o$url; d.o$referrer = /^https?:/.test(at) && d.o$url !== 'about:blank' ? plainUrl(at) : ''; if (live) live.went(box, d, fresh); touch();
   };
   /** The document is in no frame any more. Those in it end. */
   const emptyDoc = (box) => { for (const b of boxes) if (b.up === box) dropBox(b); box.doc.o$box = undefined; box.doc.o$left = true; tally.loosened += 64; };
   const dropBox = (box) => {
     if (!boxes.delete(box)) return;
-    stopBox(box); if (box.world || box.win) quit(box); box.gone = true; endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; box.e.o$x.box = undefined;
+    stopBox(box); if (box.world || box.win) quit(box); box.gone = true; if (live) live.gone(box); endWorld(box); emptyDoc(box); if (box.n) say({ do: 'unframe', frame: box.n }); box.n = 0; box.e.o$x.box = undefined;
     letLoad(box); if (box.up === null) { nameFrames(); if (box.name) forgetName(box.name); }
   };
   const stopBox = (box) => { box.turn++; if (queued.size) later(nextQueued); if (box.asked) { letGo(box.asked); box.asked = 0; } };
@@ -101,7 +101,7 @@ const withFrames = () => {
     if (box.gone || box.wait > 0 || !box.built || box.done) return; const d = box.doc; box.done = true;
     if (d.o$ready !== 'complete') { d.o$ready = 'complete'; fire(d, 'readystatechange'); if (box.gone || box.doc !== d) return; }
     if (box.view && !box.shut) { fireAs(box.view, d, 'load'); if (box.gone || box.doc !== d) return; }
-    fire(box.e, 'load'); if (box.done && !box.asked) letLoad(box);
+    fire(box.e, 'load'); if (live) live.state('load', d); if (box.done && !box.asked) letLoad(box);
   };
   /** Text becomes the document. */
   const quit = (box) => { fireAs(box.view, box.doc, 'pagehide', { persisted: false }, PageTransitionEvent); fireAs(box.view, box.doc, 'unload'); };
@@ -112,7 +112,7 @@ const withFrames = () => {
     else if (isHtml) { new Builder('<!DOCTYPE html><pre></pre>', null, false, false, d, false, false).run(); if (text) preInsert(makeText(d, text.replace(/\r\n?/g, '\n')), d.body.o$f, null); }
     else parseInto(d, text);
     flush(); if (box.gone || box.doc !== d) return;
-    d.o$ready = 'interactive'; fire(d, 'readystatechange'); fire(d, 'DOMContentLoaded', { bubbles: true });
+    d.o$ready = 'interactive'; fire(d, 'readystatechange'); fire(d, 'DOMContentLoaded', { bubbles: true }); if (live) live.state('dom', d);
     box.built = true; later(() => { if (box.doc === d) finishDoc(box); });
   };
   /** Nothing of it may be seen here. Pages hear `load` all the same: whether something came is no secret of theirs. */
@@ -133,7 +133,7 @@ const withFrames = () => {
     const src = attr(e, 'src'), url = src ? join(src, e.o$d.o$base()) ?? 'about:blank' : 'about:blank';
     // A page in itself would never end.
     if (/^https?:/.test(url)) for (let d = e.o$d; ; d = d.o$box.e.o$d) { if (plainUrl(d.o$url) === plainUrl(url)) return; if (d.o$box === undefined) break; }
-    if (first && /^about:blank($|[?#])/.test(url)) { box.doc.o$url = url; fire(e, 'load'); return; }
+    if (first && /^about:blank($|[?#])/.test(url)) { box.doc.o$url = url; if (live) live.blank(box); fire(e, 'load'); return; }
     goBox(box, url);
   };
   /** The frame leads somewhere: by its own address, by a link or a form, or by a script. */
@@ -142,7 +142,7 @@ const withFrames = () => {
     if (tally.policed) { const from = box.e.o$d; if (/^javascript:/i.test(url)) { if (refusesText(from, 'script-src-elem', url, null, true)) { later(() => fire(box.e, 'load')); return; } } else if (!/^about:/.test(url) && refuses(from, 'frame-src', url)) { stopBox(box); holdLoad(box); const { turn } = box; later(() => { if (box.turn === turn) shutBox(box, url); }); return; } }
     if (/^javascript:/i.test(url)) { const w = liven(box); if (w) { holdLoad(box); w.runUrl(url, () => { if (box.doc !== d || box.gone) return; fire(box.e, 'load'); letLoad(box); }); } return; }
     if (!post && how !== 'reload' && !box.asked && url.includes('#') && plainUrl(url) === plainUrl(d.o$url)) {
-      const old = d.o$url; if (url === old) return; d.o$url = url; touch(); later(() => { if (box.doc === d && box.view && !box.shut) fire(box.view, 'hashchange', { oldURL: old, newURL: url }, HashChangeEvent); }); return;
+      const old = d.o$url; if (url === old) return; d.o$url = url; if (live) live.inside(d); touch(); later(() => { if (box.doc === d && box.view && !box.shut) fire(box.view, 'hashchange', { oldURL: old, newURL: url }, HashChangeEvent); }); return;
     }
     stopBox(box); holdLoad(box); const { turn } = box, inTurn = (f) => { later(() => { if (box.turn === turn) f(); }); };
     if (box.deep > DEEPEST) { log('warn', `a frame stays closed: more than ${DEEPEST} frames in each other`); inTurn(() => shutBox(box, url)); return; }
@@ -161,6 +161,7 @@ const withFrames = () => {
         const m = mimeOfAll((j.head ?? []).filter((h) => h[0] === 'content-type').map((h) => h[1]).join(',')) ?? { type: 'text/html', charset: null };
         staleCookies = true; readBox(box, new Uint8Array(b ?? 0), m, j.url.includes('#') || !url.includes('#') ? j.url : j.url + url.slice(url.indexOf('#')), j.frame, j.head ?? []);
       } });
+      if (live) live.asks(box, url);
       say({ do: 'frame', id, in: over?.n ?? 0, url, method: post ? 'POST' : 'GET', kind: post?.kind, sandbox: box.flags ? [...box.flags].join(' ') : undefined }, post?.body);
     };
     // It is not what the page waits for then: a place may never come.
@@ -203,7 +204,7 @@ const withFrames = () => {
     const no = (k) => fail('SecurityError', `a frame of another website does not show ${String(k)}`), odd = (k) => typeof k === 'symbol' || k.startsWith('o$');
     const find = (k) => {
       if (odd(k)) return undefined; if (/^(0|[1-9]\d*)$/.test(k)) return viewOf(framesIn(box.doc)[k]) ?? undefined;
-      const b = boxNamed(box.doc, k); if (b) return viewOf(b); const e = byId(box.doc, k); return e && e.o$u === HTML ? e : allElements(box.doc, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0];
+      const b = boxNamed(box.doc, k); if (b) return viewOf(b); const e = byId(box.doc, k); return e ?? allElements(box.doc, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0];
     };
     return {
       get(_, k) {

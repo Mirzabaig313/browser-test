@@ -279,7 +279,7 @@ fn use_tool(mut k: owl.keeper.Keeper, name: str, a: Option<std.json.Cursor>) -> 
 }
 
 const AREA: str = "area needs x,y,width,height in points of the visible part, such as 0,100,400,300"
-fn area_of(t: str) -> [f64; 4] fails { owl.keeper.Failed } {
+pub fn area_of(t: str) -> [f64; 4] fails { owl.keeper.Failed } {
     let out: [f64; 4] = [0.0; 4]
     let k: u64 = 0
     for x in owl.keeper.policy.words(t.replace(",", " ")) {
@@ -522,6 +522,7 @@ fn serve(mut d: owl.keeper.tabs.Desk) needs { owl.keeper.wire.Flow, owl.keeper.c
         let line = d.post.come.view_range(0, end).to_vec()
         d.post.come.consume(end + 1)
         seen = 0
+        if d.post.took(line) { continue }
         let answer = hear(mut d, line)
         if answer.len() > 0 { std.sys.Stdio.write_out_no_sigpipe(answer)? }
     }

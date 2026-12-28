@@ -344,7 +344,8 @@ fn Page.walk(mut p: Page, mut d: Draw, b: u32, s: State, phase: Phase, mut later
         } else if kind != .Lines && p.s.owns[k].float != 0 && !is_row {
             if phase == .Floats { p.piece(mut d, c, s) }
         } else if x.kind == .Lines || is_row {
-            if phase == .Text { p.piece(mut d, c, s) }
+            // `text` has drawn it in its place.
+            if phase == .Text && !(d.l.tells && x.kind == .Lines && d.probe.is_none()) { p.piece(mut d, c, s) }
         } else {
             let own = p.enter(c, s)
             if phase == .Backs { p.own(mut d, c, own) }
@@ -1236,6 +1237,9 @@ fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { 
 
 // Text.
 
+/// Whether a box in a line is drawn above what stands in the flow.
+fn Page.is_lifted(p: Page, b: u32) -> bool { let k = p.s.looks[p.boxes[b.to_u64()].look.to_u64()].own.to_u64(); p.s.owns[k].position != looks.css.STATIC || p.s.owns[k].is_stack() }
+
 fn Page.text(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.Letters } {
     if d.probe.is_some() { p.probe_lines(mut d, x, s); return }
     let k = x.data.to_u64()
@@ -1254,6 +1258,8 @@ fn Page.text(mut p: Page, mut d: Draw, x: Box, s: State) needs { looks.letters.L
     p.all_rules(mut d, from, to, s, false)
     for i in from..to {
         let c = p.toks[i]
+        // In a PDF the order says in which one the text is read: boxes in a line come where they stand in it.
+        if c.kind == ATOM && d.l.tells && s.ink.is_none() && !p.is_lifted(c.a) { p.piece(mut d, c.a, s); continue }
         if c.kind != WORD || c.gone { continue }
         p.shaded(mut d, c, s)
     }

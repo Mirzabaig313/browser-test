@@ -9,6 +9,8 @@ const CHOICES: u64 = 100
 /// Bytes of one answer that are given to the script, and of all lines that wait for it.
 pub const COPY: u64 = 16_000_000
 const WAITING: u64 = 48_000_000
+/// So many of the dropped lines are named.
+const NAMED: u64 = 1000
 
 /// Ask: the script says it when the request comes.
 @derive(Copy, Eq, Show)
@@ -39,10 +41,15 @@ pub struct Route {
     pub out: Vec<str> = []
     pub orders: Vec<(u64, Order)> = []
     waiting: u64 = 0
+    dropped: u64 = 0
+    lost: Vec<str> = []
     count: u64 = 0
+    /// Numbers of requests begin here, so that two users never have the same.
+    pub base: u64 = 0
 }
+pub fn base_of(n: u64) -> u64 { n >> 32 }
 pub fn Route.is_on(r: Route) -> bool { r.rules.len() > 0 || r.watch.requests }
-pub fn Route.next(mut r: Route) -> u64 { r.count += 1; r.count }
+pub fn Route.next(mut r: Route) -> u64 { r.count += 1; (r.base << 32) + r.count }
 
 /// `*` is anything up to the next `/`, `**` anything at all, `{a,b}` one of these, and `\` takes the letter behind it as it is. `**/` can also be nothing.
 pub fn fits(pattern: str, url: str) -> bool {
@@ -125,14 +132,35 @@ pub fn Route.decided(mut r: Route, n: u64) -> Option<Order> {
     .Some(o.1)
 }
 
-/// A line for the script. When it does not listen, the lines are dropped, and it is told how many.
+/// A line for the script. When too much waits for it, lines are dropped, and `owl/dropped` tells it how many and which: a script that waits for
+/// one of them would wait for ever. What it has to answer is never dropped.
 pub fn Route.tell(mut r: Route, name: str, fields: str) {
     let line = "{\"jsonrpc\":\"2.0\",\"method\":\"owl/$name\",\"params\":{\"tab\":${r.tab}$fields}}\n"
-    if r.waiting + line.len() > WAITING { return }
+    if r.waiting + line.len() > WAITING && name != "decide" {
+        r.dropped += 1
+        if r.lost.len() < NAMED { r.lost.push("[\"$name\",${number_in(fields)}]") }
+        return
+    }
     r.waiting += line.len()
     r.out.push(line)
 }
-pub fn Route.take(mut r: Route) -> str { let t = std.text.join(r.out, ""); r.out.clear(); r.waiting = 0; t }
+pub fn Route.has_lines(r: Route) -> bool { r.out.len() > 0 || r.dropped > 0 }
+pub fn Route.take(mut r: Route) -> str {
+    if r.dropped > 0 { r.out.push("{\"jsonrpc\":\"2.0\",\"method\":\"owl/dropped\",\"params\":{\"tab\":${r.tab},\"count\":${r.dropped},\"lines\":[${std.text.join(r.lost, ",")}]}}\n") }
+    let t = std.text.join(r.out, "")
+    r.out.clear()
+    r.lost.clear()
+    r.dropped = 0
+    r.waiting = 0
+    t
+}
+/// The number of the request that the fields of a line begin with, or 0.
+priv fn number_in(fields: str) -> u64 {
+    if !fields.starts_with(",\"n\":") { return 0 }
+    let n = 0u64
+    for c in std.bytes.of_str(fields[5..fields.len()]) { if c < '0' || c > '9' || n > 100_000_000_000_000 { break }; n = n * 10 + (c - '0').to_u64() }
+    n
+}
 
 pub fn head_of(head: Vec<owl.keeper.rules.Line>) -> str {
     let all: Vec<str> = []

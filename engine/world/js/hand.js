@@ -6,6 +6,8 @@
 /** `over`: the element under it. `wants`: who has asked for all that the pointer does, and `caught`: who gets it. `docs`: for each document that the hand is over, the element there and the last
  * place in its window; with a frame these are several. `within`: while a button is down, only this document hears of it. `mute`: the page has kept `pointerdown` for itself, so no mouse is heard. */
 const hand = kin ? kin.hand : { x: 0, y: 0, moved: false, over: null, buttons: 0, wants: null, caught: null, mute: false, down: null, button: 0, keys: {}, docs: new Map(), within: null, finger: 0, taps: 1 };
+/** Whether it is shown where keys go: after a click with the mouse only in fields for text, as in browsers. */
+const focusSeen = () => { const e = tally.focus; return !!e && (!hand.last || is(e, 'textarea') || (is(e, 'input') && isTextual(e)) || !!e.isContentEditable); };
 /** Where keys go. */
 const focusNow = () => { const d = tally.focusIn && (tally.focusIn === document || tally.focusIn.o$box) ? tally.focusIn : document; return tally.focus?.o$c ? tally.focus : d.body ?? d.documentElement; };
 /** A step that ends when the next picture would be made. */
@@ -62,10 +64,10 @@ const passOver = (button = -1, mouse = false) => () => {
       if (now) { const o = { ...more, relatedTarget: old }; steps.push(tell(now, kind + 'over', C, o)); for (const e of come) steps.push(tell(e, kind + 'enter', C, { ...o, bubbles: false, cancelable: false })); }
     }
   };
-  if (!only) for (const [d, was] of [...hand.docs].reverse()) if (!path.some((p) => p[0] === d)) { hand.docs.delete(d); if (was.over.o$c && isLaid(was.over)) change(was.over, null); }
+  if (!only) for (const [d, was] of [...hand.docs].reverse()) if (!path.some((p) => p[0] === d)) { hand.docs.delete(d); touch(); if (was.over.o$c && isLaid(was.over)) change(was.over, null); }
   for (const [d, now] of path) {
     let was = hand.docs.get(d); const old = was?.over.o$c ? was.over : null; if (!was) { const [l, t] = windowAt(d); hand.docs.set(d, was = { over: now, x: hand.x - l, y: hand.y - t }); }
-    was.over = now; if (now !== old) change(old, now);
+    was.over = now; if (now !== old) { change(old, now); touch(); }
   }
   hand.over = path.at(-1)[1]; return steps;
 };
@@ -89,9 +91,9 @@ const AFTER = new Set(['click', 'auxclick', 'contextmenu']);
 const askMenu = (t, button) => { let e; return [tell(t, 'contextmenu', PointerEvent, { button }, (x) => { e = x; }), () => { if (e && !e.o$canceled) notes.push('the page has no menu of its own there'); }]; };
 /** Presses a button. `count`: which click in a row this is. */
 const pushDown = (button = 0, count = 1) => () => {
-  const t = hand.over; let first, down; hand.button = button; hand.buttons = BUTTON_BITS[button]; hand.down = t; hand.within = docOf(t);
+  const t = hand.over; let first, down; hand.button = button; hand.buttons = BUTTON_BITS[button]; hand.down = t; hand.within = docOf(t); hand.grip = false;
   return [tell(t, 'pointerdown', PointerEvent, { button }, (e) => { first = e; }), () => { hand.mute = !!first?.o$canceled; return hand.mute ? undefined : [isOffNow(t) ? () => { down = {}; } : tell(t, 'mousedown', MouseEvent, { button, detail: count }, (e) => { down = e; }), () => {
-    if (!down || down.o$canceled) return; let e = t; while (e && (e.o$t !== 1 || !canFocus(e))) e = holderOf(e); moveFocus(e ?? null, docOf(t));
+    if (!down || down.o$canceled) return; hand.grip = true; let e = t; while (e && (e.o$t !== 1 || !canFocus(e))) e = holderOf(e); hand.last = true; moveFocus(e ?? null, docOf(t));
   }]; }, () => (button === 2 ? askMenu(t, button) : undefined)];
 };
 /** A click of the middle button opens a link in a tab of its own. */
@@ -137,7 +139,7 @@ const tapAt = (x, y, count = 1) => () => {
       hand.wants = null; hand.finger = 0; if (begun?.o$canceled || ended?.o$canceled) return undefined; hand.moved = true; const kept = !!first?.o$canceled; let press;
       return [passOver(-1, true), () => {
         const t = hand.over; if (kept) return undefined; const off = isOffNow(t);
-        return [tell(t, 'mousemove', MouseEvent, {}), () => { hand.buttons = 1; }, off ? () => { press = {}; } : tell(t, 'mousedown', MouseEvent, { detail: count }, (e) => { press = e; }), () => { if (press && !press.o$canceled) { let e = t; while (e && (e.o$t !== 1 || !canFocus(e))) e = holderOf(e); moveFocus(e ?? null, docOf(t)); } hand.buttons = 0; }, off ? () => undefined : tell(t, 'mouseup', MouseEvent, { detail: count })];
+        return [tell(t, 'mousemove', MouseEvent, {}), () => { hand.buttons = 1; }, off ? () => { press = {}; } : tell(t, 'mousedown', MouseEvent, { detail: count }, (e) => { press = e; }), () => { if (press && !press.o$canceled) { let e = t; while (e && (e.o$t !== 1 || !canFocus(e))) e = holderOf(e); hand.last = true; moveFocus(e ?? null, docOf(t)); } hand.buttons = 0; }, off ? () => undefined : tell(t, 'mouseup', MouseEvent, { detail: count })];
       }, () => { const e = hand.over; return isOffNow(e) ? undefined : [tell(e, 'click', PointerEvent, { detail: count }, (e) => { e.o$f.pointerId = id; e.o$f.pointerType = 'touch'; }), ...(count === 2 ? [tell(e, 'dblclick', MouseEvent, { detail: 2 })] : [])]; }];
     },
   ];
@@ -202,7 +204,7 @@ const clickAnyway = (e, { button, twice }) => {
   put('pointerover', PointerEvent, {}); put('mouseover', MouseEvent, {}); put('pointermove', PointerEvent, {}); put('mousemove', MouseEvent, {});
   for (let detail = 1; detail <= (twice ? 2 : 1); detail++) {
     put('pointerdown', PointerEvent, { buttons, pressure: 0.5 }); const down = put('mousedown', MouseEvent, { buttons, detail });
-    steps.push(() => { if (down.o$canceled) return; let t = e; while (t && (t.o$t !== 1 || !canFocus(t))) t = holderOf(t); moveFocus(t ?? null); }); if (button === 2) steps.push(() => [act(e, 'contextmenu', PointerEvent, { ...pointer, button, buttons, ...hand.keys, isPrimary: false, detail: 0 })[1]]);
+    steps.push(() => { if (down.o$canceled) return; let t = e; while (t && (t.o$t !== 1 || !canFocus(t))) t = holderOf(t); hand.last = true; moveFocus(t ?? null); }); if (button === 2) steps.push(() => [act(e, 'contextmenu', PointerEvent, { ...pointer, button, buttons, ...hand.keys, isPrimary: false, detail: 0 })[1]]);
     put('pointerup', PointerEvent, {}); put('mouseup', MouseEvent, { detail }); const o = { ...pointer, button, ...hand.keys, isPrimary: false, detail };
     steps.push(() => { if (!e.o$c || (canBeOff(e) && isOff(e))) return undefined; if (button) { const [x, s] = act(e, 'auxclick', PointerEvent, o); return [s, () => { if (button === 1 && !x.o$canceled) openBeside(e); }]; } return [act(e, 'click', PointerEvent, o)[1], ...(detail === 2 ? [act(e, 'dblclick', MouseEvent, o)[1]] : [])]; });
   }

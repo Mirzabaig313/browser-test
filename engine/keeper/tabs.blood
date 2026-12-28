@@ -5,6 +5,9 @@ namespace owl.keeper.tabs
 /// Each tab is a process.
 const TABS: u64 = 20
 const USERS: u64 = 8
+/// For scripts that open tabs as in a browser. The number of a user is never given again, so that no connection of one is there for another.
+const LIVE_TABS: u64 = 100
+const LIVE_USERS: u64 = 1000
 const NAME: u64 = 40
 const TROUBLES: u64 = 60
 /// Letters of an address and of a title in the list.
@@ -65,7 +68,8 @@ pub fn new(move o: owl.keeper.Options, move secret: Vec<u8>, close_over: u64, mo
     d.put(0)
     d
 }
-priv fn Desk.user(d: Desk, name: str) -> User { User { name: name.clone(), home: owl.keeper.new_home(d.o, std.crypto.hmac_sha256(d.secret, "user ${d.users.len()}").to_vec()) } }
+priv fn Desk.user(d: Desk, name: str) -> User { d.user_at(name, d.users.len()) }
+priv fn Desk.user_at(d: Desk, name: str, n: u64) -> User { User { name: name.clone(), home: owl.keeper.new_home(d.o, std.crypto.hmac_sha256(d.secret, "user $n").to_vec(), n) } }
 priv fn Desk.put(mut d: Desk, user: u64) {
     d.ids += 1
     d.tabs.push(Tab { id: d.ids, user, k: owl.keeper.new(d.o.clone(), []) })
@@ -192,6 +196,33 @@ pub fn Desk.place(mut d: Desk, is_new: bool, user: Option<str>) needs { owl.keep
     d.put(who)
     d.tabs[old].k.rest(true)
 }
+/// A tab for `live`, without a page. It is the active one then. Gives its number.
+pub fn Desk.live_tab(mut d: Desk, user: str) -> u64 needs { owl.keeper.child.System, std.sys.ProcSys } fails { owl.keeper.Failed } {
+    if user.len() > NAME || !owl.keeper.rules.is_name(user) { fail fault("user is a short name of letters and digits") }
+    if d.tabs.len() >= LIVE_TABS { fail fault("there are $LIVE_TABS tabs already: close one first") }
+    if d.most > 0 { let mb = d.takes(); if mb > d.most { fail fault("all tabs together take $mb MB, and no more are opened above ${d.most} MB: close one first") } }
+    let who = d.users.find_index({ u => u.name == user }) ?? d.users.len()
+    if who == d.users.len() {
+        if who >= LIVE_USERS { fail fault("there were $LIVE_USERS users already") }
+        d.users.push(d.user(user))
+    }
+    let old = d.now
+    d.put(who)
+    d.tabs[d.now].k.stay_live("")
+    d.tabs[old].k.rest(true)
+    d.id()
+}
+/// All of a user goes: its tabs, cookies, stores and cache.
+pub fn Desk.forget_user(mut d: Desk, user: str) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    let .Some(u) = d.users.find_index({ x => x.name == user && x.name.len() > 0 }) else { return }
+    while d.tabs.find_index({ t => t.user == u }) is .Some(i) {
+        // The last tab of all makes room for one of the first user.
+        if d.tabs.len() == 1 { d.put(0); let _ = d.tabs[0].k.close(); let _ = d.tabs.try_remove(0); d.now = 0 } else { d.drop(i) }
+    }
+    d.users[u].home.end()
+    // The place stays taken, by nobody.
+    d.users[u] = d.user_at("", u)
+}
 /// The new tab did not get its page: all is as it was before.
 pub fn Desk.undo(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     if d.tabs.len() > 1 && !d.tabs[d.now].k.is_open() && d.tabs[d.now].at.len() == 0 { d.drop(d.now) }
@@ -212,7 +243,7 @@ priv fn name_of(n: str) -> str { if n.len() == 0 { "the first user" } else { "th
 pub fn Desk.turn_to(mut d: Desk, id: u64) -> Option<str> needs { std.sys.ProcSys } fails { owl.keeper.Failed } {
     let .Some(i) = d.tabs.find_index({ t => t.id == id }) else { fail fault("there is no such tab") }
     d.choose(i)
-    if d.tabs[i].k.is_open() || d.tabs[i].at.len() == 0 { return .None }
+    if d.tabs[i].k.is_live() || d.tabs[i].k.is_open() || d.tabs[i].at.len() == 0 { return .None }
     if d.tabs[i].closed.len() > 0 { return d.missing() }
     d.said.push("The page of this tab had ended, so it was loaded anew. What was done in it is lost.")
     .Some(d.tabs[i].at.clone())

@@ -18,7 +18,7 @@ const win = kin ? kin.win : (() => {
     /** What the keeper says: is it another one? All numbers are checked here, too. */
     set(j) {
       if (!j) return false; const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, all = () => json([v.w0, v.h0, v.scale, v.touch, v.dark, v.still, v.media]), old = all();
-      v.w0 = n(j.w, 200, 4096, 1280); v.h0 = n(j.h, 200, 4096, 800); v.scale = n(j.scale, 1, 4, 1); v.touch = j.touch === true; v.dark = j.dark === true; v.still = j.still === true; at = -1; v.media = j.media ?? ''; return old !== all();
+      v.w0 = n(j.w, 200, 4096, 1280); v.h0 = n(j.h, 200, 4096, 800); v.scale = j.scale >= 1 && j.scale <= 4 ? j.scale : 1; v.touch = j.touch === true; v.dark = j.dark === true; v.still = j.still === true; at = -1; v.media = j.media ?? ''; return old !== all();
     } };
   return v;
 })();
@@ -81,7 +81,7 @@ class CSSStyleDeclaration {
   get length() { return this.o$map().size; }
   get parentRule() { return this.o$rule ?? null; }
   item(i) { return [...this.o$map().keys()][u32(i)] ?? ''; }
-  getPropertyValue(k) { need(arguments, 1, 'getPropertyValue'); k = str(k); if (!k.startsWith('--')) k = plainName(lower(k)); return this.o$fixed ? styleNow(this.o$fixed, k) : this.o$map().get(k)?.[0] ?? ''; }
+  getPropertyValue(k) { need(arguments, 1, 'getPropertyValue'); k = str(k); if (!k.startsWith('--')) k = plainName(lower(k)); return this.o$fixed ? (this.o$part ? partNow(this.o$fixed, k, this.o$part) : styleNow(this.o$fixed, k)) : this.o$map().get(k)?.[0] ?? ''; }
   getPropertyPriority(k) { k = plainName(lower(str(k))); return this.o$map().get(k)?.[1] ? 'important' : ''; }
   setProperty(k, v, p = '') {
     need(arguments, 2, 'setProperty'); if (this.o$fixed) this.o$no();
@@ -114,7 +114,7 @@ const styleTraps = {
   ownKeys(t) { return [...t.o$map().keys()].map((_, i) => String(i)); },
   getOwnPropertyDescriptor(t, k) { return typeof k === 'string' && isIndex(k) && +k < t.length ? { value: t.item(+k), enumerable: true, configurable: true } : undefined; },
 };
-const makeStyle = (e, map, fixed) => { const t = bare(CSSStyleDeclaration); t.o$el = e; t.o$read = map; t.o$fixed = fixed; t.o$changed = null; return new Proxy(t, styleTraps); };
+const makeStyle = (e, map, fixed, part = 0) => { const t = bare(CSSStyleDeclaration); t.o$el = e; t.o$read = map; t.o$fixed = fixed; t.o$part = part; t.o$changed = null; return new Proxy(t, styleTraps); };
 const styleOf = (e) => { const x = more(e); return x.style ??= makeStyle(e, null, null); };
 
 // ---- Style sheets
@@ -239,7 +239,7 @@ const askedBy = (part) => {
 const fitsOf = (r) => {
   if (r.o$fits?.sel === r.o$sel) return r.o$fits;
   const list = []; list.sel = r.o$sel;
-  for (const part of splitCommas(r.o$sel)) { if (part.includes('::') || /:(before|after|hover|active)\b/.test(part)) continue; try { list.push([compile(part), weightOf(part), askedBy(part)]); } catch { /* A selector that the engine does not know. */ } }
+  for (const part of splitCommas(r.o$sel)) { if (part.includes('::') || /:(before|after|active)\b/.test(part)) continue; try { list.push([compile(part), weightOf(part), askedBy(part)]); } catch { /* A selector that the engine does not know. */ } }
   return r.o$fits = list;
 };
 const rulesOf = (root) => {
@@ -324,8 +324,14 @@ const computed = (e, k) => {
   if (k === 'display') return v || displayOf(e);
   if (k === 'font-weight') v = { bold: '700', normal: '400' }[v] ?? v;
   if (/color$/.test(k) && v) v = colorOf(v);
+  if (k === 'font-family' && v) v = familiesOf(v);
   return v || (k === 'font-weight' && is(e, 'b', 'strong', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th') ? '700' : INITIAL[k] ?? '');
 };
+/** Names of fonts as browsers write them back: in double quotes, except one word that is a name by itself. */
+const familiesOf = (v) => (v.match(/"[^"]*"|'[^']*'|[^,"']+/g) ?? []).map((s) => s.trim()).filter(Boolean).map((s) => {
+  const quoted = /^["']/.test(s), name = quoted ? s.slice(1, -1) : s.replace(/\s+/g, ' '), usual = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|inherit|initial)$/i.test(name);
+  return /^-?[a-z_][\w-]*$/i.test(name) && !(quoted && usual) ? name : `"${name.replace(/"/g, '\\"')}"`;
+}).join(', ');
 const COLORS = { black: '0, 0, 0', white: '255, 255, 255', red: '255, 0, 0', green: '0, 128, 0', blue: '0, 0, 255', yellow: '255, 255, 0', gray: '128, 128, 128', grey: '128, 128, 128', orange: '255, 165, 0', purple: '128, 0, 128', silver: '192, 192, 192', maroon: '128, 0, 0', navy: '0, 0, 128', lime: '0, 255, 0', aqua: '0, 255, 255', teal: '0, 128, 128', pink: '255, 192, 203' };
 const colorOf = (v) => {
   const low = lower(v); if (COLORS[low]) return `rgb(${COLORS[low]})`; if (low === 'transparent') return 'rgba(0, 0, 0, 0)';
@@ -336,7 +342,7 @@ const colorOf = (v) => {
 };
 /** Is it there for a person to see, as far as attributes and rules in the page say? */
 const isShown = (e) => {
-  for (let n = e; n; n = n.o$p ?? n.o$host) { if (n.o$t !== 1) { if (n.o$t === 9) return true; continue; } if ((saidOf(n, 'display') || displayOf(n)) === 'none' && !(n === e && n.o$q === 'body')) return false; }
+  for (let n = e; n; n = n.o$p ?? n.o$host) { if (n.o$t !== 1) { if (n.o$t === 9) return true; continue; } if (n.o$p && n.o$p.o$q === 'details' && n.o$p.o$u === HTML && !hasAttr(n.o$p, 'open') && parts(n.o$p, 'summary')[0] !== n) return false; if ((saidOf(n, 'display') || displayOf(n)) === 'none' && !(n === e && n.o$q === 'body')) return false; }
   return false;
 };
 /**
@@ -418,7 +424,7 @@ const tellView = () => {
   if (win.touch) haveTouch();
   for (const m of [...someQueries].map((r) => r.deref()).filter(Boolean)) { const now = m.matches; if (now !== m.o$was) { m.o$was = now; fire(m, 'change', { matches: now, media: m.o$q }, W.MediaQueryListEvent); } }
 };
-const getComputedStyle = function getComputedStyle(e, pseudo) { if (!(e instanceof Element)) throw new TypeError('the first argument is no Element'); return pseudo && /^::?(before|after)/.test(pseudo) ? makeStyle(null, new Map(), null) : makeStyle(null, new Map(), e); };
+const getComputedStyle = function getComputedStyle(e, pseudo) { if (!(e instanceof Element)) throw new TypeError('the first argument is no Element'); const p = pseudo ? /^::?(before|after)$|^::(marker)$/i.exec(str(pseudo)) : null; return p ? makeStyle(null, new Map(), e, p[2] ? 3 : lower(p[1]) === 'before' ? 1 : 2) : pseudo && /^::?(before|after)/.test(pseudo) ? makeStyle(null, new Map(), null) : makeStyle(null, new Map(), e); };
 const CSS = {
   escape(s) { need(arguments, 1, 'escape'); s = str(s); return s.replace(/[\0-\x2c\x2e\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f]|^\d|^-\d|^-$/g, (c) => c === '\0' ? '\ufffd' : /[\x01-\x1f\x7f]/.test(c) || /^\d$/.test(c) ? `\\${c.charCodeAt(0).toString(16)} ` : c.length === 2 ? `-\\${c.charCodeAt(1).toString(16)} ` : '\\' + c); },
   supports(a, b) { if (b !== undefined) return a.startsWith('--') || isProperty(lower(str(a))); const m = /^\(?\s*([\w-]+)\s*:/.exec(str(a)); if (m) return m[1].startsWith('--') || isProperty(lower(m[1])); const s = /^selector\((.*)\)$/.exec(str(a)); if (s) try { compile(s[1]); return true; } catch { return false; } return false; },

@@ -200,12 +200,14 @@ With `--for-scripts` the program has other tools: for scripts that use pages, no
 - `click` waits until the element is visible, stands still, is enabled and nothing lies over it; `type` until it can be edited. The limit is 30 s, or `time`. An error that begins with `late:` means that the time was up. One that begins with `never:` came earlier, as nothing went on in the page that could still have changed it.
 - `wait` waits for the state of an element, for a script that gives something true, or for a time.
 - `route` stops requests, answers them, or sends them changed, by patterns of addresses; with `ask` the script decides each one: the line `owl/decide` asks, and a line `owl/decide` with the same `n` answers.
-- `listen` gives requests, answers, whole bodies and what pages write to their console, as lines `owl/…` between the answers.
+- `listen` gives requests, answers, whole bodies and what pages write to their console, as lines `owl/…` between the answers. When more than 48 MB of them wait, further ones are dropped, and `owl/dropped` says how many and which.
 - `state` gives cookies and `localStorage`, and takes them, in the form of Playwright's `storageState`.
 - `pdf` has margins, other sizes and `@page`.
 - `script` with `on` gets the element as `e`, and runs in the frame that it stands in; with `many` it gets the list of all.
 - `upload` chooses files for a field. `request` sends a request without a page, with the cookies of the user.
 - `open` and `look` take `media` (`print` or `screen`), and for the next page on `language`, `zone` (the time zone) and `scripts`: with `false` the page's own scripts do not run. What stands in `noscript` is in the page then, but is not drawn.
+- `pdf` keeps on one sheet what `break-inside`, `break-before` and `break-after: avoid` hold together, and two lines at both ends of a text.
+- `live` is for a library that uses pages as it would use those of a browser (`library/door.mjs` of Owl Headless speaks the DevTools protocol on top of it). `tab` opens a tab for a `user` with cookies of its own and `forget` ends the user; in the tab `set` says what is wanted before a page begins, `view` its window, `open` starts a page and comes back at once, `run` lets pages work for up to 10 s, `ask` asks the page something, `picture` draws a part of it, and `clear` takes the cookies away. What happens comes as lines `owl/live`. Nothing waits until a page is at rest, elements are "in sight" only when they are, and `:hover` follows the mouse.
 
 Not there yet: headers and footers of a PDF, downloads, and setting the clock.
 

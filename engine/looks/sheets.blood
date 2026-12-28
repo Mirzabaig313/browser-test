@@ -25,5 +25,68 @@ pub fn Page.breaks(mut p: Page) -> (Vec<f32>, Vec<(f32, f32)>) needs { looks.let
         // A heading stays with the first line under it.
         if is_head { keeps.push((r.y0, r.y1 + 36.0)) } else if whole { keeps.push((r.y0, r.y1)) }
     }
+    p.joins(p.root, 0.0, 0, mut keeps)
     (forced, keeps)
+}
+
+/// Of the words of `break-before` and `break-after` those that want no new sheet: `avoid` and `avoid-page`.
+fn joins(v: u8) -> bool { v == 9 || v == 10 }
+
+/// What stays on one sheet inside of the box `b`, whose upper edge is at `down`: two lines at both ends of a text, and boxes that
+/// `break-before: avoid` or `break-after: avoid` holds together.
+fn Page.joins(p: Page, b: u32, down: f32, depth: u32, mut keeps: Vec<(f32, f32)>) {
+    if depth > 200 { return }
+    let c = p.boxes[b.to_u64()].first
+    // The one before, and how far down it is.
+    let (old, old_y) = (0u32, 0.0f32)
+    while c != 0 && keeps.len() < 200_000 {
+        let x = p.boxes[c.to_u64()]
+        let y = down + x.y
+        if x.kind == .Lines {
+            let (first, last) = (p.edge_of(c, y, false, 0), p.edge_of(c, y, true, 0))
+            if p.lines[x.data.to_u64()].rows.len() > 1 { keeps.push((y, first)); keeps.push((last, y + x.h)) }
+        } else if x.is_out { c = x.next; continue } else {
+            // Side by side is not one after the other.
+            if old != 0 && y + 0.5 >= old_y + p.boxes[old.to_u64()].h && (p.holds_on(old, true, 0) || p.holds_on(c, false, 0)) {
+                keeps.push((p.edge_of(old, old_y, true, 0), p.edge_of(c, y, false, 0)))
+            }
+            p.joins(c, y, depth + 1, mut keeps)
+        }
+        old = c
+        old_y = y
+        c = x.next
+    }
+}
+
+/// The first box in the flow of `b`, or the last one. 0: none.
+fn Page.end_box(p: Page, b: u32, last: bool) -> u32 {
+    let (c, out) = (p.boxes[b.to_u64()].first, 0u32)
+    while c != 0 { let x = p.boxes[c.to_u64()]; if !x.is_out { out = c; if !last { return c } }; c = x.next }
+    out
+}
+
+/// Whether a box wants to stay with the next one (`after`) or with the one before. What its last or its first child wants counts for it too.
+fn Page.holds_on(p: Page, b: u32, after: bool, depth: u32) -> bool {
+    let x = p.boxes[b.to_u64()]
+    if x.kind == .Lines || depth > 30 { return false }
+    let e = p.own_of(x.look)
+    if joins(if after { e.parts_after } else { e.parts_before }) { return true }
+    let c = p.end_box(b, after)
+    c != 0 && x.kind == .Block && p.holds_on(c, after, depth + 1)
+}
+
+/// How far down the first lines of a box go that stay together; `last`: where its last ones begin. `y`: its upper edge.
+fn Page.edge_of(p: Page, b: u32, y: f32, last: bool, depth: u32) -> f32 {
+    let x = p.boxes[b.to_u64()]
+    let whole = if last { y } else { y + x.h }
+    if x.kind == .Lines {
+        let k = x.data.to_u64()
+        let n = p.lines[k].rows.len()
+        if n < 4 { return whole }
+        return if last { y + p.lines[k].rows[n - 2].y } else { y + p.lines[k].rows[1].y + p.lines[k].rows[1].h }
+    }
+    if x.kind != .Block || depth > 30 { return whole }
+    let e = p.own_of(x.look)
+    let c = if e.stays == 1 || e.stays == 3 { 0 } else { p.end_box(b, last) }
+    if c == 0 { whole } else { p.edge_of(c, y + p.boxes[c.to_u64()].y, last, depth + 1) }
 }

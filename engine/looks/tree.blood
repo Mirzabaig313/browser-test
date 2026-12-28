@@ -295,6 +295,14 @@ pub fn Tree.set_state(mut t: Tree, n: u32, bits: u32) -> u32 {
     if old & SAID == 0 { PUBLIC } else { (old ^ bits) & PUBLIC }
 }
 
+/// Whether the mouse is over an element. This is no `set_state`: nothing else is said about it. True when that is new.
+pub fn Tree.set_over(mut t: Tree, n: u32, on: bool) -> bool {
+    let i = n.to_u64()
+    if t.nodes[i].kind != .Element || (t.nodes[i].state & HOVER != 0) == on { return false }
+    t.nodes[i].state = t.nodes[i].state ^ HOVER
+    true
+}
+
 // Shadow trees.
 
 /// Is there any shadow root in this process?

@@ -18,6 +18,8 @@ pub struct View {
     jpeg: Vec<looks.jpeg.Writer> = []
     /// JPEG is asked for, and not PNG.
     pub small: bool = false
+    /// How exact a JPEG is, from 1 to 100.
+    pub quality: u32 = looks.jpeg.QUALITY
     /// The row that is painted next.
     y: u64 = 0
     points: Vec<u32> = []
@@ -235,7 +237,8 @@ priv fn View.choose(mut v: View, whole: bool, part: u64, mark: u32, area: [f64; 
         let _ = v.w.now.set_scroll(n, x, y)
     }
     let _ = v.w.turn_to(looks.tree.PAGE)
-    if area[2] > 0.0 || area[3] > 0.0 {
+    let has_area = area[2] > 0.0 || area[3] > 0.0
+    if has_area && !whole {
         let (x0, y0) = (inside(area[0], w), inside(area[1], h))
         let (x1, y1) = (inside(area[0] + area[2], w), inside(area[1] + area[3], h))
         if x1 <= x0 || y1 <= y0 { fail owl.world.jsc.Refused { why: "nothing of that area is in the visible part, which is ${w}x$h: use full or item" } }
@@ -264,6 +267,17 @@ priv fn View.choose(mut v: View, whole: bool, part: u64, mark: u32, area: [f64; 
         while root != 0 && !v.w.now.t.is_element(root) { left -= 1; root = v.w.now.t.next[root.to_u64()] }
         let long = if root == 0 { 0.0 } else { v.w.now.scroll(root).h }
         if long > h.to_f64() { v.total = std.num.min(long.ceil(), 1.0e6).to_u64() }
+        if has_area {
+            // A piece of the whole page, which can be wider than the window, too.
+            let right = std.num.max(w, if root == 0 { 0u64 } else { std.f64.min(v.w.now.scroll(root).w.ceil(), 1.0e5).to_u64() })
+            let (x0, y0) = (inside(area[0], right), inside(area[1], v.total))
+            let (x1, y1) = (inside(area[0] + area[2], right), inside(area[1] + area[3], v.total))
+            if x1 <= x0 || y1 <= y0 { fail owl.world.jsc.Refused { why: "nothing of that area is on the page" } }
+            v.x = x0
+            v.top = y0
+            w = x1 - x0
+            v.total = y1 - y0
+        }
     }
     v.from = 0
     v.parts = 1
@@ -455,7 +469,7 @@ pub fn View.paint(mut v: View, rows: u64) -> u64 fails { owl.world.jsc.Refused }
     if v.paper_w > 0.0 { return v.print()? }
     let (w, h) = (v.d.l.w, v.d.l.h)
     if v.png.len() == 0 && v.jpeg.len() == 0 {
-        if v.small { if looks.jpeg.Writer.start(w, h) is .Some(f) { v.jpeg.push(f) } }
+        if v.small { if looks.jpeg.Writer.start_at(w, h, v.quality) is .Some(f) { v.jpeg.push(f) } }
         else if looks.png.Writer.start(w, h) is .Some(f) { v.png.push(f) }
         if v.png.len() == 0 && v.jpeg.len() == 0 { fail owl.world.jsc.Refused { why: "the picture has no size" } }
         v.d.l.finish()

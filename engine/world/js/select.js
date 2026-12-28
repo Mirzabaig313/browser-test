@@ -255,7 +255,7 @@ const SIMPLE = {
   'last-of-type': (e) => { for (let n = e.o$n; n; n = n.o$n) if (n.o$t === 1 && n.o$q === e.o$q && n.o$u === e.o$u) return false; return true; },
   'only-of-type': (e) => SIMPLE['first-of-type'](e) && SIMPLE['last-of-type'](e),
   link: isLink, 'any-link': isLink, visited: never, 'local-link': never,
-  hover: never, active: never, 'focus-visible': (e) => e === tally.focus, focus: (e) => e === tally.focus || (!!tally.focus && e.o$x?.shadow?.o$delegates && holdsAcross(e.o$x.shadow, tally.focus)), 'focus-within': (e) => !!tally.focus && holdsAcross(e, tally.focus),
+  hover: (e) => !win.touch && hand.moved && [...hand.docs.values()].some((x) => x.over.o$c && holdsAcross(e, x.over)), active: never, 'focus-visible': (e) => e === tally.focus && focusSeen(), focus: (e) => e === tally.focus || (!!tally.focus && e.o$x?.shadow?.o$delegates && holdsAcross(e.o$x.shadow, tally.focus)), 'focus-within': (e) => !!tally.focus && holdsAcross(e, tally.focus),
   target: (e) => { const h = e.o$d.o$view ? location.hash : ''; if (h.length < 2) return false; let k = h.slice(1); try { k = decodeURIComponent(k); } catch { /* As it is. */ } return attr(e, 'id') === k; }, 'target-within': (e) => { for (let n = e; n; n = after(n, e)) if (n.o$t === 1 && SIMPLE.target(n)) return true; return false; },
   checked: (e) => is(e, 'input') ? (e.type === 'checkbox' || e.type === 'radio') && isOn(e) : is(e, 'option') && isChosen(e),
   indeterminate: (e) => is(e, 'input') ? (e.type === 'checkbox' && !!e.indeterminate) || (e.type === 'radio' && !radios(e).some(isOn)) : is(e, 'progress') && !hasAttr(e, 'value'),

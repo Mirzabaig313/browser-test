@@ -140,7 +140,7 @@ const writeInto = (doc, s) => {
   if (doc.o$text === undefined) openAgain(doc);
   doc.o$text += s; if (closedUntil(doc.o$text) === doc.o$text.length && doc.o$text) { writeOut(doc); return; } if (!doc.o$due) { doc.o$due = true; if (doc.o$view) later(() => writeOut(doc)); else writeOut(doc); }
 };
-const openAgain = (doc) => { if (!doc.o$html) fail('InvalidStateError', 'this is no HTML'); if (doc === document && !parsed) return doc; if (doc.o$box) { stopBox(doc.o$box); if (/^about:/.test(doc.o$url)) doc.o$url = document.o$url; } doc.o$text = ''; doc.o$due = doc.o$begun = false; for (const c of childrenOf(doc)) remove(c); doc.o$e = null; flush(); return doc; };
+const openAgain = (doc) => { if (!doc.o$html) fail('InvalidStateError', 'this is no HTML'); if (doc === document && !parsed) return doc; if (doc.o$box) { stopBox(doc.o$box); if (/^about:/.test(doc.o$url)) doc.o$url = document.o$url; } doc.o$text = ''; doc.o$due = doc.o$begun = false; for (const c of childrenOf(doc)) remove(c); doc.o$e = null; flush(); if (live) live.opened(doc); return doc; };
 /** How much of a written text can be built now: up to where every element in it has its end. The rest waits for what follows. */
 const UNREAD = new Set('script style textarea title xmp iframe noembed noframes'.split(' '));
 const closedUntil = (s) => {
@@ -173,7 +173,7 @@ const writePart = (doc, text, body) => {
   const b = body ? new Builder(text, 'h:body', doc.o$quirks, doc.o$view, body, doc.o$view, true) : new Builder(text, null, false, doc.o$view, doc, doc.o$view, true); if (!body) doc.o$quirks = b.quirks;
   if (doc.o$view) { const at = builders.length; builders.push(b); buildOn(at); } else b.run();
 };
-const closeAgain = (doc) => { if (doc.o$text === undefined) return; if (doc.o$text && doc.o$begun && LATER.test(doc.o$text) && doc.body) { const t = doc.o$text; doc.o$text = ''; writePart(doc, t, doc.body); } if (doc.o$view) later(() => { doc.o$text = undefined; later(() => { if (kin) kin.loaded(); else fire(W, 'load'); }); }); else { doc.o$text = undefined; const b = doc.o$box; if (b) { holdLoad(b); b.done = false; b.built = true; later(() => { if (b.doc === doc) finishDoc(b); }); } } };
+const closeAgain = (doc) => { if (doc.o$text === undefined) return; if (doc.o$text && doc.o$begun && LATER.test(doc.o$text) && doc.body) { const t = doc.o$text; doc.o$text = ''; writePart(doc, t, doc.body); } if (doc.o$view) later(() => { doc.o$text = undefined; if (live) live.state('dom', doc); const end = () => { if (kin) kin.loaded(); else { fire(W, 'load'); if (live) live.state('load', doc); } }; if (live && !kin) live.waits.push(end); else later(end); }); else { doc.o$text = undefined; const b = doc.o$box; if (b) { holdLoad(b); b.done = false; b.built = true; later(() => { if (b.doc === doc) finishDoc(b); }); } } };
 
 // ---- From the first element to `load`
 
@@ -224,9 +224,9 @@ const xmlScripts = [], runXml = () => { const e = xmlScripts.shift(); if (!e) { 
 const runDeferred = () => {
   const s = deferred[0];
   if (s) { if (s.module) { deferred.shift(); runModule(s, () => later(runDeferred)); } else when(s.f, () => later(() => { deferred.shift(); heldOn(() => runFile(s), runDeferred); later(runDeferred); })); return; }
-  if (contentLoaded) return; contentLoaded = true; moments.ready = now(); fire(document, 'DOMContentLoaded', { bubbles: true }); later(tryLoad);
+  if (contentLoaded) return; contentLoaded = true; moments.ready = now(); fire(document, 'DOMContentLoaded', { bubbles: true }); if (live) live.state('dom', document); later(tryLoad);
 };
-const tryLoad = () => { if (didLoad || !contentLoaded || (holding > 0 && !onlyOthers()) || blocked || builders.length) return; didLoad = true; moments.load = now(); autoFocus(); followMeta(); if (kin) { kin.loaded(); later(() => fireAs(G, document, 'pageshow', { persisted: false }, PageTransitionEvent)); return; } document.o$ready = 'complete'; fire(document, 'readystatechange'); fireAs(W, document, 'load'); later(() => fireAs(W, document, 'pageshow', { persisted: false }, PageTransitionEvent)); };
+const tryLoad = () => { if (didLoad || !contentLoaded || (holding > 0 && !onlyOthers()) || blocked || builders.length) return; didLoad = true; moments.load = now(); autoFocus(); followMeta(); if (kin) { kin.loaded(); later(() => fireAs(G, document, 'pageshow', { persisted: false }, PageTransitionEvent)); return; } document.o$ready = 'complete'; fire(document, 'readystatechange'); fireAs(W, document, 'load'); if (live) live.state('load', document); later(() => fireAs(W, document, 'pageshow', { persisted: false }, PageTransitionEvent)); };
 
 // ---- When is a page finished? When nothing is on its way, no timer is due soon, and what still moves changes nothing.
 
@@ -284,7 +284,7 @@ const waitsFor = () => {
 };
 /** `load` waits for scripts of others no longer than half a second when the page has its text. They still run when they come. */
 const onlyOthers = () => {
-  if (!contentLoaded || blocked || builders.length || textSize < 500) return false; const t = native.now(); if (t - Math.max(moments.ready, textAt) < 500) return false;
+  if (live || !contentLoaded || blocked || builders.length || textSize < 500) return false; const t = native.now(); if (t - Math.max(moments.ready, textAt) < 500) return false;
   let n = 0; for (const r of running.values()) { if (r.aside) continue; if (worth(r) > 1000) return false; n++; } return n > 0;
 };
 /** Scripts can work on for many seconds after the text is there: advertisements, measuring. What waits then stands still like the page, until the agent does something. */
@@ -300,8 +300,8 @@ let given = null, asks = 0, more_ = 0;
 const MOST_ASKS = 20;
 const moreAsked = () => { if (more_ > 0) say({ do: 'ask', kind: 'more', count: more_ }); more_ = asks = 0; };
 /** `alert`, `confirm` and `prompt`: nobody waits. `null` without an answer. */
-const askAgent = (kind, text) => {
-  if (kin) return kin.askAgent(kind, text); let a = null; if (kind !== 'alert') { a = given; given = null; }
+const askAgent = (kind, text, usual = '') => {
+  if (live) return live.dialog(kind, text, usual); if (kin) return kin.askAgent(kind, text); let a = null; if (kind !== 'alert') { a = given; given = null; }
   if (asks++ < MOST_ASKS) say({ do: 'ask', kind, text: cut(text, 500), yes: a !== null && lower(strip(a)) !== 'no' }); else more_++;
   return a;
 };
@@ -398,14 +398,14 @@ const finish = () => {
   say({ do: 'calm', stats: { nodes, requests, errors: faults.length, first_errors: faults.slice(0, 5), ahead_ms: Math.round(skew), loaded_ms: Math.round(moments.load) } });
   return -1;
 };
-owl.step = () => step();
+owl.step = () => (live ? live.step() : step());
 /** A script of the agent that comes before those of the page. No policy holds it. */
 let firstCode = '';
 const runFirst = (code) => { try { native.run(code, 'owl:first', 1, document.o$base(), false); } catch (e) { report(e); } };
 /** The task in which our own code failed because the page had changed the language: it has another turn. */
 let broken = null;
 { const { heal } = owl; owl.heal = (from) => { heal(from); if (broken) { tasks.unshift(broken); broken = null; } }; }
-owl.rejected = (promise, reason) => { later(() => { const e = trust(new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true })); if (dispatch(G, e)) { let m; try { m = show(reason); } catch { m = 'something'; } log('uncaught', `a promise was refused: ${m}${reason?.stack ? '\n' + String(reason.stack).split('\n').slice(0, 5).join('\n') : ''}`); } }); };
+owl.rejected = (promise, reason) => { later(() => { const e = trust(new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true })); if (dispatch(G, e)) { if (live) live.fault(reason, document.o$live); let m; try { m = show(reason); } catch { m = 'something'; } log('uncaught', `a promise was refused: ${m}${reason?.stack ? '\n' + String(reason.stack).split('\n').slice(0, 5).join('\n') : ''}`); } }); };
 /** Everything on the stack was ended with the script, ours too, and no `finally` has run: what was in the middle of its work goes on from here. */
 const goesOn = () => {
   const next = rest; rest = null; currentScript = null; if (written && writer) builders.splice(floor, 0, writtenBy(writer, written)); written = ''; writing = fromFile = false; writer = null; floor = deepWrites = 0;
@@ -415,7 +415,7 @@ const goesOn = () => {
 owl.stopped = () => { if (tasks.length > 10000) tasks.length = 0; faults.push('a script ran too long and was ended'); goesOn(); if (clan !== null) for (const w of clan.all) if (w !== clan.main) w.goesOn(); };
 owl.open = (head, start, encoding, type) => {
   atBegin = Object.getOwnPropertyNames(W).length;
-  origin0 = realNow() - native.now(); let text = null; const j = parseJson(head); agentName = j.agent; win.set(j.view); if (j.view?.language) speak(win.language = j.view.language); win.plain = j.view?.plain === true; if (win.touch) haveTouch(); owl.no3d = j.no_3d === true; firstCode = j.first ?? ''; if (firstCode) later(() => runFirst(firstCode)); for (const x of j.refused ?? []) refused.add(x); jumps = j.jump !== false; document.o$since = sinceOf(j.head); if (j.meta) native.tLoud('meta'); for (const [t, r] of rulesIn(j.head)) addRules(document, t, r, true); cookies = j.cookies ?? ''; loadStores(j.store);
+  origin0 = realNow() - native.now(); let text = null; const j = parseJson(head); agentName = j.agent; win.set(j.view); if (j.view?.language) speak(win.language = j.view.language); win.plain = j.view?.plain === true; if (win.touch) haveTouch(); owl.no3d = j.no_3d === true; firstCode = j.first ?? ''; if (j.live) { live = withLive(j.live); firstCode = live.binds.length || live.firsts.length ? 'live' : ''; later(firstLive); } else if (firstCode) later(() => runFirst(firstCode)); for (const x of j.refused ?? []) refused.add(x); jumps = j.jump !== false; document.o$since = sinceOf(j.head); if (j.meta) native.tLoud('meta'); for (const [t, r] of rulesIn(j.head)) addRules(document, t, r, true); cookies = j.cookies ?? ''; loadStores(j.store);
   document.o$url = places[0].url = j.url; document.o$set = encoding; document.o$referrer = j.referrer ?? ''; document.o$ready = 'loading'; W.origin = location.origin; const secure = /^https:/.test(j.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname); define(W, 'isSecureContext', { get: () => secure, set: undefined, enumerable: true, configurable: true });
   const kind = lower(type).split(';')[0].trim(); wake(); acted = false;
   if (/^(text|application)\/xml$|\+xml$/.test(kind)) { document.o$html = false; document.o$kind = kind; try { parseXml(native.pageText(), document); } catch (e) { if (!e.xml) throw e; log('error', e.message); } for (const e of allElements(document, (e) => e.o$q === 'script' && (e.o$u === HTML || e.o$u === SVG))) { const x = more(e); x.started = false; x.parser = true; xmlScripts.push(e); } later(runXml); return; }

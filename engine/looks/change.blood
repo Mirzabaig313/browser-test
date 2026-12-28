@@ -126,6 +126,12 @@ pub fn Page.set_state(mut p: Page, n: u32, bits: u32) {
     if how != 0 { p.touch_as(n, how) }
 }
 
+/// The mouse has come to an element, or left it.
+pub fn Page.set_over(mut p: Page, n: u32, on: bool) {
+    if !p.t.set_over(n, on) { return }
+    for b in 0u32..32 { if looks.tree.HOVER == 1 << b { let how = p.s.sheets.sels.state_touches[b.to_u64()]; if how != 0 { p.touch_as(n, how) } } }
+}
+
 /// Makes a shadow root in an element; `by_hand`: scripts say with `set_slotted` what stands in its slots. 0: it cannot have one.
 pub fn Page.add_shadow(mut p: Page, host: u32, by_hand: bool) -> u32 {
     let root = p.t.add_shadow(host, by_hand)

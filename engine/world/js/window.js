@@ -6,7 +6,7 @@ const placeOf = () => native.url(document.o$url);
 /** The document whose place a `Location` is: that of the page, or of a frame. */
 const placed = (l) => { const b = l.o$box; if (b === undefined) return document; if (b.shut) fail('SecurityError', 'a frame of another website does not show where it is'); return b.doc; };
 const lead = (l, u, how) => { if (l.o$box === undefined) goTo(u, undefined, how); else goBox(l.o$box, u, undefined, how); };
-const setPlace = (url) => { document.o$url = url; touch(); if (!kin) say({ do: 'place', url }); };
+const setPlace = (url) => { document.o$url = url; touch(); if (live) live.inside(document); if (!kin) say({ do: 'place', url }); };
 /** Follows an address: inside of the page, a script, or away. */
 const goTo = (url, post, how) => {
   if (kin) { goBox(kin.box, url, post, how); return; }
@@ -23,8 +23,10 @@ const goTo = (url, post, how) => {
 };
 /** A window of its own, which the keeper opens as a tab. As in a browser, only what a person did leads to one: here the agent, once for each time it acts. */
 const newWindow = (url) => {
+  if (live && /^about:blank$/i.test(url)) { live.window(url); return; }
   if (/^javascript:/i.test(url) && tally.policed && refusesText(document, 'script-src-elem', url, null, true)) return;
   if (!/^https?:/i.test(url)) { log('info', `the engine does not open ${url.slice(0, 100)}`); return; }
+  if (live) { live.window(url); return; }
   if (!mayOpen()) { log('warn', `the page wanted to open a window by itself, which is not done: ${url.slice(0, 200)}`); return; }
   say({ do: 'move', url, new: true });
 };
@@ -76,11 +78,25 @@ const loadStores = (s) => { if (!s) return; const d = parseJson(s); for (const [
 
 // ---- Who this is. Honest: a page that asks is told, and what is not there is missing.
 
+/** Is there a network? When did a script outside last ask as if by hand? */
+let onLine = true, handAt = -Infinity;
+class UserActivation { constructor() { illegal(); } get isActive() { return handAt > native.now() - 5000 || acted && native.now() - actedAt < 5000; } get hasBeenActive() { return acted || handAt > 0; } }
+expose(UserActivation);
+/** Nobody is there who could allow something. */
+class PermissionStatus extends EventTarget { constructor() { illegal(); } get name() { return this.o$n; } get state() { return 'denied'; } }
+expose(PermissionStatus); handlers(PermissionStatus.prototype, ['change']);
+class Permissions {
+  constructor() { illegal(); }
+  query(d) { if (!isObject(d) || d.name === undefined) return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': a name is needed")); const p = bare(PermissionStatus); p.o$e = null; p.o$n = str(d.name); return Promise.resolve(p); }
+}
+expose(Permissions);
 class Navigator {
   constructor() { illegal(); }
   get userAgent() { return agentName; } get appCodeName() { return 'Mozilla'; } get appName() { return 'Netscape'; } get appVersion() { return agentName; } get product() { return 'Gecko'; } get productSub() { return '20030107'; } get vendor() { return ''; } get vendorSub() { return ''; } get platform() { return ''; }
-  get language() { return languages[0]; } get languages() { return languages; } get onLine() { return true; } get cookieEnabled() { return true; } get hardwareConcurrency() { return 1; } get maxTouchPoints() { return win.touch ? 5 : 0; } get webdriver() { return true; } get pdfViewerEnabled() { return false; } get doNotTrack() { return null; } get plugins() { return none; } get mimeTypes() { return none; }
+  get language() { return languages[0]; } get languages() { return languages; } get onLine() { return onLine; } get cookieEnabled() { return true; } get hardwareConcurrency() { return 1; } get maxTouchPoints() { return win.touch ? 5 : 0; } get webdriver() { return true; } get pdfViewerEnabled() { return false; } get doNotTrack() { return null; } get plugins() { return none; } get mimeTypes() { return none; }
   javaEnabled() { return false; }
+  get permissions() { return this.o$may ??= bare(Permissions); }
+  get userActivation() { return this.o$active ??= Object.create(UserActivation.prototype); }
   // No gamepad is there, and none can come.
   getGamepads() { return []; }
   sendBeacon(url, data) { need(arguments, 1, 'sendBeacon'); const u = join(usv(url), document.o$base()); if (!u || !/^https?:/.test(u)) throw new TypeError(`"${url}" is no address`); const b = data === undefined || data === null ? null : bodyFrom(data); const id = send({ url: u, method: 'POST', mode: 'no-cors', keep: true, credentials: 'include', head: b?.type ? [['content-type', b.type]] : [] }, b?.bytes, () => {}); running.get(id).aside = true; return true; }
@@ -121,10 +137,23 @@ const isFarLink = (e) => {
   return !firstLinks.has(e) && rootOf(e) === document && (join(attr(e, 'href') ?? '', document.o$base()) ?? '').startsWith(location.origin + '/');
 };
 class IntersectionObserver {
-  constructor(f, o) { need(arguments, 1, 'IntersectionObserver'); this.o$f = callable(f, 'the first argument'); const t = [o?.threshold ?? 0].flat().map(Number); if (t.some((x) => !(x >= 0 && x <= 1))) throw new RangeError('threshold lies between 0 and 1'); this.o$t = t.sort(); this.o$m = str(o?.rootMargin ?? '0px 0px 0px 0px'); this.o$root = o?.root ?? null; this.o$on = new Map(); this.o$list = []; }
+  constructor(f, o) { need(arguments, 1, 'IntersectionObserver'); this.o$f = callable(f, 'the first argument'); const t = [o?.threshold ?? 0].flat().map(Number); if (t.some((x) => !(x >= 0 && x <= 1))) throw new RangeError('threshold lies between 0 and 1'); this.o$t = t.sort((a, b) => a - b); this.o$m = str(o?.rootMargin ?? '0px 0px 0px 0px'); this.o$root = o?.root ?? null; this.o$on = new Map(); this.o$list = []; }
   get root() { return this.o$root; } get rootMargin() { return this.o$m; } get thresholds() { return this.o$t; }
   observe(e) { if (!(e instanceof Element)) throw new TypeError('no Element'); if (this.o$on.has(e)) return; this.o$on.set(e, null); seeing.add(this); lookedAt = -1; } unobserve(e) { this.o$on.delete(e); if (!this.o$on.size) seeing.delete(this); } disconnect() { this.o$on.clear(); this.o$list = []; seeing.delete(this); } takeRecords() { const l = this.o$list; this.o$list = []; return l; }
-  o$look() { for (const [e, old] of this.o$on) { const [w, h] = box(e), far = isFarLink(e), on = w > 0 && h > 0 && !far; if (old === on) continue; this.o$on.set(e, on); const r = new DOMRect(0, far ? 2 * win.h : 0, w, h), x = bare(IntersectionObserverEntry); x.o$r = { time: now(), target: e, isIntersecting: on, isVisible: false, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : new DOMRect(), rootBounds: this.o$root ? null : new DOMRect(0, 0, win.w, win.h) }; this.o$list.push(x); } }
+  /** For a script that uses the page as a browser an element is seen when it is, not when a reader might want what is in it. */
+  o$see() {
+    const top = this.o$root instanceof Element ? frameOf(this.o$root) : new DOMRect(0, 0, ...windowSize(document)), m = this.o$m.trim().split(/\s+/).map((x, i) => { const n = parseFloat(x) || 0; return x.endsWith('%') ? n * (i % 2 ? top.width : top.height) / 100 : n; }), [a, b = a, c = a, d = b] = m;
+    const root = new DOMRect(top.x - d, top.y - a, top.width + b + d, top.height + a + c);
+    for (const [e, old] of this.o$on) {
+      const r = frameOf(e); let [x0, y0, x1, y1] = [r.left, r.top, r.right, r.bottom], here = e.o$c && isLaid(e);
+      const cut = (q) => { x0 = Math.max(x0, q.left); y0 = Math.max(y0, q.top); x1 = Math.min(x1, q.right); y1 = Math.min(y1, q.bottom); };
+      for (let p = holderOf(e); here && p && p.o$t === 1 && p !== this.o$root && p !== document.documentElement && p !== document.body; p = holderOf(p)) if ((styleNow(p, 'overflow-x') || 'visible') !== 'visible' || (styleNow(p, 'overflow-y') || 'visible') !== 'visible') cut(frameOf(p));
+      cut(root); here &&= x1 >= x0 && y1 >= y0; const all = r.width * r.height, part = !here ? 0 : all > 0 ? Math.min(1, (x1 - x0) * (y1 - y0) / all) : 1, step = here ? 1 + this.o$t.filter((t) => t > 0 && part >= t).length : 0, on = here && (this.o$t[0] === 0 || part >= this.o$t[0]);
+      const said = on ? step : 0; if (old === said) continue; this.o$on.set(e, said); const x = bare(IntersectionObserverEntry);
+      x.o$r = { time: now(), target: e, isIntersecting: on, isVisible: false, intersectionRatio: part, boundingClientRect: r, intersectionRect: here ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect(), rootBounds: root }; this.o$list.push(x);
+    }
+  }
+  o$look() { if (document.o$live !== undefined && isMeasured()) { this.o$see(); return; } for (const [e, old] of this.o$on) { const [w, h] = box(e), far = isFarLink(e), on = w > 0 && h > 0 && !far; if (old === on) continue; this.o$on.set(e, on); const r = new DOMRect(0, far ? 2 * win.h : 0, w, h), x = bare(IntersectionObserverEntry); x.o$r = { time: now(), target: e, isIntersecting: on, isVisible: false, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : new DOMRect(), rootBounds: this.o$root ? null : new DOMRect(0, 0, win.w, win.h) }; this.o$list.push(x); } }
 }
 class ResizeObserver {
   constructor(f) { need(arguments, 1, 'ResizeObserver'); this.o$f = callable(f, 'the first argument'); this.o$on = new Map(); this.o$list = []; }
@@ -148,7 +177,7 @@ class Window extends EventTarget { constructor() { illegal(); } }
  * change this, so each name lies on the window itself, made when its first element comes and gone when a script takes the name.
  */
 const usedNames = new Set();
-const namedInWindow = (k) => { const f = numbered > 0 && boxNamed(document, k); if (f) return viewOf(f); const e = byId(document, k); return e ? e : allElements(document, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0]; };
+const namedInWindow = (k) => { const f = numbered > 0 && boxNamed(document, k); if (f) return viewOf(f); const e = byId(document, k); return e ?? allElements(document, (e) => attr(e, 'name') === k && is(e, 'embed', 'form', 'img', 'object'), withAttr('name'))[0]; };
 nameThe = (k) => { if (k === '' || k in W) return; usedNames.add(k); define(W, k, { get: () => namedInWindow(k), set(v) { usedNames.delete(k); define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }, configurable: true }); };
 forgetName = (k) => { if (usedNames.has(k) && !(namesGiven.has(k) && namedInWindow(k))) { usedNames.delete(k); const d = Object.getOwnPropertyDescriptor(W, k); if (d?.get) delete W[k]; } };
 expose(Window);
@@ -168,7 +197,21 @@ define(W, 'top', { get: kin ? () => kin.box.gone ? null : kin.top : () => W, enu
 const loose = (all) => { for (const k of Object.keys(all)) define(W, k, { value: all[k], writable: true, enumerable: true, configurable: true }); };
 /** What only the browser says: `var history = []` changes nothing, as in all browsers. */
 const told_ = (all) => { for (const k of Object.keys(all)) define(W, k, { get: () => all[k], set: undefined, enumerable: true, configurable: true }); };
-told_({ frameElement: null, closed: false, history, navigator, crypto, localStorage, sessionStorage, customElements: customRegistry, isSecureContext: false, crossOriginIsolated: false, originAgentCluster: false });
+/** The part of the page that is seen. Nobody makes it larger with two fingers. */
+class VisualViewport extends EventTarget {
+  constructor() { illegal(); }
+  get offsetLeft() { return 0; } get offsetTop() { return 0; } get pageLeft() { return W.scrollX; } get pageTop() { return W.scrollY; } get width() { return document.documentElement?.clientWidth || W.innerWidth; } get height() { return document.documentElement?.clientHeight || W.innerHeight; } get scale() { return 1; }
+}
+expose(VisualViewport); handlers(VisualViewport.prototype, ['resize', 'scroll', 'scrollend']);
+const visualViewport = bare(VisualViewport); visualViewport.o$e = null;
+/** Nobody would see a note, so none may be shown. */
+class Notification extends EventTarget {
+  constructor(title) { super(); need(arguments, 1, 'Notification'); this.title = str(title); later(() => fire(this, 'error')); }
+  static get permission() { return 'denied'; } static get maxActions() { return 0; } static requestPermission(f) { if (typeof f === 'function') later(() => f('denied')); return Promise.resolve('denied'); }
+  close() {}
+}
+expose(Notification); handlers(Notification.prototype, ['click', 'show', 'error', 'close']);
+told_({ visualViewport, frameElement: null, closed: false, history, navigator, crypto, localStorage, sessionStorage, customElements: customRegistry, isSecureContext: false, crossOriginIsolated: false, originAgentCluster: false });
 /** These two turn everything into text, also what `var name = 5` gives them. */
 for (const k of ['name', 'status']) { let text = ''; define(W, k, { get: () => text, set(v) { text = str(v); }, enumerable: true, configurable: true }); }
 loose({
@@ -177,8 +220,8 @@ loose({
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, queueMicrotask, structuredClone, fetch, atob, btoa, reportError(e) { need(arguments, 1, 'reportError'); report(e); },
   // Nobody is asked, and no second window opens.
   scroll(...a) { rootOfScroll()?.scrollTo(...a); }, scrollTo(...a) { rootOfScroll()?.scrollTo(...a); }, scrollBy(...a) { rootOfScroll()?.scrollBy(...a); }, focus() {}, blur() {}, stop() { haltAll(); }, close() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {}, captureEvents() {}, releaseEvents() {},
-  alert(s) { askAgent('alert', s === undefined ? '' : str(s)); }, confirm(s) { const a = askAgent('confirm', s === undefined ? '' : str(s)); return a !== null && lower(strip(a)) !== 'no'; }, prompt(s) { return askAgent('prompt', s === undefined ? '' : str(s)); }, find() { return false; }, getSelection() { return selection; },
-  open(url, name) { const to = numbered > 0 && name !== undefined ? targetOf(document, str(name)) : null; if (url === undefined || str(url) === '') return viewOf(to); const u = join(usv(url), document.o$base()); if (!u) fail('SyntaxError', `"${url}" is no address`); if (to) { goBox(to, u); return viewOf(to); } later(() => leadTo(document, name === undefined ? '_blank' : str(name) || '_blank', u, undefined, undefined, true)); return null; },
+  alert(s) { askAgent('alert', s === undefined ? '' : str(s)); }, confirm(s) { const a = askAgent('confirm', s === undefined ? '' : str(s)); return a !== null && lower(strip(a)) !== 'no'; }, prompt(s, usual) { return askAgent('prompt', s === undefined ? '' : str(s), usual === undefined ? '' : str(usual)); }, find() { return false; }, getSelection() { return selection; },
+  open(url, name) { const to = numbered > 0 && name !== undefined ? targetOf(document, str(name)) : null; if (url === undefined || str(url) === '') { if (to) return viewOf(to); if (live) newWindow('about:blank'); return null; } const u = join(usv(url), document.o$base()); if (!u) fail('SyntaxError', `"${url}" is no address`); if (to) { goBox(to, u); return viewOf(to); } later(() => leadTo(document, name === undefined ? '_blank' : str(name) || '_blank', u, undefined, undefined, true)); return null; },
   postMessage(x, to, list) { need(arguments, 1, 'postMessage'); const o = isObject(to) ? to : { targetOrigin: to, transfer: list }, where = o.targetOrigin ?? '/'; const m = pack(x, o.transfer); if (where !== '*' && where !== '/') { const u = native.url(str(where)); if (!u) fail('SyntaxError', `"${where}" is no address`); if (u[10] !== location.origin) return; } const source = tally.me ?? (kin ? kin.top : W); later(() => deliver(G, m, { origin: location.origin, source })); },
 });
 for (const [k, i] of [['scrollX', 0], ['pageXOffset', 0], ['scrollY', 1], ['pageYOffset', 1]]) define(W, k, { get: () => { const e = rootOfScroll(); return e ? scrollOf(e)[i] : 0; }, set(v) { define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });

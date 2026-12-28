@@ -27,7 +27,8 @@ pub const TOOLS: str = r##"{"tools":[
 {"name":"tabs","description":"Lists the tabs.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"close","description":"Closes the tab.","inputSchema":{"type":"object","properties":{},"required":[]}},
 {"name":"look","description":"Shows the tab in another way.","inputSchema":{"type":"object","properties":{"view":{"type":"string"},"dark":{"type":"boolean"},"still":{"type":"boolean"},"media":{"type":"string","description":"print or screen; empty: as usual"},"language":{"type":"string","description":"Such as de-DE, from the next page on"},"zone":{"type":"string","description":"Time zone, such as Europe/Berlin, from the next page on"},"scripts":{"type":"boolean","description":"false: the page's own do not run, from the next page on"}},"required":[]}},
-{"name":"back","description":"Goes back to the page before this one.","inputSchema":{"type":"object","properties":{},"required":[]}}]}"##
+{"name":"back","description":"Goes back to the page before this one.","inputSchema":{"type":"object","properties":{},"required":[]}},
+{"name":"live","description":"For a library that uses pages over a long time, as the one of a browser does: nothing waits until a page is at rest, and what happens comes as lines owl/live. The library of Owl Headless uses it, and README.md describes it.","inputSchema":{"type":"object","properties":{"do":{"type":"string","description":"tab, forget, set, clear, view, open, run, ask or picture"},"with":{"type":"object"}},"required":["do"]}}]}"##
 
 const USUAL: u64 = 30_000
 const LONGEST: u64 = 600_000
@@ -196,9 +197,67 @@ fn work(mut k: owl.keeper.Keeper, tab: u64, name: str, a: Option<std.json.Cursor
     "${state(mut k, tab, false)?}}"
 }
 
+/// What `live` does in its tab. Gives JSON.
+fn live(mut k: owl.keeper.Keeper, what: str, a: Option<std.json.Cursor>, usual: owl.keeper.view.View, from: Option<owl.keeper.Window>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
+    match what {
+        "set" => { k.stay_live(fields_of(a, "setup")?); "{\"agent\":${std.json.encode(k.agent())}}" }
+        "clear" => { k.clear_cookies(); "{}" }
+        "view" => {
+            let v = owl.keeper.program.look_of(a, k.view, usual)? ?? k.view.clone()
+            v.w = between(number(a, "w"), 10_000, v.w)
+            v.h = between(number(a, "h"), 10_000, v.h)
+            v.scale = part_of(a, "scale", 4.0, v.scale)
+            if a is .Some(c) && (c.opt_bool("touch") catch { _ => .None }) is .Some(x) { v.touch = x }
+            k.look_live(v)?
+            "{}"
+        }
+        "open" => "{\"load\":${k.visit(owl.keeper.program.need(a, "url")?, from)?}}"
+        "run" => { k.run(std.num.min(number(a, "ms") ?? 0, 10_000))?; "{}" }
+        "ask" => k.ask_live("\"do\":\"live\",${fields_of(a, "ask")?}", std.num.min(number(a, "time") ?? 0, LONGEST))?
+        "picture" => {
+            let area = owl.keeper.program.area_of(owl.keeper.program.need(a, "area")?)?
+            let p = k.picture(owl.keeper.Show { full: owl.keeper.program.flag(a, "whole"), area: .Some(area), jpeg: owl.keeper.program.flag(a, "jpeg"), quality: std.num.min(number(a, "quality") ?? 0, 100), dense: part_of(a, "scale", 4.0, 0.0) })?
+            "{\"w\":${p.w},\"h\":${p.h},\"base64\":\"${std.enc.base64_str(p.png, .Standard)}\"}"
+        }
+        _ => fail wrong("do: use tab, forget, set, clear, view, open, run, ask or picture")
+    }
+}
+/// A number from 1 on that need not be whole.
+fn part_of(a: Option<std.json.Cursor>, key: str, most: f64, old: f64) -> f64 {
+    let .Some(c) = a else { return old }
+    let .Some(o) = (c.get_field(key) catch { _ => .None }) else { return old }
+    let x = std.num.parse_f64(std.text.from_utf8_lossy(o.raw() catch { _ => return old })) catch { _ => return old }
+    if x >= 1.0 && x <= most { x } else { old }
+}
+fn between(n: Option<u64>, most: u64, old: u64) -> u64 { if n is .Some(x) && x >= 1 && x <= most { x } else { old } }
+/// The fields of an object, as they were written, without the brackets around them.
+fn fields_of(a: Option<std.json.Cursor>, key: str) -> str fails { owl.keeper.Failed } {
+    let .Some(c) = a else { fail wrong("$key is missing") }
+    let .Some(o) = (c.get_field(key) catch { _ => .None }) else { fail wrong("$key is missing") }
+    let t = std.text.from_utf8_lossy(o.raw() catch { _ => fail wrong("$key cannot be read") }).trim().clone()
+    if !t.starts_with("{") || !t.ends_with("}") || t.len() < 2 { fail wrong("$key: an object is needed") }
+    t[1..t.len() - 1].trim().clone()
+}
+
 /// One call. Gives the content of its answer.
 pub fn call(mut d: owl.keeper.tabs.Desk, name: str, a: Option<std.json.Cursor>) -> str needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { owl.keeper.Failed } {
     if number(a, "tab") is .Some(id) { if d.turn_to(id)? is .Some(_) { fail wrong("the page of this tab has ended: open its address again") } }
+    if name == "live" {
+        let with: Option<std.json.Cursor> = if a is .Some(c) { c.get_field("with") catch { _ => .None } } else { .None }
+        let what = text(a, "do")
+        if what == "tab" { return owl.keeper.program.as_content("{\"tab\":${d.live_tab(text(with, "user"))?}}") }
+        if what == "forget" { d.forget_user(text(with, "user")); return owl.keeper.program.as_content("{}") }
+        let i = d.now
+        if !d.tabs[i].k.is_live() { fail wrong("this tab was not opened by live") }
+        let from: Option<owl.keeper.Window> = .None
+        if number(with, "from") is .Some(id) { for t in d.tabs { if t.number() == id { from = t.k.here() } } }
+        let usual = d.usual()
+        d.enter()
+        let went = try live(mut d.tabs[i].k, what, with, usual, from)
+        d.leave()
+        let _ = d.told()
+        return owl.keeper.program.as_content(went?)
+    }
     match name {
         "tabs" => {
             let out: Vec<str> = []

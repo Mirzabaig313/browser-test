@@ -303,7 +303,7 @@ const notClosed = (doc) => { if (doc.o$x?.closed) fail('InvalidStateError', 'the
 const importReg = (o, doc) => { const r = givenReg(o, doc); if (r === null) throw new TypeError('customElementRegistry is no registry'); return tally.registries ? r ?? registryAt(doc) : undefined; };
 class Document extends Node {
   constructor() { const d = makeDocument(false, 'application/xml', undefined, docMaker); return d; }
-  get nodeName() { return '#document'; }
+  get o$nm() { return '#document'; }
   get URL() { return this.o$url; }
   get documentURI() { return this.o$url; }
   get compatMode() { return this.o$quirks ? 'BackCompat' : 'CSS1Compat'; }

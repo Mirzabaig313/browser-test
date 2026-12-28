@@ -1091,7 +1091,7 @@ fn Selectors.holds(s: Selectors, p: Part, t: looks.tree.Tree, n: u32, anchor: u3
             while at != 0 { left -= 1; if t.value(at, looks.word.DIR) is .Some(v) { return looks.atoms.alike(v, "rtl") == (p.name == 1) }; at = t.parent[at.to_u64()] }
             p.name == 0
         }
-        .State => if t.is_said(n) { let x = t.state(n); x & p.name == p.name && x & p.value == 0 } else { p.loose }
+        .State => if p.name == looks.tree.HOVER { t.state(n) & p.name != 0 } else if t.is_said(n) { let x = t.state(n); x & p.name == p.name && x & p.value == 0 } else { p.loose }
         .Scope => if q.scope == 0 { t.nodes[t.parent[n.to_u64()].to_u64()].kind == .Page } else { n == q.scope }
         .HostSelf | .HostIn => {
             if n != q.host || q.host == 0 { return false }

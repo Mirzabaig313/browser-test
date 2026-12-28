@@ -41,15 +41,6 @@ class HTMLElement extends Element {
   }
 }
 class SVGElement extends Element { get ownerSVGElement() { for (let n = this.o$p; n?.o$t === 1; n = n.o$p) if (n.o$u === SVG && n.o$q === 'svg') return n; return null; } get viewportElement() { return this.ownerSVGElement; } get className() { const e = this; return { get baseVal() { return attr(e, 'class') ?? ''; }, set baseVal(v) { setAttr(e, 'class', str(v)); }, get animVal() { return attr(e, 'class') ?? ''; } }; } get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
-/** What `Gauge.ask` gives as a way. Its class is made with the first one, as `DOMMatrix` comes with what draws: a way that cannot be turned around throws. */
-let Way = null;
-const wayFor = (...a) => {
-  if (Way === null) { Way = class SVGMatrix extends DOMMatrix { inverse() { if (!(this.a * this.d - this.b * this.c)) fail('InvalidStateError', 'this matrix cannot be turned around'); return super.inverse(); } }; define(Way.prototype, Symbol.toStringTag, { value: 'SVGMatrix', configurable: true }); }
-  return new Way(...a);
-};
-const drawnWay = (what, e) => { const m = isLaid(e) ? sizeAsked(what, e) : null; return m?.length ? wayFor(m) : wayFor(); };
-class SVGGraphicsElement extends SVGElement { getBBox() { const r = isLaid(this) ? sizeAsked(6, this) : null; return r?.length ? new DOMRect(...r) : new DOMRect(0, 0, 0, 0); } getCTM() { return drawnWay(8, this); } getScreenCTM() { return drawnWay(7, this); } }
-class SVGSVGElement extends SVGGraphicsElement { createSVGRect() { return new DOMRect(0, 0, 0, 0); } createSVGMatrix() { return wayFor(); } createSVGPoint() { return new DOMPoint(); } getElementById(id) { return this.querySelector('#' + CSS.escape(id)); } }
 class MathMLElement extends Element { get tabIndex() { return toInt(attr(this, 'tabindex')) ?? -1; } set tabIndex(v) { setAttr(this, 'tabindex', String(v | 0)); } }
 
 /** What elements of HTML, SVG and MathML have in common. */
@@ -58,7 +49,12 @@ const common = {
   get style() { return styleOf(this); }, set style(v) { styleOf(this).cssText = v; },
   get nonce() { return nonceOf(this); }, set nonce(v) { more(this).nonce = str(v); },
   get autofocus() { return hasAttr(this, 'autofocus'); }, set autofocus(v) { if (v) setAttr(this, 'autofocus', ''); else removeAttr(this, 'autofocus'); },
-  focus() { if (canFocus(this)) moveFocus(this); },
+  focus() {
+    if (!canFocus(this)) return;
+    // For a script the caret is where a browser has it: before the text that came with the page. An agent goes on behind it.
+    if (live && tally.focus !== this && (is(this, 'textarea') || (is(this, 'input') && isTextual(this))) && !this.o$x?.dirty && this.o$x?.from === undefined) { const x = more(this); x.from = x.to = 0; }
+    moveFocus(this);
+  },
   blur() { if (tally.focus === this) moveFocus(null); },
 };
 class DOMStringMap { constructor() { illegal(); } }
@@ -138,10 +134,8 @@ const element = (name, tags, spec, members, Parent = HTMLElement) => {
   if (tags) { const M = elementMaker(C); for (const t of tags.split(' ')) htmlMakers.set(t, M); }
   return expose(C, name);
 };
-for (const C of [HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement, MathMLElement, DOMStringMap]) expose(C);
+for (const C of [HTMLElement, SVGElement, MathMLElement, DOMStringMap]) expose(C);
 plainMaker = elementMaker(HTMLElement); svgMaker = elementMaker(SVGElement); mathMaker = elementMaker(MathMLElement); otherMaker = elementMaker(Element);
-svgMakers.set('svg', elementMaker(SVGSVGElement));
-{ const M = elementMaker(SVGGraphicsElement); for (const t of 'g path rect circle ellipse line polyline polygon text tspan use image a defs switch foreignObject'.split(' ')) svgMakers.set(t, M); }
 for (const t of 'abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr'.split(' ')) htmlMakers.set(t, plainMaker);
 unknownMaker = elementMaker(element('HTMLUnknownElement', '', ''));
 
@@ -242,13 +236,14 @@ const Img = element('HTMLImageElement', 'img', `alt src:u srcset sizes ${CROSS} 
   get height() { return this.o$c ? seenBox(this)[1] : toInt(attr(this, 'height')) ?? pictureNow(this)?.height ?? 0; }, set height(v) { setSize(this, 'height', v); },
   get naturalWidth() { return this.o$x?.picture?.width ?? knownSize(this)?.[0] ?? toInt(attr(this, 'width')) ?? pictureNow(this)?.width ?? 0; }, get naturalHeight() { return this.o$x?.picture?.height ?? knownSize(this)?.[1] ?? toInt(attr(this, 'height')) ?? pictureNow(this)?.height ?? 0; },
   get complete() { return !this.o$x?.loading; }, get currentSrc() { return this.src; }, get x() { return 0; }, get y() { return 0; },
-  decode() { return this.o$x?.loading && this.o$x.wanted ? new Promise((f, no) => { const end = () => this.o$x.broken ? no(new DOMException('this is no picture that can be read', 'EncodingError')) : f(); this.addEventListener('load', end, { once: true }); this.addEventListener('error', end, { once: true }); }) : hasAttr(this, 'src') ? Promise.resolve() : Promise.reject(new DOMException('there is no picture', 'EncodingError')); },
+  decode() { return this.o$x?.loading && this.o$x.wanted ? new Promise((f, no) => { const end = () => this.o$x.broken ? no(new DOMException('this is no picture that can be read', 'EncodingError')) : f(); this.addEventListener('load', end, { once: true }); this.addEventListener('error', end, { once: true }); }) : hasAttr(this, 'src') && knownSize(this)?.[0] !== 0 ? Promise.resolve() : Promise.reject(new DOMException('there is no picture', 'EncodingError')); },
 });
 Img.prototype.o$hook = { attr(e, k, old, v) {
   if (k === 'src' && e.o$x) Object.assign(e.o$x, { picture: null, broken: false, wanted: null });
   if (tally.policed && (k === 'src' || k === 'srcset') && v && e.src && refuses(e.o$d, 'img-src', e.src)) { more(e).loading = true; later(() => { e.o$x.loading = false; e.o$x.broken = true; fire(e, 'error'); }); return; }
   // One that is made by a script of a page with a canvas, and is in no document, is most likely to be drawn.
   if (k === 'src' && v && draws() && !e.o$c && mayDraw(e)) { more(e).loading = true; loadPicture(e, (ok) => { e.o$x.loading = false; fire(e, ok ? 'load' : 'error'); }); return; }
+  if (k === 'src' && v && live && e.o$d === document && e.loading !== 'lazy' && e.src) { awaitPicture(e); return; }
   if ((k === 'src' || k === 'srcset') && v && e.o$d.o$view && !e.o$x?.loading) { more(e).loading = true; later(() => { e.o$x.loading = false; fire(e, 'load'); }); } } };
 element('HTMLIFrameElement', 'iframe', `src:u srcdoc name sandbox:t:allow-downloads|allow-forms|allow-modals|allow-popups|allow-same-origin|allow-scripts|allow-top-navigation allow allowFullscreen:b width height ${POLICY} ${LAZY} align scrolling frameBorder longDesc:u marginHeight marginWidth`, {
 });
@@ -653,7 +648,7 @@ const doing = (e) => {
 };
 const press = (e) => {
   if (isOff(e)) return; const f = formOf(e), t = e.type;
-  if (t === 'submit' || t === 'image') { if (f) askSubmit(f, e); } else if (t === 'reset') f?.reset();
+  if (t === 'submit' || t === 'image') { if (f) askSubmit(f, e); } else if (t === 'reset') f?.reset(); else if (t === 'file' && live) live.chooser(e);
   if (is(e, 'button')) { const id = attr(e, 'popovertarget') ?? attr(e, 'commandfor'), to = id && byId(e.o$d, id); if (to) { const how = lower(attr(e, 'popovertargetaction') ?? attr(e, 'command') ?? 'toggle'); if (how === 'show-modal') to.showModal?.(); else if (how === 'close') to.close?.(); else if (how.startsWith('show')) { if (!to.o$x?.popover) to.showPopover?.(); } else if (how.startsWith('hide')) { if (to.o$x?.popover) to.hidePopover?.(); } else if (how.startsWith('toggle')) to.togglePopover?.(); } }
 };
 const DEEDS = {

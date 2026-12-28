@@ -59,14 +59,14 @@ const packPage = (e, numbers, paper) => {
   const docs = [document, ...[...boxes].filter((b) => b.doc && !b.shut && !b.gone).map((b) => b.doc)];
   spots = docs.flatMap((d) => allElements(d, (x) => is(x, 'canvas', 'video', 'img') || !!roleOf(x))).slice(0, 3000);
   const moved = []; for (const e of movedOnes) if (e.o$c) { const [l, t] = scrollOf(e); if (l || t) moved.push([numberOf(boxForScroll(e)), l, t]); }
-  endGauge();
+  endGauge(); const under = underHand();
   native.kBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''));
   try {
     onPaper = paper ?? null;
-    const roots = []; lendTo(1, roots); for (const [n, l, t] of moved) native.kScroll(n, l, t);
+    const roots = []; lendTo(1, roots); for (const [n, l, t] of moved) native.kScroll(n, l, t); for (const i of under) native.kOver(i);
     for (const [url, b] of blobs) if (b.size <= VIEW_FILE && /^(image\/|font\/|text\/css|$)/i.test(b.type)) native.kFile(url, b.type, b.o$b);
     const about = stringify({ window: win.size(), base: document.o$base(), set: document.o$set, sheets: roots.map((i) => viewSheets(nodeAt(i))), bases: roots.map((i) => docOf(nodeAt(i)).o$base()) }), f = tally.focus?.o$c ? tally.focus : null;
-    return native.kPack(roots.join(' '), e?.o$i ?? 0, f?.o$i ?? 0, !!f, about, [...(numbers ? items.flatMap((x, i) => withTwins(x).map((t) => `${t.o$i} ${i}`)) : e ? withTwins(e).slice(1).map((t) => `${t.o$i} ${STANDS_IN}`) : []), ...spots.map((x, i) => `${numberOf(x)} ${SPOT + i}`)].join(' '));
+    return native.kPack(roots.join(' '), e?.o$i ?? 0, f?.o$i ?? 0, !!f && focusSeen(), about, [...(numbers ? items.flatMap((x, i) => withTwins(x).map((t) => `${t.o$i} ${i}`)) : e ? withTwins(e).slice(1).map((t) => `${t.o$i} ${STANDS_IN}`) : []), ...spots.map((x, i) => `${numberOf(x)} ${SPOT + i}`)].join(' '));
   } finally { onPaper = null; native.kEnd(); }
 };
 

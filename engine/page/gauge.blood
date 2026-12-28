@@ -223,6 +223,13 @@ pub fn Gauge.join(mut g: Gauge, mut d: owl.world.nodes.Desk, host: u32, root: u3
     if g.v.w.now.join_shadow(host, root, by_hand) { g.s.has_host(host) }
     std.mem.swap(mut d.t, mut g.v.w.now.t)
 }
+/// The mouse is over an element, or not any more.
+pub fn Gauge.over(mut g: Gauge, mut d: owl.world.nodes.Desk, n: u32, on: bool) {
+    if n.to_u64() >= d.t.nodes.len() || !d.t.is_element(n) { return }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+    if g.turn(n) { g.v.w.now.set_over(n, on) } else { let _ = g.v.w.now.t.set_over(n, on) }
+    std.mem.swap(mut d.t, mut g.v.w.now.t)
+}
 pub fn Gauge.drop(mut g: Gauge, number: u32) { g.v.w.now.drop_sheet(number) }
 
 /// Moves the content of an element, that of `<html>` for the window. Gives where it is then.

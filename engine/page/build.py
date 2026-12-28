@@ -8,7 +8,7 @@ import os, re, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 tests = "-t" in sys.argv
 out = os.path.abspath([a for a in sys.argv[1:] if a != "-t"][0])
-parts = "base events nodes select ranges build style html pack data net policy loop time window kin frame draw sound sheet still gauge scroll scripts hand agent crew worker".split()
+parts = "base events nodes select ranges build style html svg pack data net policy loop time window kin frame draw sound sheet still gauge scroll live scripts hand agent crew worker".split()
 drawer = "base events ghost pack data net loop sheet view".split()
 worker = "mail base events ghost pack data net policy loop time worker image scope easel".split()
 marks = "#" * 4

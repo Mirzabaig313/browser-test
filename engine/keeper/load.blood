@@ -220,6 +220,19 @@ pub fn Load.stop(mut l: Load) needs { owl.keeper.wire.Flow } {
     l.at = .Over
 }
 
+/// Ends it before its end, and tells a script that listens why.
+pub fn Load.give_up(mut l: Load, mut s: Shared, why: str) needs { owl.keeper.wire.Flow } {
+    let was = l.number > 0 && l.at != .Over && s.route.watch.requests
+    l.stop()
+    if was { s.route.tell("failed", ",\"n\":${l.number},\"why\":${std.json.encode(why)}") }
+}
+/// Ends it because enough of it is there: for whoever listens it is done.
+pub fn Load.enough(mut l: Load, mut s: Shared) needs { owl.keeper.wire.Flow } {
+    let was = l.number > 0 && l.at != .Over && s.route.watch.requests
+    l.stop()
+    if was { s.route.tell("done", ",\"n\":${l.number}") }
+}
+
 priv fn line(name: str, value: str) -> owl.keeper.rules.Line { owl.keeper.rules.Line { name: name.clone(), value: value.clone() } }
 pub fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
@@ -349,14 +362,15 @@ pub fn Load.step(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flo
 pub fn is_here(host: str) -> bool { host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "[::1]" || (host.starts_with("127.") && owl.address.is_ip(host)) }
 priv fn Kind.word(k: Kind) -> str { match k { .Document => "document", .Script => "script", .Image => "image", .Style => "stylesheet", _ => "fetch" } }
 /// Asks the rules of the script, once for each request, and tells it what goes out, once for each address. True: it goes on at another place.
-priv fn Load.is_ruled(mut l: Load, mut s: Shared) -> Option<str> needs { std.sys.Clock } {
+priv fn Load.is_ruled(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wire.Flow, std.sys.Clock } {
     let url = l.ask.at.whole()
     // What the page may not ask for is no request, and nobody hears of it.
     if l.told == url || l.ask.gate.refuses(l.ask.at, l.redirected) { return .None }
     l.told = url.clone()
-    if l.number == 0 || l.redirected { l.number = s.route.next() }
+    let old = l.number
+    if old == 0 || l.redirected { l.number = s.route.next() }
     let kind = l.ask.kind.word()
-    let what = ",\"n\":${l.number},\"url\":${std.json.encode(url)},\"method\":${std.json.encode(l.ask.method)},\"kind\":\"$kind\"${if l.redirected { ",\"redirected\":true" } else { "" }},\"head\":${owl.keeper.route.head_of(l.ask.head)}${if l.ask.body is .Some(b) { owl.keeper.route.bytes_of(b) } else { "" }}"
+    let what = ",\"n\":${l.number},\"url\":${std.json.encode(url)},\"method\":${std.json.encode(l.ask.method)},\"kind\":\"$kind\"${if l.redirected { ",\"redirected\":true,\"after\":$old" } else { "" }},\"head\":${owl.keeper.route.head_of(l.ask.head)}${if l.ask.body is .Some(b) { owl.keeper.route.bytes_of(b) } else { "" }}"
     if s.route.watch.requests { s.route.tell("request", what); l.copies = s.route.watch.bodies.any({ p => owl.keeper.route.fits(p, url) }) }
     if l.ruled { return .None }
     l.ruled = true
@@ -365,7 +379,7 @@ priv fn Load.is_ruled(mut l: Load, mut s: Shared) -> Option<str> needs { std.sys
     l.obey(mut s, o)
 }
 /// Does with the request what the script says. Gives why it ends, or nothing.
-priv fn Load.obey(mut l: Load, mut s: Shared, move o: owl.keeper.route.Order) -> Option<str> needs { std.sys.Clock } {
+priv fn Load.obey(mut l: Load, mut s: Shared, move o: owl.keeper.route.Order) -> Option<str> needs { owl.keeper.wire.Flow, std.sys.Clock } {
     l.at = .Hop
     match o.what {
         .Stop => return .Some("the script stopped it")
@@ -379,6 +393,7 @@ priv fn Load.obey(mut l: Load, mut s: Shared, move o: owl.keeper.route.Order) ->
             l.local = is_here(l.ask.at.u.host)
             for h in head { if h.name == "set-cookie" { keep_cookie(mut s.jar, l.ask.at, l.local, h.value, seconds()) } }
             if s.route.watch.requests { s.route.tell("answer", ",\"n\":${l.number},\"url\":${std.json.encode(l.ask.at.href())},\"status\":${o.status},\"head\":${owl.keeper.route.head_of(head)}") }
+            if (o.status <= 303 && o.status >= 301 || o.status == 307 || o.status == 308) && l.ask.follow == .Yes && l.lead_on(mut s, o.status, head) is .Some(x) { return match x { .Failed(why) => .Some(why.clone()), _ => .None } }
             l.got = Got { status: o.status, url: l.ask.at.href(), head, local: l.local, redirected: l.redirected, cors: !l.same, include: l.ask.include }
             l.given = b
             l.at = .Given
@@ -612,6 +627,45 @@ priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wi
 /// What the headers of an answer lead to.
 enum Turn { Next, Headers, Hidden, Failed(str) }
 
+/// The answer leads to another address. Nothing: it does not say where.
+priv fn Load.lead_on(mut l: Load, mut s: Shared, status: u16, head: Vec<owl.keeper.rules.Line>) -> Option<Turn> needs { owl.keeper.wire.Flow, std.sys.Clock } {
+    let .Some(to) = owl.keeper.rules.first(head, "location") else { return .None }
+    let kind = l.ask.kind
+    let origin = l.ask.at.origin.clone()
+    let changes = l.ask.method != "GET" && l.ask.method != "HEAD"
+    // Only when the website says how long it is good.
+    if !l.from_cache && l.key is .Some(k) && (owl.keeper.rules.first(head, "cache-control") is .Some(_) || owl.keeper.rules.first(head, "expires") is .Some(_)) && owl.keeper.cache.wants(head, l.ask.cache) {
+        let kept = head.clone()
+        kept.retain({ h => h.name != "content-encoding" && h.name != "content-length" })
+        s.cache.keep(k, status, l.sent, kept, [], l.local, std.sys.Clock.now() + l.ask.ahead)
+    }
+    let next = l.ask.at.join(to) catch { _ => return .Some(.Failed("the website leads on to something that is not an address")) }
+    next = next.marked_as(l.ask.at)
+    let elsewhere = origin != next.origin
+    if elsewhere && l.ask.own { return .Some(.Failed("it leads to another website, which `same-origin` refuses")) }
+    if kind == .Cors && next.has_name() && (l.crossed || (if l.ask.from is .Some(f) { f.origin != next.origin } else { false })) { return .Some(.Failed("the website leads on with a name and a password")) }
+    if (status <= 302 && l.ask.method == "POST") || (status == 303 && changes) {
+        l.ask.method = "GET"
+        l.ask.body = .None
+        l.ask.head.retain({ h => !std.text.ascii_lower_str(h.name).starts_with("content-") })
+        l.ask.special = owl.keeper.rules.is_special(l.ask.method, l.ask.head)
+    }
+    if l.ask.body is .Some(_) && kind == .Document && !l.ask.at.is_near(next) { return .Some(.Failed("the website got the form and wants it sent on to another website. That was not done")) }
+    if owl.keeper.rules.first(head, "referrer-policy") is .Some(p) { l.ask.policy = p.clone() }
+    if !l.same && elsewhere { l.told_origin = "null" }
+    if elsewhere { l.ask.head.retain({ h => !owl.keeper.rules.same_word(h.name, "authorization") }) }
+    // Only what is near itself may lead to something near.
+    l.ask.near = l.local
+    l.home = false
+    l.ask.at = next
+    l.redirected = true
+    l.login = false
+    owl.keeper.wire.Flow.end(l.job)
+    l.job = 0
+    l.at = .Hop
+    .Some(.Next)
+}
+
 priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.keeper.wire.Flow, std.sys.Clock } {
     let status = code
     let head: Vec<owl.keeper.rules.Line> = []
@@ -660,39 +714,7 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
     let leads = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
     if leads && l.ask.follow == .Error { return .Failed("the address leads elsewhere, which was not wanted") }
     if leads && l.ask.follow == .Manual { l.got = Got { url: l.ask.at.href(), hidden: "opaqueredirect", local: l.local }; return .Hidden }
-    if leads && owl.keeper.rules.first(head, "location") is .Some(to) {
-        // Only when the website says how long it is good.
-        if !l.from_cache && l.key is .Some(k) && (owl.keeper.rules.first(head, "cache-control") is .Some(_) || owl.keeper.rules.first(head, "expires") is .Some(_)) && owl.keeper.cache.wants(head, l.ask.cache) {
-            let kept = head.clone()
-            kept.retain({ h => h.name != "content-encoding" && h.name != "content-length" })
-            s.cache.keep(k, status, l.sent, kept, [], l.local, std.sys.Clock.now() + l.ask.ahead)
-        }
-        let next = l.ask.at.join(to) catch { _ => return .Failed("the website leads on to something that is not an address") }
-        next = next.marked_as(l.ask.at)
-        let elsewhere = origin != next.origin
-        if elsewhere && l.ask.own { return .Failed("it leads to another website, which `same-origin` refuses") }
-        if kind == .Cors && next.has_name() && (l.crossed || (if l.ask.from is .Some(f) { f.origin != next.origin } else { false })) { return .Failed("the website leads on with a name and a password") }
-        if (status <= 302 && l.ask.method == "POST") || (status == 303 && changes) {
-            l.ask.method = "GET"
-            l.ask.body = .None
-            l.ask.head.retain({ h => !std.text.ascii_lower_str(h.name).starts_with("content-") })
-            l.ask.special = owl.keeper.rules.is_special(l.ask.method, l.ask.head)
-        }
-        if l.ask.body is .Some(_) && kind == .Document && !l.ask.at.is_near(next) { return .Failed("the website got the form and wants it sent on to another website. That was not done") }
-        if owl.keeper.rules.first(head, "referrer-policy") is .Some(p) { l.ask.policy = p.clone() }
-        if !l.same && elsewhere { l.told_origin = "null" }
-        if elsewhere { l.ask.head.retain({ h => !owl.keeper.rules.same_word(h.name, "authorization") }) }
-        // Only what is near itself may lead to something near.
-        l.ask.near = l.local
-        l.home = false
-        l.ask.at = next
-        l.redirected = true
-        l.login = false
-        owl.keeper.wire.Flow.end(l.job)
-        l.job = 0
-        l.at = .Hop
-        return .Next
-    }
+    if leads && l.lead_on(mut s, status, head) is .Some(x) { return x }
     if kind == .Blind && !l.same { l.got = Got { url: l.first.clone(), hidden: "opaque", local: l.local }; return .Hidden }
     l.keeps = !l.from_cache && status == 200 && l.key is .Some(_) && owl.keeper.cache.wants(head, l.ask.cache)
     // A page may learn from a script of another website what it does, but not where its address led to. What a sheet names counts from there, and

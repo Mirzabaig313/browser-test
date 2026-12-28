@@ -41,6 +41,36 @@ fn say_length(l: Len, k: Store, mut out: str) {
     out.push("px)")
 }
 
+/// `content`: its texts, attributes and counters. A picture has no text here yet.
+fn say_content(v: Val, k: Store, a: looks.atoms.Atoms, mut out: str) -> bool {
+    let list = match v { .List(l) => l, .Word(w) => { out.push(if w == 0 { "none" } else { "normal" }); return true }, _ => { out.push("normal"); return true } }
+    for i in 0u64..k.get(list).len {
+        if i > 0 { out.push(" ") }
+        match k.item(list, i) {
+            .Text(x) => quote(a.text(x), mut out)
+            .Word(w) => out.push(std.text.from_utf8_slice(looks.atoms.word_at("open-quote close-quote no-open-quote no-close-quote", w)) ?? "")
+            .List(l) => {
+                let .Word(w) = k.item(l, 0) else { return false }
+                let .Text(name) = k.item(l, 1) else { return false }
+                if w > 2 { return false }
+                out.push(if w == 0 { "attr(" } else if w == 1 { "counter(" } else { "counters(" })
+                out.push(std.text.from_utf8_slice(a.text(name)) ?? "")
+                if w == 2 { if k.get(l).len > 2 { if k.item(l, 2) is .Text(x) { out.push(", "); quote(a.text(x), mut out) } } }
+                out.push(")")
+            }
+            _ => return false
+        }
+    }
+    true
+}
+
+fn quote(text: [u8], mut out: str) {
+    let all: Vec<u8> = [34]
+    for c in text { if c == 34 || c == 92 { all.push(92) }; all.push(c) }
+    all.push(34)
+    out.push(std.text.from_utf8_lossy(all.view_of()))
+}
+
 /// Writes the value of a property. False: this value has no text yet.
 pub fn Style.say(s: Style, p: Prop, mut k: Store, a: looks.atoms.Atoms, mut out: str) -> bool {
     let v = s.get(p, mut k)
@@ -64,6 +94,7 @@ pub fn Style.say(s: Style, p: Prop, mut k: Store, a: looks.atoms.Atoms, mut out:
         .FlexBasis if s.o.basis_content => { out.push("content"); return true }
         _ => {}
     }
+    if p == .Content { return say_content(v, k, a, mut out) }
     match v {
         .Word(w) => {
             let w = w

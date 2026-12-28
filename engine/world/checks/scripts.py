@@ -20,6 +20,13 @@ LATE = """<!DOCTYPE html><title>Late</title><div id=box></div><div id=gone>going
 <div id=cover style="position:fixed;inset:0;background:#fffa">cover</div><button id=u onclick="document.title='under'">Under</button>
 <script>let n=0;setTimeout(()=>{box.innerHTML='<p id=came>came</p>'},300);setTimeout(()=>gone.remove(),400);setTimeout(()=>{b.disabled=false},500);setTimeout(()=>cover.remove(),600);
 setInterval(()=>{window.count=++n},100)</script>"""
+SEEN = """<!DOCTYPE html><title>Seen</title><style>body{margin:0}.a{height:200px}.b{height:100px}#bt:hover{width:200px}#bt:hover+p{display:none}#bt,input{width:100px;height:20px;border:1px solid;padding:0;box-sizing:content-box}
+:root{--m:1in}@page{size:640px 480px;margin:var(--m) 0}</style><div class=a><button id=bt>x</button><p id=para>para</p><input id=in></div><div style="height:2000px"></div><div class=b id=t></div><div style="overflow:auto;height:50px" id=s><div style="height:80px"></div><div id=u style="height:20px"></div></div>
+<img id=i src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20' width='80'/%3E"><img id=g src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><img id=x src="data:image/png;base64,AAAA">
+<script>window.l=[];const w=new IntersectionObserver((x)=>{for(const e of x)l.push(e.target.id+e.isIntersecting+e.intersectionRatio)},{threshold:[0,1]});w.observe(t);w.observe(u);
+(async()=>{const o=[],rest=()=>new Promise((d)=>setTimeout(()=>{o.push(l.splice(0).sort().join());d()},150));await rest();scrollTo(0,9999);await rest();s.scrollTop=50;await rest();scrollTo(0,0);await rest();s.scrollTop=0;console.log('saw '+o.join(' | '))})()</script>"""
+DRAWN = """<!DOCTYPE html><title>Drawn</title><body style="margin:0"><svg id=v width=400 height=200 viewBox="0 0 200 100" style="display:block"><g id=g transform="translate(10 20)"><rect id=r x=1 y=2 width=30 height=10 /></g>
+<path id=p d="M0 0H30V40" /><circle id=c cx=5 cy=5 r=5 /><polygon id=o points="0,0 12,0 10,10" /></svg>"""
 MOVES = """<!DOCTYPE html><title>Moves</title><button id=m style="position:absolute;left:0;top:50px">Moving</button><script>let x=0;m.onclick=()=>{document.title='at '+x};
 (function go(){m.style.left=(x+=10)+'px';if(x<300)requestAnimationFrame(go)})()</script>"""
 ASKS = """<!DOCTYPE html><title>Asks</title><p id=p>nothing</p><script>
@@ -33,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode(); path = self.path.split("?")[0]; SENT.append((self.command, self.path, body, self.headers.get("x-more")))
-        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
+        p = {"/list": LIST, "/late": LATE, "/moves": MOVES, "/seen": SEEN, "/drawn": DRAWN, "/asks": ASKS, "/cookie": self.headers.get("Cookie", "none"), "/inner": "<button>In the frame</button>", "/tongue": self.headers.get("Accept-Language", ""), "/plain": PLAIN, "/files": FILES, "/other": "<title>Other</title><h1>Other</h1>", "/data": f"{self.command} {self.path} {body}{self.headers.get('x-more') or ''}"}.get(path)
         b = (p or "none").encode(); self.send_response(200 if p else 404); self.send_header("Content-Type", "text/plain" if path == "/data" else "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     do_POST = do_PUT = do_GET
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); BASE = f"http://127.0.0.1:{s.server_address[1]}"
@@ -70,6 +77,16 @@ class Engine:
     def fill(self, on, t, **a): self.call("type", on=on, text=t, **a)
     def type(self, on, t): self.call("type", on=on, text=t, each=True)
     def press(self, on, k): self.call("press", on=on, key=k)
+    def over(self, on): self.call("mouse", on=on)
+    def away(self): self.call("mouse", x=300, y=180)
+    def in_life(self, path):
+        """Opens a page as a library does, with `live`, and gives the first thing that it writes."""
+        live = lambda tab, do, **a: json.loads(self.call("live", tab=tab, do=do, **{"with": a}))
+        tab = live(None, "tab", user="one")["tab"]; live(tab, "set", setup={}); self.lines.clear(); live(tab, "open", url=BASE + path)
+        for _ in range(100):
+            live(tab, "run", ms=100)
+            for x in self.lines:
+                if x["what"] == "live" and "saw " in x.get("said", ""): self.call("close", tab=tab); return re.search(r"saw ([\w., |]*)", x["said"])[1]
     def script(self, code): t = self.call("script", code=f"return JSON.stringify(await(async()=>{{{code}}})())"); return json.loads(t) if t else None
     def with_it(self, on, code, many=None): return json.loads(self.call('script', on=on, many=many, code=f'return JSON.stringify({code})'))
     def wait(self, on, state, **a): self.call("wait", on=on, state=state, **a)
@@ -121,6 +138,11 @@ class Play:
     def fill(self, on, t, time=None): self.do(lambda: self.on(on).select_option(label=t) if on == "#s" else self.on(on).fill(t, timeout=time))
     def type(self, on, t): self.on(on).press_sequentially(t)
     def press(self, on, k): self.on(on).press(k)
+    def over(self, on): self.on(on).hover()
+    def in_life(self, path):
+        with self.g.expect_console_message() as m: self.g.goto(BASE + path)
+        return m.value.text[4:]
+    def away(self): self.g.mouse.move(300, 180)
     def script(self, code): return self.do(lambda: self.g.evaluate(f"async()=>{{{code}}}"))
     def with_it(self, on, code, many=None): return (self.on(on).evaluate_all if many else self.on(on).evaluate)(f'(e)=>{code}')
     def wait(self, on, state, time=None): self.do(lambda: self.on(on).first.wait_for(state=state, timeout=time))
@@ -232,6 +254,19 @@ if part("request"):
 if part("media"):
     b.open("/plain"); seen = lambda: [b.visible("h1"), b.visible("h2"), b.script("return matchMedia('print').matches")]
     says("as on a screen", seen, [True, False, False]); b.media("print"); says("as on paper", seen, [False, True, True]); b.media(""); says("and back", seen, [True, False, False])
+if part("seen"):
+    b.open("/seen")
+    wide = lambda: b.script("return [bt.offsetWidth,para.offsetHeight>0]")
+    says("before the mouse is there", wide, [102, True]); says("when it is", lambda: (b.over("#bt"), wide())[1], [202, False]); says("and gone again", lambda: (b.away(), wide())[1], [102, True])
+    says("a click shows no focus", lambda: (b.click("#bt"), b.script("return [document.activeElement.id,bt.matches(':focus-visible')]"))[1], ["bt", False]); says("a key does", lambda: (b.away(), b.click("#in"), b.press("#in", "Shift+Tab"), b.script("return [document.activeElement.id,bt.matches(':focus-visible')]"))[3], ["bt", True])
+    says("sizes of pictures in the page itself", lambda: b.script("return [i.naturalWidth,i.naturalHeight,g.naturalWidth,x.naturalWidth,await i.decode().then(()=>'ok'),await x.decode().catch((e)=>e.name)]"), [80, 40, 1, 0, "ok", "EncodingError"])
+if part("drawn"):
+    b.open("/drawn")
+    says("elements of drawings", lambda: b.script("return [r instanceof SVGRectElement,r instanceof SVGGeometryElement,v.createSVGPoint().constructor.name,r.ownerSVGElement===v,g.nearestViewportElement===v]"), [True, True, "SVGPoint", True, True])
+    says("lengths", lambda: b.script("r.width.baseVal.valueAsString='5';return [r.x.baseVal.value,r.getAttribute('width'),v.viewBox.baseVal.width,c.r.baseVal.value]"), [1, "5", 200, 5])
+    says("where they lie", lambda: b.script("const f=(m)=>[m.a,m.d,m.e,m.f];return [f(r.getCTM()),f(r.getScreenCTM()),f(g.transform.baseVal.getItem(0).matrix)]"), [[2, 2, 20, 40], [2, 2, 20, 40], [1, 1, 10, 20]])
+    says("along a line", lambda: b.script("const q=p.getPointAtLength(50);return [p.getTotalLength(),q.x,q.y,o.points.numberOfItems,c.isPointInFill(new DOMPoint(5,5)),c.isPointInFill(new DOMPoint(11,5))]"), [70, 30, 20, 3, True, False])
+if part("life"): says("what comes into sight and goes", lambda: b.in_life("/seen"), "tfalse0,ufalse0 | ttrue1 | utrue1 | tfalse0,ufalse0")
 if part("tongue"):
     b.page_as(language="de-DE", zone="Asia/Tokyo"); b.open("/list")
     says("the language", lambda: b.script("return [navigator.language,navigator.languages.join(),(1234.5).toLocaleString(),new Intl.NumberFormat().format(0.5),new Intl.DateTimeFormat().resolvedOptions().locale,new Date(0).toLocaleDateString()]"), ["de-DE", "de-DE", "1.234,5", "0,5", "de-DE", "1.1.1970"])
@@ -244,6 +279,7 @@ if part("pdf"):
     b.content("<style>body{margin:0}div{height:1100px;background:#cde}</style><div>one</div>")
     says("a sheet without margins", lambda: boxes(b.pdf()), [(149, 211)]); says("margins leave less room", lambda: len(boxes(b.pdf(margins="2cm"))), 2); says("four of them", lambda: len(boxes(b.pdf(margins="1cm 2cm 0.5in 40px"))), 2)
     says("on its side", lambda: boxes(b.pdf(landscape=True)), [(211, 149)] * 2); says("a size of one's own", lambda: boxes(b.pdf(paper="400px 960px")), [(75, 180)] * 2)
+    b.open("/seen"); says("a margin with a name", lambda: len(boxes(b.pdf(own=True))), 9)
     b.content("<style>@page{size:640px 480px;margin:0}@media print{p{display:none}}body{margin:0}div{height:900px}</style><p>on the screen</p><div>one</div>")
     says("the size of the page's own", lambda: boxes(b.pdf(own=True)), [(120, 90)] * 2); says("otherwise only how it lies counts", lambda: boxes(b.pdf(paper="Letter")), [(198, 153)] * 2)
 b.end(); s.shutdown(); print("all as wanted" if not bad else f"{bad} bad"); sys.exit(bool(bad))

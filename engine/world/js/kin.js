@@ -21,7 +21,7 @@ const classesNow = () => {
   return all;
 };
 /** What a world gives to the others. */
-const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, customRegistry, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, runHere, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
+const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, customRegistry, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, runHere, runLive, bindLive, firstLive, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
 /** A node or an event of another world is one here, too: our own code asks with `instanceof`. */
 const crossClasses = () => {
   const plain = Function.prototype[Symbol.hasInstance], { classes } = kin ? me : clan.main;
@@ -44,7 +44,7 @@ const withWorlds = () => {
   return (b, late) => {
     const { doc } = b, view = viewOf(b), mine = ++serial; let w = null, ports = 0;
     const shared = {
-      tally, policies, clan, view, box: b, doc, objects, asleep, laterPlaces, blobs, channels, ends, cross, startWorker, joinShared, agentName, origin0, refused: b.refused ?? refused, top: W, boxes, frames: { openBox, dropBox, attrBox, goBox, stopBox, holdLoad, finishDoc, framesIn, boxNamed, viewOf, winOf },
+      tally, policies, clan, live, view, box: b, doc, objects, asleep, laterPlaces, blobs, channels, ends, cross, startWorker, joinShared, agentName, origin0, refused: b.refused ?? refused, top: W, boxes, frames: { openBox, dropBox, attrBox, goBox, stopBox, holdLoad, finishDoc, framesIn, boxNamed, viewOf, winOf },
       local: [localData, localStorage], session: [sessionData, sessionStorage], withCard: owl.withCard, line: owl.line, memory: owl.memory, no3d: owl.no3d, stage: loadStage, isLate, needs3d, startCard, askAgent, noCard: () => { noCard(); },
       room: () => room, skew: () => skew, number: () => numberFor(b), hasCrew: () => crewed, endNumber: () => `f${mine}.${++ports}`, nextRequest,
       later(f) { tasks.push(() => { if (w !== null && w.over) return; tally.me = view; f(); }); },
@@ -65,7 +65,7 @@ const withWorlds = () => {
     w.doc = doc; clan.all.push(w); b.world = w;
     // What others have put on the window of the empty document stays when the first one comes.
     const old = b.win; b.win = w.W; if (old !== null) { for (const k of Reflect.ownKeys(old)) if (typeof k === 'string' && !k.startsWith('o$') && !(k in w.W)) define(w.W, k, { ...Object.getOwnPropertyDescriptor(old, k), configurable: true }); w.W.o$e = old.o$e; }
-    if (late) { dress(doc); w.resume(); } if (firstCode) w.runFirst(firstCode); return w;
+    if (late) { dress(doc); w.resume(); } if (live) w.firstLive(); else if (firstCode) w.runFirst(firstCode); return w;
   };
 };
 /** A node that comes into the document of another world gets the class of that one, as its hooks have to run there. One that a page made itself keeps its own. */

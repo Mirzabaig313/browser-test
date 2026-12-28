@@ -7,6 +7,7 @@
 ///   9 what a document is (1 old rules, 2 low lines); the first is the page, others stand in frames      11 host, filled by hand (a shadow root)
 ///   1 space, parent, tag, count, name, value, ...        3 parent, text
 ///   20 element, width, height, points                    21 element: the one that the picture is to be of
+///   28 element: the mouse is over it
 ///   22 address, kind, bytes (a file that only the page has)   23 element: it has the focus, 1 when that is shown   24 what else is known, in JSON
 ///   25 element, the number that the agent knows it by   26 frame, the document in it
 ///   27 element, how far its content was moved to the left and up, in 64ths of a point
@@ -28,6 +29,8 @@ pub struct Still {
     /// Frames and the documents in them.
     frames: Vec<(u32, u32)> = []
     scrolls: Vec<(u32, u32, u32)> = []
+    /// What the mouse is over.
+    overs: Vec<u32> = []
     files: Vec<File> = []
     size: u64 = 0
     /// What was typed into a field of several lines.
@@ -46,6 +49,7 @@ pub fn join(mut d: owl.world.nodes.Desk, mut s: Still, host: u32, root: u32, by_
 pub fn Still.note(mut s: Still, n: u32) { if s.lent.len() == 0 || s.lent[s.lent.len() - 1] != n { s.lent.push(n) } }
 pub fn Still.has_host(mut s: Still, n: u32) { s.hosts.push(n) }
 pub fn Still.scroll(mut s: Still, n: u32, x: f64, y: f64) { s.scrolls.push((n, parts_of(x), parts_of(y))) }
+pub fn Still.over(mut s: Still, n: u32) { s.overs.push(n) }
 fn parts_of(x: f64) -> u32 { if x > 0.0 { (std.f64.min(x, 1.0e7) * 64.0).to_u32() } else { 0 } }
 pub fn Still.frame(mut s: Still, n: u32, root: u32) { s.frames.push((n, root)) }
 pub fn Still.type_in(mut s: Still, n: u32, text: [u8]) { s.typed.insert(n, text.to_vec()) }
@@ -125,6 +129,7 @@ pub fn pack(d: owl.world.nodes.Desk, s: Still, roots: [u32], mark: u32, focus: u
     for (n, root) in s.frames { if place.get_cloned(n) is .Some(i) { if place.get_cloned(root) is .Some(k) { out.push(26); out.push_u32_le(i); out.push_u32_le(k) } } }
     if place.get_cloned(mark) is .Some(i) { out.push(21); out.push_u32_le(i) }
     if place.get_cloned(focus) is .Some(i) { out.push(23); out.push_u32_le(i); out.push(if seen { 1 } else { 0 }) }
+    for n in s.overs { if place.get_cloned(n) is .Some(i) { out.push(28); out.push_u32_le(i) } }
     for f in s.files { out.push(22); put(mut out, f.url); put(mut out, f.kind); put(mut out, f.bytes) }
     for i in 0..items.len() / 2 { if place.get_cloned(items[i * 2]) is .Some(n) { out.push(25); out.push_u32_le(n); out.push_u32_le(items[i * 2 + 1]) } }
     out.push(24)
@@ -155,7 +160,7 @@ fn Reader.text(mut r: Reader, b: [u8]) -> (u64, u64) fails { owl.world.jsc.Refus
 /// `files`: where address, kind and bytes of each lie. `more`: where the JSON lies.
 pub struct Read {
     pub roots: Vec<u32> = [], pub shots: Vec<(u32, u32, u32, u64, u64)> = [], pub mark: u32 = 0, pub focus: u32 = 0, pub seen: bool = false
-    pub files: Vec<(u64, u64)> = [], pub more: (u64, u64), pub items: Vec<(u32, u32)> = [], pub frames: Vec<(u32, u32)> = [], pub scrolls: Vec<(u32, f64, f64)> = []
+    pub files: Vec<(u64, u64)> = [], pub more: (u64, u64), pub items: Vec<(u32, u32)> = [], pub frames: Vec<(u32, u32)> = [], pub scrolls: Vec<(u32, f64, f64)> = [], pub overs: Vec<u32> = []
 }
 
 /// Fills the desk of a process that has no page yet.
@@ -237,6 +242,7 @@ pub fn unpack(mut d: owl.world.nodes.Desk, b: [u8]) -> Read fails { owl.world.js
                 if !d.t.is_element(n) { fail wrong() }
                 out.scrolls.push((n, x.to_f64() / 64.0, y.to_f64() / 64.0))
             }
+            28 => { let n = node(all, r.number(b)?)?; if !d.t.is_element(n) { fail wrong() }; out.overs.push(n) }
             24 => out.more = r.text(b)?
             _ => fail wrong()
         }

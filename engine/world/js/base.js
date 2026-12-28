@@ -41,6 +41,8 @@ const tally = kin ? kin.tally : {
 };
 /** The worlds of a page that has frames with scripts, and null as long as there is only one. */
 let clan = kin ? kin.clan : null;
+/** Only for a script that uses the page over a long time: see `live.js`. */
+let live = kin ? kin.live : null;
 /** What scripts have as their window: the global object, and in a frame what stands for it, because others keep that from one document to the next. */
 const G = kin ? kin.view : W, windowFrom = (x) => x === undefined || x === null || x === W ? G : x;
 /** In a frame: this world, for the others. */
@@ -141,13 +143,13 @@ const faults = [];
 const log = host ? host.log : kin ? kin.log : (level, text) => { if (level === 'uncaught' && faults.length < 50) faults.push(text.slice(0, 500)); say({ do: 'log', level, text: text.slice(0, 4000) }); };
 {
   const c = {}, counts = new Map(), times = new Map();
-  for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'dirxml', 'table', 'group', 'groupCollapsed']) c[level] = { [level](...a) { if (a.length) log(level, a.map((x) => show(x)).join(' ')); } }[level];
-  c.groupEnd = c.clear = function () {};
-  c.assert = (ok, ...a) => { if (!ok) log('error', 'Assertion failed: ' + a.map((x) => show(x)).join(' ')); };
-  c.count = (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); log('count', `${k}: ${counts.get(k)}`); };
+  for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'dirxml', 'table', 'group', 'groupCollapsed']) c[level] = { [level](...a) { if (live) live.console(level, a, document.o$live); else if (a.length) log(level, a.map((x) => show(x)).join(' ')); } }[level];
+  c.groupEnd = function () { if (live) live.console('endGroup', ['console.groupEnd'], document.o$live); }; c.clear = function () { if (live) live.console('clear', ['console.clear'], document.o$live); };
+  c.assert = (ok, ...a) => { if (ok) return; if (live) live.console('assert', a.length ? a : ['console.assert'], document.o$live); else log('error', 'Assertion failed: ' + a.map((x) => show(x)).join(' ')); };
+  c.count = (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); const s = `${k}: ${counts.get(k)}`; if (live) live.console('count', [s], document.o$live); else log('count', s); };
   c.countReset = (k = 'default') => { counts.delete(k); };
   c.time = (k = 'default') => { times.set(k, now()); };
-  c.timeLog = c.timeEnd = (k = 'default') => { if (times.has(k)) log('time', `${k}: ${now() - times.get(k)} ms`); };
+  c.timeLog = c.timeEnd = (k = 'default') => { if (!times.has(k)) return; const s = `${k}: ${now() - times.get(k)} ms`; if (live) live.console('timeEnd', [s], document.o$live); else log('time', s); };
   c.timeStamp = c.profile = c.profileEnd = function () {};
   define(c, Symbol.toStringTag, { value: 'console', configurable: true });
   define(W, 'console', { value: c, writable: true, configurable: true });
@@ -169,6 +171,7 @@ const report = (e) => {
     } finally { reporting = false; }
   }
   if (host) { host.fault({ message, filename: String(e?.sourceURL ?? ''), lineno: +e?.line || 0, colno: +e?.column || 0 }); return; }
+  if (live) live.fault(e, document.o$live);
   log('uncaught', message + (e?.sourceURL ? ` (${e.sourceURL}:${e.line})` : '') + (e?.stack ? '\n' + String(e.stack).split('\n').slice(0, 6).join('\n') : ''));
 };
 /** Calls something of the page. What it throws must not stop what is going on here. */

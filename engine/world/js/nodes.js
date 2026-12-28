@@ -60,7 +60,9 @@ class Node extends EventTarget {
   get o$v() { return nodeAt(Tv[this.o$i]); }
   get o$n() { return nodeAt(Tn[this.o$i]); }
   get nodeType() { return this.o$t; }
-  get nodeName() { return ''; }
+  // These differ by kind, and all the same are of this class alone: sanitizers take them from here for any node.
+  get nodeName() { return this.o$nm; }
+  get o$nm() { return ''; }
   get baseURI() { return docOf(this).o$base(); }
   get isConnected() { return this.o$c; }
   get ownerDocument() { return this.o$t === 9 ? null : this.o$d; }
@@ -71,10 +73,14 @@ class Node extends EventTarget {
   get previousSibling() { return this.o$v; }
   get nextSibling() { return this.o$n; }
   get childNodes() { const x = more(this); return x.kids ?? (x.kids = liveList(NodeList, childrenOf, this)); }
-  get nodeValue() { return null; }
-  set nodeValue(v) {}
-  get textContent() { return null; }
-  set textContent(v) {}
+  get nodeValue() { return this.o$nv; }
+  set nodeValue(v) { this.o$nv = v; }
+  get o$nv() { return null; }
+  set o$nv(v) {}
+  get textContent() { return this.o$tx; }
+  set textContent(v) { this.o$tx = v; }
+  get o$tx() { return null; }
+  set o$tx(v) {}
   hasChildNodes() { return Tf[this.o$i] !== 0; }
   getRootNode(o) { let r = rootOf(this); if (o?.composed) while (r.o$host) r = rootOf(r.o$host); return r; }
   contains(n) { if (n === undefined) throw new TypeError('contains needs 1 argument'); if (n !== null) asNode(n, 'the argument of contains'); return holds(this, n); }
@@ -208,7 +214,7 @@ const makeObject = (i, doc, on) => {
   if (kind !== 1) { const n = kind === 3 ? new TextMaker(3, doc, native.tTake(i), i) : new CommentMaker(8, doc, native.tTake(i), i); n.o$c = on; return objects[i] = n; }
   const local = nameOf(w >>> 10), space = w >> 4 & 3; let e;
   if (space === 0) e = new (htmlMakers.get(local) ?? (local.includes('-') && isCustomName(local) ? plainMaker : unknownMaker))(doc, local, HTML, null, i);
-  else if (space === 1) e = new (svgMakers.get(local) ?? svgMaker)(doc, local, SVG, null, i);
+  else if (space === 1) e = new (svgMakers.get(local) ?? makeSvgMaker(local))(doc, local, SVG, null, i);
   else e = new mathMaker(doc, local, MATH, null, i);
   e.o$c = on; objects[i] = e;
   if (space === 0) e.o$hook?.make?.(e);
@@ -683,10 +689,10 @@ class CharacterData extends Node {
   get data() { return this.o$s; }
   set data(v) { setData(this, v === null ? '' : str(v)); }
   get length() { return this.o$s.length; }
-  get nodeValue() { return this.o$s; }
-  set nodeValue(v) { setData(this, v === null || v === undefined ? '' : str(v)); }
-  get textContent() { return this.o$s; }
-  set textContent(v) { setData(this, v === null || v === undefined ? '' : str(v)); }
+  get o$nv() { return this.o$s; }
+  set o$nv(v) { setData(this, v === null || v === undefined ? '' : str(v)); }
+  get o$tx() { return this.o$s; }
+  set o$tx(v) { setData(this, v === null || v === undefined ? '' : str(v)); }
   substringData(at, n) { need(arguments, 2, 'substringData'); at = u32(at); if (at > this.o$s.length) fail('IndexSizeError', 'behind the end of the text'); return this.o$s.substr(at, u32(n)); }
   appendData(s) { need(arguments, 1, 'appendData'); replaceData(this, this.o$s.length, 0, str(s)); }
   insertData(at, s) { need(arguments, 2, 'insertData'); replaceData(this, u32(at), 0, str(s)); }
@@ -699,7 +705,7 @@ define(CharacterData.prototype, Symbol.unscopables, { value: { __proto__: null, 
 const textSink = (done) => { let all = ''; return new WritableStream({ write(s) { all += html(s); }, close() { done(all); } }); };
 class Text extends CharacterData {
   constructor(s = '') { return makeText(document, str(s)); }
-  get nodeName() { return '#text'; }
+  get o$nm() { return '#text'; }
   get wholeText() { let n = this; while (n.o$v && (n.o$v.o$t === 3 || n.o$v.o$t === 4)) n = n.o$v; let out = ''; for (; n && (n.o$t === 3 || n.o$t === 4); n = n.o$n) out += n.o$s; return out; }
   get assignedSlot() { return openSlot(this); }
   splitText(at) {
@@ -719,7 +725,7 @@ class Text extends CharacterData {
     return n;
   }
 }
-class CDATASection extends Text { get nodeName() { return '#cdata-section'; } }
+class CDATASection extends Text { get o$nm() { return '#cdata-section'; } }
 /** What an instruction says, read like attributes: a map, empty when any of it is not one. */
 const saidBy = (n) => {
   const out = new Map(), s = n.o$s, one = /[ \t\r\n]*([^ \t\r\n="'<>&\/?]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')(?=[ \t\r\n]|$)/y;
@@ -744,7 +750,7 @@ const markIn = (name, scope) => {
 const makeInstruction = (doc, t, s) => { if (!XMLWHOLE.test(t) || s.includes('?>')) fail('InvalidCharacterError', 'this cannot be in a processing instruction'); const p = makeData(ProcessingInstruction, 7, doc, s); p.o$q = t; noteMark(p); return p; };
 class ProcessingInstruction extends CharacterData {
   constructor(t, s = '') { need(arguments, 1, 'ProcessingInstruction'); return makeInstruction(document, str(t), str(s)); }
-  get nodeName() { return this.o$q; }
+  get o$nm() { return this.o$q; }
   get target() { return this.o$q; }
   get sheet() { return null; }
   hasAttributes() { return saidBy(this).size > 0; }
@@ -755,7 +761,7 @@ class ProcessingInstruction extends CharacterData {
   removeAttribute(k) { need(arguments, 1, 'removeAttribute'); const all = saidBy(this); if (all.delete(str(k))) saysNow(this, all); }
   toggleAttribute(k, on) { need(arguments, 1, 'toggleAttribute'); k = str(k); if (badName(k, true)) fail('InvalidCharacterError', `"${k}" is no name of an attribute`); const all = saidBy(this), has = all.has(k); on = on === undefined ? !has : !!on; if (on === has) return on; if (on) all.set(k, ''); else all.delete(k); saysNow(this, all); return on; }
 }
-class Comment extends CharacterData { constructor(s = '') { return makeData(Comment, 8, document, str(s)); } get nodeName() { return '#comment'; } }
+class Comment extends CharacterData { constructor(s = '') { return makeData(Comment, 8, document, str(s)); } get o$nm() { return '#comment'; } }
 const dataMaker = (C) => { const M = function (type, doc, s, i) { this.o$t = type; this.o$d = doc; this.o$i = i ?? newNumber(this, type, 0, 0); this.o$c = false; this.o$k = null; this.o$x = null; this.o$e = null; this.o$s = s; }; M.prototype = C.prototype; return M; };
 const TextMaker = dataMaker(Text), CommentMaker = dataMaker(Comment), dataMakers = new Map([[Comment, CommentMaker], ...[CDATASection, ProcessingInstruction].map((C) => [C, dataMaker(C)])]);
 const makeText = (doc, s) => new TextMaker(3, doc, s);
@@ -807,7 +813,7 @@ const attrChanged = (e, key, old, value) => {
   if (tally.waiting.length) flush();
 };
 class Attr extends Node {
-  get nodeName() { return this.name; }
+  get o$nm() { return this.name; }
   get name() { return this.o$r ? this.o$r + ':' + this.o$q : this.o$q; }
   get localName() { return this.o$q; }
   get prefix() { return this.o$r; }
@@ -816,10 +822,10 @@ class Attr extends Node {
   get specified() { return true; }
   get value() { return this.o$el ? this.o$el.o$a[this.o$at()+1] : this.o$value; }
   set value(v) { v = str(v); if (this.o$el) changeAttr(this.o$el, this.o$at(), v); else this.o$value = v; }
-  get nodeValue() { return this.value; }
-  set nodeValue(v) { this.value = v === null || v === undefined ? '' : v; }
-  get textContent() { return this.value; }
-  set textContent(v) { this.value = v === null || v === undefined ? '' : v; }
+  get o$nv() { return this.value; }
+  set o$nv(v) { this.value = v === null || v === undefined ? '' : v; }
+  get o$tx() { return this.value; }
+  set o$tx(v) { this.value = v === null || v === undefined ? '' : v; }
   o$at() { return findAttrNS(this.o$el, this.o$u, this.o$q); }
 }
 const AttrMaker = makerOf(Attr);
@@ -876,13 +882,13 @@ const checkName = (ns, name, attribute) => {
 };
 
 class Element extends Node {
-  get nodeName() { return this.tagName; }
+  get o$nm() { return this.tagName; }
   get tagName() { const n = this.o$r ? this.o$r + ':' + this.o$q : this.o$q; return this.o$u === HTML && this.o$d.o$html ? upperOf(n) : n; }
   get localName() { return this.o$q; }
   get namespaceURI() { return this.o$u; }
   get prefix() { return this.o$r; }
-  get textContent() { return textOf(this); }
-  set textContent(v) { setText(this, v === null || v === undefined ? '' : str(v)); }
+  get o$tx() { return textOf(this); }
+  set o$tx(v) { setText(this, v === null || v === undefined ? '' : str(v)); }
   get id() { return attr(this, 'id') ?? ''; }
   set id(v) { setAttr(this, 'id', str(v)); }
   get className() { return attr(this, 'class') ?? ''; }
@@ -1039,7 +1045,7 @@ const makeElement = (doc, local, ns, prefix, is, sync, reg) => {
     e = M !== undefined ? new M(doc, local, ns, prefix) : local.includes('-') && isCustomName(local) ? new plainMaker(doc, local, ns, prefix) : new unknownMaker(doc, local, ns, prefix);
     if (is !== null) more(e).is = is;
     e.o$hook?.make?.(e);
-  } else if (ns === SVG) e = new (svgMakers.get(local) ?? svgMaker)(doc, local, ns, prefix);
+  } else if (ns === SVG) e = new (svgMakers.get(local) ?? makeSvgMaker(local))(doc, local, ns, prefix);
   else e = new (ns === MATH ? mathMaker : otherMaker)(doc, local, ns, prefix);
   if (reg !== undefined) setReg(e, reg);
   return e;
@@ -1047,9 +1053,9 @@ const makeElement = (doc, local, ns, prefix, is, sync, reg) => {
 
 class DocumentFragment extends Node {
   constructor() { return makeFragment(document); }
-  get nodeName() { return '#document-fragment'; }
-  get textContent() { return textOf(this); }
-  set textContent(v) { setText(this, v === null || v === undefined ? '' : str(v)); }
+  get o$nm() { return '#document-fragment'; }
+  get o$tx() { return textOf(this); }
+  set o$tx(v) { setText(this, v === null || v === undefined ? '' : str(v)); }
   getElementById(id) { return byId(this, str(id)); }
 }
 mix(DocumentFragment, parentNode);
@@ -1058,7 +1064,7 @@ const FragmentMaker = makerOf(DocumentFragment);
 const makeFragment = (doc) => new FragmentMaker(11, doc);
 
 class DocumentType extends Node {
-  get nodeName() { return this.o$q; }
+  get o$nm() { return this.o$q; }
   get name() { return this.o$q; }
   get publicId() { return this.o$pub; }
   get systemId() { return this.o$sys; }

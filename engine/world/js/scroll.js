@@ -30,7 +30,7 @@ let scrolled = null; const hasScrolled = (e) => {
     const all = scrolled; scrolled = null;
     const deep = (e) => e.o$d.o$box?.deep ?? 0; for (const e of [...all].sort((a, b) => deep(a) - deep(b))) {
       const x = e.o$x, old = x.told, now = gauge === null ? [x.left, x.top] : scrollOf(e); x.told = undefined; if (!e.o$c || (old[0] === now[0] && old[1] === now[1])) continue;
-      const to = isWindow(e) ? e.o$d : e; for (const t of ['scroll', 'scrollend']) fire(to, t, { bubbles: to !== e });
+      lookedAt = -1; const to = isWindow(e) ? e.o$d : e; for (const t of ['scroll', 'scrollend']) fire(to, t, { bubbles: to !== e });
     }
   });
 };

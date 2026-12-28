@@ -135,22 +135,23 @@ const usable = (j, was) => (rests) => {
 };
 const itemOf = (n) => { const e = items[n]; if (!e || !e.o$c) throw new Error('that item is no longer there: read the page again'); return e; };
 const KEYCODES = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, ' ': 32 };
-const keyOf_ = (k) => ({ key: k, code: k === ' ' ? 'Space' : /^[a-z]$/i.test(k) ? 'Key' + upper(k) : /^\d$/.test(k) ? 'Digit' + k : k, keyCode: KEYCODES[k] ?? (k.length === 1 ? upper(k).charCodeAt(0) : 0), ...hand.keys });
+const keyOf_ = (k) => ({ key: k, code: k === ' ' ? 'Space' : /^[a-z]$/i.test(k) ? 'Key' + upper(k) : /^\d$/.test(k) ? 'Digit' + k : k, keyCode: KEYCODES[k] ?? (k.length === 1 ? upper(k).charCodeAt(0) : 0), ...hand.keys, ...hand.as });
 /** Puts text in a field as typing does: the value is changed below what frameworks watch, then `input` tells them. */
-const typeSteps = (e, text) => {
+/** `data`: what the page is told, when that is not all of the text. */
+const typeSteps = (e, text, data = text) => {
   const steps = [() => { moveFocus(e); }];
   if (isEditable(e) && !is(e, 'input', 'textarea')) { steps.push(...((b) => [b[1], () => { if (!b[0].o$canceled) { setText(e, text); return [act(e, 'input', InputEvent, { data: text, inputType: 'insertText', cancelable: false })[1]]; } return undefined; }])(act(e, 'beforeinput', InputEvent, { data: text, inputType: 'insertText' }))); return steps; }
-  const last = text.at(-1), k = last === undefined ? keyOf_('Backspace') : keyOf_(last), down = act(e, 'keydown', KeyboardEvent, k), before = act(e, 'beforeinput', InputEvent, { data: text || null, inputType: text ? 'insertText' : 'deleteContentBackward' });
+  const last = text.at(-1), k = last === undefined ? keyOf_('Backspace') : keyOf_(last), down = act(e, 'keydown', KeyboardEvent, k), before = act(e, 'beforeinput', InputEvent, { data: data || null, inputType: data ? 'insertText' : 'deleteContentBackward' });
   steps.push(down[1]); if (last !== undefined) steps.push(act(e, 'keypress', KeyboardEvent, { ...k, charCode: last.charCodeAt(0), keyCode: last.charCodeAt(0) })[1]); steps.push(before[1], () => {
     if (before[0].o$canceled) return undefined; const proto = is(e, 'input') ? W.HTMLInputElement.prototype : W.HTMLTextAreaElement.prototype; const max = e.maxLength; fieldValue(proto).set.call(e, max >= 0 ? text.slice(0, max) : text); e.o$x.typed = true; e.o$x.typing = true;
-    return [act(e, 'input', InputEvent, { data: text || null, inputType: text ? 'insertText' : 'deleteContentBackward', cancelable: false })[1]];
+    return [act(e, 'input', InputEvent, { data: data || null, inputType: data ? 'insertText' : 'deleteContentBackward', cancelable: false })[1]];
   }, act(e, 'keyup', KeyboardEvent, k)[1]);
   return steps;
 };
 /** The setters as they are here: pages put their own over them. */
 const setters = new Map([W.HTMLInputElement, W.HTMLTextAreaElement].map((C) => [C.prototype, Object.getOwnPropertyDescriptor(C.prototype, 'value')])), fieldValue = (p) => setters.get(p);
 /** Puts letters in the place of others in a field, and the caret behind them, as a key does. */
-const typeAt = (e, from, to, s) => { const v = e.value; return [...typeSteps(e, v.slice(0, from) + s + v.slice(to)).slice(-3, -1), () => { if (from + s.length < e.value.length && e.selectionStart !== null) e.setSelectionRange(from + s.length, from + s.length); }]; };
+const typeAt = (e, from, to, s) => { const v = e.value; return [...typeSteps(e, v.slice(0, from) + s + v.slice(to), s).slice(-3, -1), () => { if (from + s.length < e.value.length && e.selectionStart !== null) e.setSelectionRange(from + s.length, from + s.length); }]; };
 /** Moves the caret of a field. Held Shift leaves the other end of what is chosen where it is. */
 const moveCaret = (e, k, held) => {
   const v = e.value, a = e.selectionStart, b = e.selectionEnd; if (a === null) return;
@@ -159,14 +160,14 @@ const moveCaret = (e, k, held) => {
   if (held) e.setSelectionRange(Math.min(still, to), Math.max(still, to), to < still ? 'backward' : 'forward'); else e.setSelectionRange(to, to);
 };
 const pressSteps = (k) => {
-  const e = focusNow(), o = keyOf_(k), down = act(e, 'keydown', KeyboardEvent, o), steps = [down[1]];
+  hand.last = false; const e = focusNow(), o = keyOf_(k), down = act(e, 'keydown', KeyboardEvent, o), steps = [down[1]];
   steps.push(() => {
     if (down[0].o$canceled) return undefined; const more = [];
     const { ctrlKey, metaKey, altKey } = hand.keys, field = is(e, 'textarea') || (is(e, 'input') && isTextual(e));
     if ((ctrlKey || metaKey) && lower(k) === 'a' && field) return [() => { e.select(); }]; if (ctrlKey || metaKey || altKey) return undefined;
     if (field && ['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(k)) return [() => moveCaret(e, k, hand.keys.shiftKey)];
     if ((k === 'Backspace' || k === 'Delete') && field) return [() => { const v = e.value, a = e.selectionStart ?? v.length, b = e.selectionEnd ?? v.length, from = a === b && k === 'Backspace' ? Math.max(a - 1, 0) : a, to = a === b && k === 'Delete' ? b + 1 : b; return v.slice(from, to) ? typeAt(e, from, to, '') : undefined; }];
-    if (k === 'Enter' || k.length === 1) { const p = act(e, 'keypress', KeyboardEvent, { ...o, charCode: k === 'Enter' ? 13 : k.charCodeAt(0) }); more.push(p[1], () => {
+    if (k === 'Enter' || k.length === 1) { const p = act(e, 'keypress', KeyboardEvent, { ...o, charCode: k === 'Enter' ? 13 : k.charCodeAt(0), keyCode: k === 'Enter' ? 13 : k.charCodeAt(0) }); more.push(p[1], () => {
       if (p[0].o$canceled) return undefined;
       if (k === 'Enter' && is(e, 'input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image'].includes(e.type)) { blurred(e); const f = formOf(e); if (f) { const b = fieldsOf(f).find(isSubmit); if (b) { if (!isOff(b)) return [act(b, 'click', PointerEvent, { ...pointer, isPrimary: false, detail: 0 })[1]]; } else askSubmit(f, null); } return undefined; }
       if ((k === 'Enter' || k === ' ') && (is(e, 'button', 'summary') || (k === 'Enter' && isLink(e)) || (is(e, 'input') && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(e.type)))) return [act(e, 'click', PointerEvent, { ...pointer, isPrimary: false, detail: 0 })[1]];
@@ -192,6 +193,7 @@ owl.hear = (head, buffer) => {
     if (j.finder) finder = native.evaluate(j.finder, 'owl:find', 1, document.o$base());
     switch (j.do) {
       case 'find': reply(finder.read(j.on, j.get ?? [], j.most ?? 0)); return;
+      case 'live': live.hear(j, reply, (no) => done(no)); return;
       case 'about': reply([document.title, location.href]); return;
       case 'text': wasRead = true; reply([tidy(document.title), readPage()]); return;
       case 'picture': { const e = j.item === undefined && j.on === undefined ? null : aim(j), old = wasRead, value = j.marks ? addItems() : {}; say({ do: 'answer', n: j.n, value: { ...value, unread: !old } }, packPage(e, j.marks, j.paper)); return; }

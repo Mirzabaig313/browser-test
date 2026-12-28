@@ -238,8 +238,9 @@ do, so the card has a process of its own there, `owl-card`. A 2D canvas is missi
 - Page and `owl-card` have one limit together: 500 MB, and 512 more once the page has a card (`--memory` changes both). `owl-card` writes down what it takes after each
   piece of work, at most every 2 ms, and the page adds that to its own when it looks at its memory. Over the limit the page ends and `owl-card` with it; the next page
   gets new processes. While the page waits for one long call it cannot look, so the keeper looks too, five times a second, and ends both when they are more than a quarter over
-  the limit twice in a row. A single buffer or texture that is larger than what the page still has on the card (512 MB in all) is refused before it is made. Until 28 December 2026 only the page's own memory counted there, so a scene could take more on Linux than on a Mac. Before that change 40 examples of three.js were tried on Linux:
-  the most was 782 MB for all processes (`webgpu_mrt`), less than the 1012 MB of today. They have not all been tried again with the common limit yet. `join/card.py` tests it.
+  the limit twice in a row. A single buffer or texture that is larger than what the page still has on the card (512 MB in all) is refused before it is made. Until 28 December 2026 only the page's own memory counted there, so a scene could take more on Linux than on a Mac. With the common limit
+  40 examples of three.js were tried on Linux: none is ended for its memory, the most was 786 MB for all processes (`webgpu_mrt`), and 39 draw their scene. `webgpu_lightprobes_complex` stays black
+  there, as its script runs for more than 5 s on that machine. `join/card.py` tests the limit.
 - What `owl-card` cannot do any more when it reads the first byte of a page: `owl-card --check`. It may run memory that it has written, and the page process may not.
 - The cube of WebGPU: all points as on a Mac with llvmpipe, 99.99 % with SwiftShader. The same with WebGL: 99.96 % and 99.89 %.
 - On a Mac several samples for each point live in the card's fast memory only (`EXT_multisampled_render_to_texture`). ANGLE over Vulkan took new memory for that with

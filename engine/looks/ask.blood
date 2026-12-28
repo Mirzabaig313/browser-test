@@ -572,6 +572,7 @@ pub fn Page.style_text(mut p: Page, n: u32, part: u8, property: [u8], mut out: s
     // Elements below one that is not shown have a style as well.
     let look = p.s.any_look(mut p.t, mut p.f, n)
     if part > 0 { let l = p.s.looks[look.to_u64()]; look = if part == 1 { l.before } else if part == 2 { l.after } else { l.marker } }
+    if look == 0 && part > 0 && property == b"content" { out.push("none"); return true }
     if look == 0 { return false }
     let atom = p.t.atoms.add(property)
     if property.len > 2 && property[0] == '-' && property[1] == '-' {

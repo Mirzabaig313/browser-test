@@ -69,6 +69,7 @@ function engine(e, body, text) {
     case 'internal:control': if (body !== 'enter-frame') break; return { e: 'enter' };
     case 'nth': return { e, n: number(body) };
     case 'visible': return { e, yes: body === 'true' };
+    // `role=` wants all of a name, also without regard to case; `internal:role=`, as `getByRole`, is content with a part of it.
     case 'role': case 'internal:role': return { e: 'role', part: e !== 'role', ...role(body) };
     case 'internal:has': case 'internal:has-not': return { e: e.slice(9), parts: parse(JSON.parse(body)) };
   }

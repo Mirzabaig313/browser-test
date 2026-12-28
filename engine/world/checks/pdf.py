@@ -18,6 +18,11 @@ PAGES = {
              "<div style='background:linear-gradient(90deg,#f00,#00f)'>gradient</div><div style='background:#fff;box-shadow:0 4px 12px #0008;border-radius:12px'>shadow</div><div style='opacity:.5;background:#0a0'>half</div>"
              "<div style='mix-blend-mode:multiply;background:#ff0'>blend</div><div style='filter:blur(2px)'>blurred</div><div style='transform:rotate(5deg);border:2px dashed #333'>turned</div><p style='margin:0;width:100px;height:20px;border-bottom:2px solid #123456'></p>",
     "/wide": "<title>Wide</title><body style='margin:0'><div style='width:1200px;height:40px;background:#0a0'>wide</div>",
+    # One line is left on the first sheet for what follows; `held` and `last` want to stay with their neighbour.
+    "/held": "<title>Held</title><style>@page{margin:0}body{margin:0;font:20px/40px sans-serif}.held{break-after:avoid}.last{break-before:avoid}</style>" + "".join(f"<div>row {i}</div>" for i in range(27)) + "<div class=held>Heading</div><div>under it</div>",
+    "/tail": "<title>Tail</title><style>body{margin:0;font:20px/40px sans-serif}.last{break-before:avoid}</style>" + "".join(f"<div>row {i}</div>" for i in range(27)) + "<div>before</div><div class=last>Tailend</div>",
+    "/lines": "<title>Lines</title><style>body{margin:0;font:20px/40px sans-serif}</style>" + "".join(f"<div>row {i}</div>" for i in range(27)) + "<div>first<br>second<br>third<br>fourth</div>",
+    "/order": "<title>Order</title><style>i{display:inline-block;width:30px}</style><p><i>1st</i>second <i>3rd</i> fourth</p>",
     "/empty": "<title>Empty</title>",
 }
 
@@ -129,6 +134,11 @@ def main():
         check("rich: what is half seen, and a blend", any(b"/Subtype/Form" in h for h in heads) and b"/BM/Multiply" in f.all[3][0], f.all[3][0][-300:]); check("rich: nothing is missing", "could not" not in t and "missing" not in t, t)
     t, f = file("/wide")
     if f: check("a wide page is made smaller", re.match(rb"([\d.]+) 0 0 -", f.ink(0)) and float(re.match(rb"([\d.]+)", f.ink(0))[1]) < 0.13, f.ink(0)[:80])
+    for name, moved in (("held", "Heading"), ("tail", "before"), ("lines", "first")):
+        t, f = file("/" + name)
+        if f: a, z = (f.text(i).replace("|", "") for i in (0, 1)); check(f"{name}: what belongs together goes to the next sheet", len(f.sheets) == 2 and moved not in a and moved in z and "row 26" in a, (len(f.sheets), a[-40:], z))
+    t, f = file("/order")
+    if f: words = f.text(0).replace("|", ""); check("order: boxes in a line are read where they stand", [words.find(w) for w in ("1st", "second", "3rd", "fourth")] == sorted(words.find(w) for w in ("1st", "second", "3rd", "fourth")) and "3rd" in words, words)
     t, f = file("/empty")
     if f: check("an empty page is one sheet", len(f.sheets) == 1, t)
     for a, say in (({"item": 0}, "a PDF is always"), ({"part": 1}, "a PDF is always"), ({"marks": True}, "a PDF is always"), ({"paper": "A0"}, "paper: A4 or Letter")):

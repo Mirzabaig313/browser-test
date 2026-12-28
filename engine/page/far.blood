@@ -21,11 +21,11 @@ pub extern service Far { @indirect fn call(fp: u64, op: u64, c: u64, n: u64, a: 
 @c_fn("owl_world_stays") pub fn stays(p: u64, n: u64) {}
 
 /// After those of `natives.NAMES`, in the order of `handle`.
-pub const NAMES: [str; 69] = [
+pub const NAMES: [str; 71] = [
     "tView", "tCount", "tAtom", "tName", "tLoud", "tNode", "tPut", "tOut", "tFree", "tMove", "tCopy", "tTake", "tText", "tId", "tSetId", "tParse", "tRun", "tRare", "tNewIds", "tRoots", "tIdOf", "tSay", "tFind", "tAhead", "tSilent", "tSize", "tRead",
-    "kBegin", "kLend", "kJoin", "kType", "kShot", "kFile", "kPack", "kFrame", "kScroll", "kEnd",
+    "kBegin", "kLend", "kJoin", "kType", "kShot", "kFile", "kPack", "kFrame", "kScroll", "kOver", "kEnd",
     "pOpen", "pImports", "pSheet", "pSheets", "pDraw", "pFile", "pPaint", "pDoc", "pSize", "pWhere", "pWindow",
-    "gBegin", "gLend", "gKeep", "gJoin", "gImports", "gSheet", "gSheets", "gDrop", "gFollow", "gAsk", "gStyle", "gScroll", "gMissing", "gKnow", "gFrame", "gUnframe", "gFit", "gFace", "gWindow", "gEnd",
+    "gBegin", "gLend", "gKeep", "gJoin", "gImports", "gSheet", "gSheets", "gDrop", "gFollow", "gAsk", "gStyle", "gScroll", "gMissing", "gKnow", "gFrame", "gUnframe", "gFit", "gFace", "gWindow", "gOver", "gEnd",
     "fGet",
 ]
 
@@ -40,7 +40,7 @@ pub fn hold(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.
     let _ = Inside.same_code()
     Inside.run(h.at) { op, c, n, a, e =>
         let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
-        (try { if op < 26 { handle(mut d, h, op, q)? } else if op == 26 { read(d, mut r, q) } else if op < 37 { still(mut d, mut k, op - 27, q)? } else if op < 48 { draw(mut d, mut v, h, op - 37, q)? } else if op > 68 { owl.world.flat.answer(mut f, op - 69, q)? } else { gauge(mut d, mut g, h, op - 48, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+        (try { if op < 26 { handle(mut d, h, op, q)? } else if op == 26 { read(d, mut r, q) } else if op < 38 { still(mut d, mut k, op - 27, q)? } else if op < 49 { draw(mut d, mut v, h, op - 38, q)? } else if op > 70 { owl.world.flat.answer(mut f, op - 71, q)? } else { gauge(mut d, mut g, h, op - 49, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
     }
 }
 /// The same for a worker, which has no tree: only 2D canvases. All of the worker runs inside.
@@ -49,7 +49,7 @@ pub fn hold_flat(h: owl.world.state.Home) needs { looks.letters.Letters, Inside,
     let _ = Inside.crew_code()
     Inside.run_crew(h.at) { op, c, n, a, e =>
         let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
-        (try { if op > 68 { owl.world.flat.answer(mut f, op - 69, q)? } else { fail owl.world.jsc.Refused { why: "a worker has no nodes" } } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+        (try { if op > 70 { owl.world.flat.answer(mut f, op - 71, q)? } else { fail owl.world.jsc.Refused { why: "a worker has no nodes" } } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
     }
     // The thread stays for the next worker, and with it all fonts that are open.
     for i in 0..f.len() { f[i].end() }
@@ -274,6 +274,8 @@ fn still(mut d: owl.world.nodes.Desk, mut k: Vec<owl.world.still.Still>, op: u64
         }
         // kScroll(element, how far its content was moved to the left and up)
         8 => k[0].scroll(num(q, 0), q.number(1), q.number(2))
+        // kOver(element): the mouse is over it
+        9 => k[0].over(num(q, 0))
         _ => { owl.world.still.end(mut d, mut k[0]); k.clear() }
     }
     owl.world.jsc.Js.flag(c, good)
@@ -352,6 +354,8 @@ fn gauge(mut d: owl.world.nodes.Desk, mut g: Vec<owl.world.gauge.Gauge>, h: owl.
         17 => return owl.world.jsc.Js.flag(c, g[0].face(mut d, num(q, 0)))
         // gWindow(width, height, scale, dark, touch, still, print): whether that is new
         18 => return owl.world.jsc.Js.flag(c, g[0].window(mut d, q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32(), q.flag(3), q.flag(4), q.flag(5), q.flag(6)))
+        // gOver(element, whether the mouse is over it)
+        19 => g[0].over(mut d, num(q, 0), q.flag(1))
         _ => { owl.world.gauge.end(mut d, mut g[0]); g.clear() }
     }
     owl.world.jsc.Js.undefined(c)
@@ -376,6 +380,7 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         for (n, w, high, from, to) in r.shots { v[0].shot(mut d, n, w.to_u64(), high.to_u64(), b.view_of()[from..to]) }
         for (n, x) in r.items { if x >= owl.world.picture.SPOT && x != owl.world.picture.STANDS_IN { v[0].spots.push((n, x - owl.world.picture.SPOT)) } else { v[0].items.push((n, x)) } }
         if r.focus != 0 { v[0].focus(mut d, r.focus, r.seen) }
+        for n in r.overs { let _ = d.t.set_over(n, true) }
         let out = owl.world.jsc.make_array(c, [])
         owl.world.jsc.Js.set_at(c, out, 0, owl.world.jsc.make_text(c, b.view_of()[r.more.0..r.more.1]), 0)
         owl.world.jsc.Js.set_at(c, out, 1, owl.world.jsc.Js.number(c, r.mark.to_f64()), 0)
@@ -429,7 +434,7 @@ fn draw(mut d: owl.world.nodes.Desk, mut v: Vec<owl.world.picture.View>, h: owl.
         7 => { v[0].turn(mut d, num(q, 0)); 0 }
         // pSize(): width, height, where it begins, how long all is, in how many parts, whether something was left out, how many numbers found no room, the scale in thousandths, how many numbers are on it and how
         // many of these lie on another item, where it begins: in the window, or in the page when it shows more than that; and of a PDF its sheets and how many parts are missing in it
-        8 => { if q.flag(0) { v[0].large = true }; if q.flag(1) { v[0].small = true }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32(), v[0].sheets.to_u32(), v[0].lost.to_u32()]) }
+        8 => { if q.flag(0) { v[0].large = true }; if q.flag(1) { v[0].small = true; if q.has(2) { v[0].quality = num(q, 2) } }; let x = v[0].size(); return list(c, [x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), if v[0].is_cut { 1 } else { 0 }, v[0].roomless, (v[0].scale * 1000.0).round().to_u32(), v[0].shown(), v[0].covering, v[0].x.to_u32(), (v[0].top + v[0].from).to_u32(), v[0].sheets.to_u32(), v[0].lost.to_u32()]) }
         // pWindow(width, height, points for one of the page), or pWindow(width, height, 0, margins of a sheet: above, right, below, left), all in points of a PDF
         10 => if q.has(6) { v[0].margin(q.number(0).to_f32(), q.number(1).to_f32(), [q.number(3).to_f32(), q.number(4).to_f32(), q.number(5).to_f32(), q.number(6).to_f32()]); 0 } else { v[0].show_in(q.number(0).to_f32(), q.number(1).to_f32(), q.number(2).to_f32()); 0 }
         // pWhere(): for each element that the mouse may be sent to and that is seen in the picture its number, left, top, width, height

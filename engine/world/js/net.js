@@ -178,7 +178,7 @@ const fetch = function fetch(x, o = undefined) {
   let r; try { need(arguments, 1, 'fetch'); r = new Request(x, o); } catch (e) { return Promise.reject(e); }
   const p = promiseParts(), s = r.o$signal; if (s.aborted) return Promise.reject(s.reason);
   let over = false, id = 0, flow = null; s.o$then(() => { if (over && !flow) return; over = true; if (id) letGo(id); p.no(s.reason); if (flow) { const c = flow; flow = null; c.error(s.reason); } });
-  const lost = (why) => { over = true; p.no(new TypeError(`Failed to fetch: ${why}`)); };
+  const lost = (why) => { over = true; p.no(new TypeError(live ? 'Failed to fetch' : `Failed to fetch: ${why}`)); };
   const done = (j, b) => {
     // The rest of an answer that comes in pieces.
     if (flow) { const c = flow; if (j.error !== undefined) { flow = null; c.error(new TypeError(`network error: ${j.error}`)); return; } if (b?.byteLength) c.enqueue(new Uint8Array(b)); if (!j.more) { flow = null; c.close(); } return; }

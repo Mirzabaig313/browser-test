@@ -25,7 +25,7 @@ const fileFor = (url, kind, cors, nonce = '') => new OwnPromise((yes) => {
 /** Gives a sheet to Blood, those before it that it asks for first. One after the other, as their layers count in the order in which they come. */
 const giveSheet = async (part, numbers, layer, above, set) => {
   if (part.file) { const f = await part.file; if (!f) { view.missing++; return; } [part, set] = ((r) => [{ text: r[0], base: f.url }, r[1]])(sheetText(f, set)); }
-  if (view.rules !== null && part.text.includes('@page')) view.rules.push(part.text);
+  if (view.rules !== null && /@page|--[\w-]+\s*:/.test(part.text)) view.rules.push(part.text);
   const all = native.pImports(part.text, part.base), next = [];
   for (let i = 0; i < all.length && view.sheets + next.length < 500; i += 3) { const url = join(all[i], all[i + 1] || part.base); if (url && !above.includes(url) && above.length < 6) next.push([url, all[i + 2], fileFor(url, 'style')]); }
   for (const [url, layer, file] of next) await giveSheet({ file }, numbers, layer, [...above, url], set);
@@ -37,9 +37,12 @@ const POINTS = { px: 0.75, pt: 1, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, pc: 12, 
 const pointsIn = (t, usual) => { const m = /^([\d.]+)([a-z]*)$/.exec(t); if (!m || !isFinite(+m[1])) return usual; return +m[1] === 0 ? 0 : POINTS[m[2]] === undefined ? usual : +m[1] * POINTS[m[2]]; };
 /** The sheets: `size` and `margins` are what was asked for, and what the page says in `@page` comes before that. `own`: its size, too. */
 const paperFor = (size, margins, own) => {
-  let [w, h] = size, m = [...margins];
+  let [w, h] = size, m = [...margins]; const names = new Map();
+  // Own properties of the page may stand in `@page`, those of its root.
+  for (const text of view.rules) for (const rule of text.replace(/\/\*[^]*?\*\//g, '').matchAll(/(?:^|[\s{},;])(?::root|html)\s*(?:,[^{}]*)?\{([^{}]*)\}/g)) for (const [, k, v] of rule[1].matchAll(/(--[\w-]+)\s*:([^;]*)/g)) names.set(k, strip(v));
+  const filled = (v) => { for (let i = 0; i < 10 && v.includes('var('); i++) v = v.replace(/var\(\s*(--[\w-]+)\s*(?:,([^()]*))?\)/, (_, k, usual) => names.get(k) ?? usual ?? ''); return v; };
   for (const text of view.rules) for (const rule of text.replace(/\/\*[^]*?\*\//g, '').matchAll(/@page\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) for (const d of rule[1].replace(/@[\w-]+\s*\{[^{}]*\}/g, '').split(';')) {
-    const i = d.indexOf(':'), name = lower(strip(d.slice(0, i))), v = words(lower(d.slice(i + 1)).replace('!important', '')); if (i < 0 || !v.length) continue;
+    const i = d.indexOf(':'), name = lower(strip(d.slice(0, i))), v = words(lower(filled(d.slice(i + 1))).replace('!important', '')); if (i < 0 || !v.length) continue;
     if (name === 'margin') { const l = v.map((x) => pointsIn(x, NaN)); if (l.length < 5 && l.every((x) => x >= 0)) m = [l[0], l[1] ?? l[0], l[2] ?? l[0], l[3] ?? l[1] ?? l[0]]; }
     else if (name.startsWith('margin-')) { const k = ['top', 'right', 'bottom', 'left'].indexOf(name.slice(7)); if (k >= 0) m[k] = pointsIn(v[0], m[k]); }
     else if (name === 'size') {
@@ -56,13 +59,13 @@ const paperFor = (size, margins, own) => {
 /** Makes the picture of a page that came as one piece. */
 const makePicture = async (j, piece) => {
   const n = (x, a, b, usual) => Number.isInteger(x) && x >= a && x <= b ? x : usual, v = j.view ?? {}, w0 = n(v.w, 200, 4096, WIDTH), h0 = n(v.h, 200, 4096, HEIGHT);
-  const [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, n(v.scale, 1, 4, 1), v.dark === true, v.touch === true, v.still === true, ...(j.paper ?? (v.media ? [0, 0] : [])), ...(v.media ? [v.media === 'print'] : [])), { base, sheets, set, bases, window } = parseJson(about);
+  const dense = v.scale >= 1 && v.scale <= 4 ? v.scale : 1, [about, mark, ids, ...files] = native.pOpen(piece, w0, h0, dense, v.dark === true, v.touch === true, v.still === true, ...(j.paper ?? (v.media ? [0, 0] : [])), ...(v.media ? [v.media === 'print'] : [])), { base, sheets, set, bases, window } = parseJson(about);
   // A telephone may show a page that is laid out wider than it is, so its picture has fewer points for each of the page.
-  if (v.touch === true && window) { const w = n(window[0], 1, 10000, w0), h = n(window[1], 1, 90000, h0); native.pWindow(w, h, n(v.scale, 1, 4, 1) * w0 / w); }
+  if (v.touch === true && window) { const w = n(window[0], 1, 10000, w0), h = n(window[1], 1, 90000, h0); native.pWindow(w, h, dense * w0 / w); }
   for (let i = 0; i < files.length; i += 3) blobs.set(files[i], new Blob([files[i + 2]], { type: files[i + 1] }));
   const roots = ids.trim().split(' ').map(Number), parts = roots.map((_, i) => (sheets[i] ?? []).map((p) => p.url === undefined ? p : { file: fileFor(String(p.url), 'style', p.cors, String(p.nonce)) }));
   for (let i = 0; i < roots.length; i++) { native.pDoc(roots[i]); const numbers = []; for (const p of parts[i]) await giveSheet(p, numbers, 0, [], set || 'utf-8'); native.pSheets(roots[i], numbers.join(' ')); }
-  native.pDoc(1); if (j.paper) native.pWindow(...paperFor(j.paper, j.margins ?? [0, 0, 0, 0], j.own === true)); if (j.large || j.jpeg) native.pSize(!!j.large, !!j.jpeg);
+  native.pDoc(1); if (j.paper) native.pWindow(...paperFor(j.paper, j.margins ?? [0, 0, 0, 0], j.own === true)); if (j.large || j.jpeg) native.pSize(!!j.large, !!j.jpeg, ...(j.quality ? [j.quality] : []));
   for (let round = 0; round < VIEW_ROUNDS; round++) {
     const list = native.pDraw(!!j.full, j.part, mark, ...(j.area ?? [])), files = [], same = new Map();
     for (let i = 0; i < list.length; i += 5) { const kind = list[i], url = join(list[i + 2], list[i + 3] || (bases?.[roots.indexOf(list[i + 4])] ?? base)), key = kind + ' ' + url; let f = same.get(key); if (!f) same.set(key, f = fileFor(url, kind ? 'font' : 'image')); files.push([kind, list[i + 1], f, list[i + 4]]); }
