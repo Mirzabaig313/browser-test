@@ -12,6 +12,8 @@ crate-type = ["staticlib", "rlib"]
 # Exact versions: a new one is a decision, not an accident.
 [dependencies]
 libc = "=0.2.192"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # Pure Rust, MIT.
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 

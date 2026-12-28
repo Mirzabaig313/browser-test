@@ -60,7 +60,7 @@ Loaders in workers (`three.js`: a Draco model of 34,834 points and two KTX2 text
 | --- | --- |
 | `src/host.rs` | the interface, with all that a host must do |
 | `src/check.rs`, `src/memory.rs` | sizes and offsets that a page gives; what all threads together may use |
-| `src/gpu.rs`, `src/lean.rs`, `src/shade.rs`, `js/webgpu.js` | WebGPU; the second saves the memory of attachments, the third gives shaders an output that Metal needs |
+| `src/gpu.rs`, `src/lean.rs`, `src/shade.rs`, `js/webgpu.js` | WebGPU; the second saves the memory of attachments, the third gives shaders an output that Metal needs, and functions their storage textures |
 | `src/gl.rs`, `src/lane.rs`, `js/webgl*.js` | WebGL; the second is the thread for long lists |
 | `src/flat.rs`, `src/letters.rs`, `src/quartz.rs`, `js/flat.js`, `js/colors.js` | 2D and text, on Core Graphics and Core Text |
 | `src/picture.rs`, `js/pictures.js` | picture files, `ImageBitmap` |
@@ -249,6 +249,18 @@ do, so the card has a process of its own there, `owl-card`. A 2D canvas is missi
   and a new build. Two builds on two computers gave the same bytes. The archive, its checksum and the link to its run are in `angle/`.
 - The large scene `plain`, 13 passes with 14,000 things, comes out right, but not within the 5 seconds that the card may work on one thing: with 60 it does.
 
+## The process for the card on a Mac
+
+It is built, but switched off: `owl-keeper --card-beside` uses it. Without the switch a page that draws in 3D does it itself, as before, and is opened a second time for that.
+
+- `owl-card` is the same program and the line the same as on Linux. The page process then never touches the graphics card, so its own rules stay those of a page that only reads.
+- The 2D canvas is drawn by Core Graphics in `owl-card` too (`src/flat.rs`), not in the page.
+- 3D can come at any time, also after a click or in a frame. No page is opened a second time.
+- Waiting for the card, making shaders included, is not time of the script, up to 20 s for each script. That is so in both ways, with the card in the process of the page too (`src/clock.rs`). With 256 shaders one after the other (`compile_async` of three.js) that decides whether the scene appears: 8.5 s on an Apple M4, of which the driver takes nearly all.
+- Page and card have one limit together, as on Linux.
+- `join/check.py`, `join/frames.py` and `join/limits.py` take `--card-beside` behind the folder and then ask for what is right there; `join/card.py` tests the process itself.
+- The start writes `sandbox_extension_issue_file failed` once to the error output. Nothing is missing because of it.
+
 ## A 2D canvas on Linux: what our own painter lacks
 
 On a Mac Core Graphics draws the 2D canvas (`src/flat.rs`). On Linux there is none yet, and `getContext('2d')` gives `null`. The painter in
@@ -289,15 +301,38 @@ do its work. `mapAsync` of a page is not covered. Tests that need a real card ar
 **What the JIT would change.** Scripts that compute something for each of many points in each picture. Point cloud of PlayCanvas: `open` takes 4.2 s without, 1.8 s with it. `webgpu_lod_transition` of three.js: 50 to 60 ms for a picture without,
 18 ms with it, Chrome 17 ms. Both can be used without. In the second about 29 % of the time of the main thread is spent waiting for the other thread in `destroy`, for the canvas texture of the last picture. That is ours, and open.
 
-**Examples of three.js with WebGPU** (`--kind gpu`, numbers 0 to 79 of 225, chosen by the rule in run.py, r188, Apple M4, 28 December 2026, beside Chrome with its card). The scene of 74 is the one Chrome shows,
-judged by eye (the rule is in checks/public/README.md); 17 of those that differed were tried again with the same number of pictures: movement, or texts and panels of the page, are the cause in 16. In `compute_particles_rain` the drops fall in other places; why is not proved. The other six:
+**Examples of three.js with WebGPU.** All 225 were looked at, by eye, on one Mac, 28 December 2026: the scene of 207 is the one Chrome shows. The other 18 are in the three tables and the texts below.
+`tsl_test` is one of them: it cannot be judged. The tables say what happened on that day. Seen again a day later on the same Mac, with Chrome's scene: `compile_async` and `vxgi_sponza`. `demo_hall` and `renderer_pathtracer` got further and are still ended at a limit.
+
+The first 80 (`--kind gpu`, numbers 0 to 79 of 225, chosen by the rule in run.py, r188, Apple M4, 28 December 2026, beside Chrome with its card). The scene of 75 is the one Chrome shows,
+judged by eye (the rule is in checks/public/README.md); 17 of those that differed were tried again with the same number of pictures: movement, or texts and panels of the page, are the cause in 16. In `compute_particles_rain` the drops fall in other places; why is not proved. The other five:
 
 | Example | What happens | Cause |
 |---|---|---|
-| `tsl_editor` | its picture stayed black | `import()` in code made with `Function` did not know the import map; repaired, not tried again on a Mac yet |
 | `struct_drawindirect` | draws nothing | It asks for more instances in an indirect draw than its buffers have. The WebGPU library draws nothing then, Chrome draws. The check cannot be switched off alone: it also guards indices. |
 | `impostors` | black | needs more than the 500 MB of graphics memory a page may have (Chrome: 1.45 GB for all) |
 | `generator_city`, `postprocessing_ssr_stochastic`, `meshlets_instanced` | the page is ended | more than the 1012 MB a page may have in all (Chrome: 1.2, 2.4 and 1.7 GB); the first also makes shaders for longer than 5 s |
+
+Numbers 80 to 159, same day, same rule: the scene of 73 is the one Chrome shows. The other seven:
+
+| Example | What happens | Cause |
+|---|---|---|
+| `vxgi_sponza` | the page is ended | more than the 1012 MB a page may have in all (Chrome: 2.0 GB). 275 MB of it were decoded pictures that the card had already; these are let go now, it takes 860 MB and the scene is Chrome's. On Linux with the software driver it still takes too much |
+| `lightprobes_sponza` | not known | after 300 pictures the picture is still black in both browsers; nothing is reported as missing or wrong |
+| `compile_async` | a script was ended after 5 s | 256 shaders were made in one script, and that counted as its time; repaired since, and the scene is Chrome's |
+| `renderer_pathtracer` | black | its shader hands a storage texture to a function that writes to it; naga refuses that ("Not a global variable"). Repaired since. With 50 pictures it draws on Linux with 746 MB; on a Mac with 300 pictures the page is ended with more than 1012 MB, why is not looked at yet |
+| `compute_reduce` | draws nothing | wants `subgroups`, which naga 31 does not read |
+| `meshlets_meshes`, `performance` | the page is ended | more than the 1012 MB a page may have in all |
+
+Numbers 160 to 224, same day, same rule: the scene of 59 is the one Chrome shows. `tsl_test` could not be judged, as its files are not in the package. The other five:
+
+| Example | What happens | Cause |
+|---|---|---|
+| `custom_fog` | a script is ended after 5 s | its terrain is computed in the script (`ImprovedNoise`, `thermalErode`, `ForestGenerator`): 13 s without the JIT. With 40 s allowed the scene is Chrome's |
+| `demo_hall` | a script is ended after 5 s | with 40 s allowed the scene is Chrome's, but one shader was refused, as naga does not work out `mix` of plain numbers; repaired. Then its 18 s of making pipelines and 5 s of script were one script without a pause; they have pauses now. What is left is the baking of its light, over 5 s of script in one go |
+| `meshlets_dag` | a script is ended after 5 s | with 40 s allowed also: meshopt's `simplifyAttr` and `buildMeshlets`, in WebAssembly without the JIT, take over a minute |
+| `meshlets_impostors` | a script is ended after 5 s | over 30 s without the JIT: meshopt's `buildMeshlets` in WebAssembly, and the noise of its terrain (Chrome takes 5.1 GB for it) |
+| `materials_texture_html` | the texture is black | needs an SVG picture with `foreignObject`, which is missing |
 
 Modules of WebAssembly in real pages, each with the picture of Chrome: Draco, Basis and KTX2, meshopt, Rapier, Ammo, Jolt. Without the JIT the physics is slow. One step of a heap of 800
 bodies, ms for each picture, one run of 100 pictures on an Apple M4, same steps, and the one body compared is at the same height at the end as in Chrome:
@@ -417,6 +452,10 @@ Mended: limits of a device above the usual ones were promised but not given (tex
 taken for ours when they had the same number, debug groups and passes that do not end, formats without their feature, the settings of a canvas.
 Mended later, so that the "second sample" is no longer unseen: 243 of 300 and 204 of 264.
 
+* **A function that gets a storage texture** may write to it by the standard, and naga refuses it ("Not a global variable"). Each such call gets a copy of the function with the texture itself in it (`direct` in `shade.rs`), at most 200 more functions
+  for a shader. Errors in such a shader come without the line of its text.
+* **`create…PipelineAsync`** answers in a task of its own. The pipeline itself is made at once, on the thread of the page or in the process of the card.
+* **Decoded pictures** can be read again from their files. When 32 MB of them were read or went to the card, their points are let go at once, not only when the task ends: three.js keeps each picture for ever.
 * **`multisample.mask`** was without any effect: wgpu 31 gives it to Metal nowhere. A pipeline that has one gets a fragment shader with one more output (`shade.rs`). Without a fragment shader the mask still does nothing, as in Chrome on a Mac.
 * **A depth from the fragment shader** is held in the range of the viewport, with one and with several samples. Metal does that only when it does not clip at the near and the far plane, so for these pipelines
   the vertex shader clips there itself (`shade.rs`). Such a vertex shader has room for one output less.
@@ -431,6 +470,6 @@ Mended later, so that the "second sample" is no longer unseen: 243 of 300 and 20
 Pictures a second have to be measured by a script that asks often: between two calls of a tool a page comes to rest when nothing in it is waited for, and it goes on with the next call. One that asks every 0.3 s sees a pause of 0.3 s.
 
 What is left lies mostly in the translator of shaders (naga 31): many functions cannot be computed while translating (`pack4x8unorm`, `transpose`, `modf` and others in a `const`), abstract numbers in results,
-no check of uniformity and of pointers to the same thing, no subgroups, no `texture_external`. Real pages do not meet the first: the WGSL of Babylon.js 9.40 and PlayCanvas 2.25 (all files) and three.js uses these
+no check of uniformity and of pointers to the same thing, no subgroups, no `texture_external`. Of real pages one has met the first, with `mix` of plain numbers (three.js, `demo_hall`); that and `smoothstep` are worked out before naga since then. Otherwise the WGSL of Babylon.js 9.40 and PlayCanvas 2.25 (all files) and three.js uses these
 functions only on values of the running shader, and there they work, also with plain numbers in a `let`. No newer naga than 31.0.1 was out on 28 December 2026, and nothing about them is among its unreleased changes.
 PlayCanvas has shaders with subgroups, but asks for the feature first. Also: 4 to 5 tests of each sample compute too long without the JIT.

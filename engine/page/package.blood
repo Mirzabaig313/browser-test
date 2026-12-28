@@ -5,7 +5,8 @@ Package {
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     ffi: Ffi {
         symbols: ["*", "@indirect"]
-        macos: Link { frameworks: ["JavaScriptCore", "Foundation"], libs: ["icucore"] }
+        // owl_box: ../box, built by build.py.
+        macos: Link { frameworks: ["JavaScriptCore", "Foundation"], lib_dirs: ["mac/lib"], libs: ["icucore", "owl_box"] }
         // See linux/build.sh.
         linux: Link { lib_dirs: ["linux/lib"], libs: ["owl_script", "owl_box", "JavaScriptCore", "WTF", "bmalloc", "owl_alone", "icui18n", "icuuc", "icudata", "stdc++", "m"] }
     }

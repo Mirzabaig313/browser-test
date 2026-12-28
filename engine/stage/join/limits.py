@@ -4,6 +4,8 @@
 DIR has owl-keeper, owl-world and libowl_stage.dylib. The limits are set low, so nothing here takes much. It ends with 1 when something is BAD."""
 import http.server, json, os, subprocess, sys, threading, time
 
+# `--card-beside` behind DIR: the card has a process of its own, as always on Linux.
+BESIDE = ["--card-beside"] if "--card-beside" in sys.argv or sys.platform == "linux" else []
 K = os.path.abspath(sys.argv[1]); bad = 0; LOW = ("--memory", "150", "--script-seconds", "1")
 # 80 MB at a time, as the limit is looked at between two tasks. 400 MB at most, should the limit not work.
 EAT = "const all = []; const eat = () => { if (all.length < 50) { for (let i = 0; i < 10; i++) all.push(new Uint8Array(8e6).fill(7)); setTimeout(eat, 5); } }; "
@@ -22,7 +24,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=server.serve_forever, daemon=True).start(); U = f"http://127.0.0.1:{server.server_port}"
 
 class Agent:
-    def __init__(self, *a): self.p = subprocess.Popen([K + "/owl-keeper", *a], stdin=-1, stdout=-1, stderr=subprocess.DEVNULL, text=True); self.n = 0
+    def __init__(self, *a): self.p = subprocess.Popen([K + "/owl-keeper", *BESIDE, *a], stdin=-1, stdout=-1, stderr=subprocess.DEVNULL, text=True); self.n = 0
     def tool(self, name, **a):
         """All texts of the answer, as an agent gets them."""
         self.n += 1; self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": name, "arguments": a}}) + "\n"); self.p.stdin.flush()
@@ -58,6 +60,12 @@ check("memory, a page that takes it itself: the worker goes first, then the page
 # With the card a page has 512 MB more, and the line counts them. It draws first: where the card has a process of its own, that starts then.
 FILES["/much.html"] = "<p>page</p><script>const g = document.createElement('canvas').getContext('webgl2'); g.clear(16384); g.finish(); window.all = []; for (let i = 0; i < 80; i++) all.push(new Uint8Array(8e6).fill(7));</script>"
 a = Agent("--memory", "50", "--with-3d"); t = a.tool("open", url=U + "/much.html"); t = t if "Limit:" in t else t + a.until(); check("memory, with the card: the numbers are right", t, "took more than 562 MB. owl-keeper --memory 612 allows twice as much", once); a.end()
+# Making shaders is not the time of the script, wherever the card is. The page does it for two and a half seconds and may run for one.
+FILES["/shaders.html"] = """<p>page</p><script>(async () => { const d = await (await navigator.gpu.requestAdapter()).requestDevice(); const end = performance.now() + 2500; let n = 0;
+while (performance.now() < end) { n++; const lines = Array.from({ length: 60 }, (_, i) => `x = x * ${n + i}.5 + sin(x + ${i}.0) * o[${i}];`).join(' ');
+  d.createComputePipeline({ layout: 'auto', compute: { module: d.createShaderModule({ code: `@group(0) @binding(0) var<storage, read_write> o: array<f32>; @compute @workgroup_size(1) fn main() { var x = o[0]; ${lines} o[0] = x; }` }) } }); }
+document.querySelector('p').textContent = n > 1 ? 'made' : 'too few'; })().catch((e) => { document.querySelector('p').textContent = e.message; });</script>"""
+a = Agent("--script-seconds", "1", "--with-3d"); t = a.tool("open", url=U + "/shaders.html"); t += a.tool("read") if "made" in t or "Limit:" in t else a.until(); check("time, making shaders: it is not the script's", t + a.tool("read"), "made", lambda t: "Limit:" not in t); a.end()
 # Without a conversation the line goes to the errors, so that the text stays clean.
-r = subprocess.run([K + "/owl-keeper", *LOW, U + "/spin.html"], capture_output=True, text=True, timeout=30); check("time, one page as text: the line is among the errors", r.stderr, "Limit: a script of the page was ended"); check("time, one page as text: not in the text", r.stdout, "after", lambda t: "Limit:" not in t)
+r = subprocess.run([K + "/owl-keeper", *BESIDE, *LOW, U + "/spin.html"], capture_output=True, text=True, timeout=30); check("time, one page as text: the line is among the errors", r.stderr, "Limit: a script of the page was ended"); check("time, one page as text: not in the text", r.stdout, "after", lambda t: "Limit:" not in t)
 print("BAD" if bad else "good", bad); sys.exit(bad > 0)

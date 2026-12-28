@@ -3,7 +3,11 @@
 //! - `multisample.mask`: wgpu gives it to Metal nowhere, so the fragment shader says it, together with its own mask if it has one.
 //! - A depth from the fragment shader has to end in the range of the viewport. Metal does that only when it does not clip at the near
 //!   and the far plane either. So it does not, and the vertex shader clips there with two distances.
-use wgpu::naga::{ArraySize, BinaryOperator, Binding, Block, BuiltIn, Expression, Function, FunctionResult, Handle, Literal, Module, Range, Scalar, ShaderStage, Span, Statement, StructMember, Type, TypeInner, front::wgsl::parse_str};
+//!
+//! And functions that get a storage texture, see `direct`.
+use std::collections::HashMap;
+
+use wgpu::naga::{Arena, ArraySize, BinaryOperator, Binding, Block, BuiltIn, Expression, Function, FunctionResult, GlobalVariable, Handle, ImageClass, Literal, Module, Range, Scalar, ShaderStage, Span, Statement, StructMember, Type, TypeInner, front::wgsl::parse_str};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum More {
@@ -15,6 +19,9 @@ pub enum More {
 /// `most`: how many outputs a vertex shader may have; the distances count as one.
 pub fn with(code: &str, entry: Option<&str>, more: More, most: usize) -> Option<Module> {
     let mut m = parse_str(code).ok()?;
+    if let Some(d) = direct(code) {
+        m = d;
+    }
     let stage = if more == More::Planes { ShaderStage::Vertex } else { ShaderStage::Fragment };
     let at = m.entry_points.iter().position(|e| e.stage == stage && entry.is_none_or(|n| n == e.name))?;
     let old = m.entry_points[at].function.result.clone();
@@ -72,6 +79,108 @@ pub fn with(code: &str, entry: Option<&str>, more: More, most: usize) -> Option<
     m.entry_points[at].function.body = body;
     Some(m)
 }
+/// The standard lets a function get a storage texture, and naga reads that but refuses to write to it there. So each call gets a function of its own, with
+/// the texture itself in the place of the parameter. `None` when no function gets one, or when something is wrong: then naga says what.
+pub fn direct(code: &str) -> Option<Module> {
+    if !code.contains("texture_storage") {
+        return None;
+    }
+    let mut old = parse_str(code).ok()?;
+    let gets: Vec<Vec<bool>> = old.functions.iter().map(|(_, f)| f.arguments.iter().map(|a| matches!(old.types[a.ty].inner, TypeInner::Image { class: ImageClass::Storage { .. }, .. })).collect()).collect();
+    if !gets.iter().flatten().any(|x| *x) {
+        return None;
+    }
+    let from = std::mem::take(&mut old.functions);
+    let mut d = Direct { from: &from, gets, to: Arena::new(), done: HashMap::new() };
+    // The others stay, also when nothing calls them: what is wrong in them has to be found.
+    for (h, _) in from.iter() {
+        if !d.gets[h.index()].contains(&true) {
+            d.copy(h, vec![], 0)?;
+        }
+    }
+    for e in &mut old.entry_points {
+        d.calls(&mut e.function, 0)?;
+    }
+    old.functions = d.to;
+    Some(old)
+}
+/// A page could ask for a copy of each function with each of its textures, and for calls in calls without an end.
+const COPIES: usize = 200;
+const DEEP: u32 = 60;
+struct Direct<'a> {
+    from: &'a Arena<Function>,
+    /// For each function: which of its parameters are storage textures.
+    gets: Vec<Vec<bool>>,
+    /// A function has to stand after all that it calls.
+    to: Arena<Function>,
+    done: HashMap<(Handle<Function>, Vec<Handle<GlobalVariable>>), Handle<Function>>,
+}
+impl Direct<'_> {
+    /// The function with these textures in it.
+    fn copy(&mut self, h: Handle<Function>, textures: Vec<Handle<GlobalVariable>>, deep: u32) -> Option<Handle<Function>> {
+        if let Some(there) = self.done.get(&(h, textures.clone())) {
+            return Some(*there);
+        }
+        if deep > DEEP || self.to.len() >= self.from.len() + COPIES {
+            return None;
+        }
+        let mut f = self.from[h].clone();
+        let gets = self.gets[h.index()].clone();
+        for (_, e) in f.expressions.iter_mut() {
+            if let Expression::FunctionArgument(n) = e {
+                let i = *n as usize;
+                let before = gets[..i].iter().filter(|x| **x).count();
+                *e = if gets[i] { Expression::GlobalVariable(textures[before]) } else { Expression::FunctionArgument(*n - before as u32) };
+            }
+        }
+        let mut stay = gets.iter().map(|x| !x);
+        f.arguments.retain(|_| stay.next().unwrap());
+        self.calls(&mut f, deep)?;
+        let new = self.to.append(f, self.from.get_span(h));
+        self.done.insert((h, textures), new);
+        Some(new)
+    }
+    /// Lets the function call the new ones.
+    fn calls(&mut self, f: &mut Function, deep: u32) -> Option<()> {
+        let mut body = std::mem::take(&mut f.body);
+        self.walk(&mut body, &mut f.expressions, deep)?;
+        f.body = body;
+        Some(())
+    }
+    fn walk(&mut self, b: &mut Block, all: &mut Arena<Expression>, deep: u32) -> Option<()> {
+        for s in b.iter_mut() {
+            match s {
+                Statement::Call { function, arguments, result } => {
+                    let (gets, mut textures, mut rest) = (&self.gets[function.index()], vec![], vec![]);
+                    for (a, is) in arguments.iter().zip(gets) {
+                        match all[*a] {
+                            Expression::GlobalVariable(g) if *is => textures.push(g),
+                            _ if *is => return None,
+                            _ => rest.push(*a),
+                        }
+                    }
+                    *function = self.copy(*function, textures, deep + 1)?;
+                    *arguments = rest;
+                    if let Some(r) = result {
+                        *all.get_mut(*r) = Expression::CallResult(*function);
+                    }
+                }
+                Statement::Block(x) => self.walk(x, all, deep)?,
+                Statement::If { accept, reject, .. } => {
+                    self.walk(accept, all, deep)?;
+                    self.walk(reject, all, deep)?;
+                }
+                Statement::Switch { cases, .. } => cases.iter_mut().try_for_each(|c| self.walk(&mut c.body, all, deep))?,
+                Statement::Loop { body, continuing, .. } => {
+                    self.walk(body, all, deep)?;
+                    self.walk(continuing, all, deep)?;
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+}
 fn put(f: &mut Function, e: Expression) -> Handle<Expression> {
     f.expressions.append(e, Span::UNDEFINED)
 }
@@ -104,5 +213,41 @@ fn returns(b: &mut Block, new: &mut impl FnMut(Option<Handle<Expression>>) -> (R
             s => s,
         };
         b.push(s, span);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    fn good(m: &wgpu::naga::Module) -> Result<(), String> {
+        Validator::new(ValidationFlags::all(), Capabilities::all()).validate(m).map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+    const HEAD: &str = "@group(0) @binding(0) var a: texture_storage_2d<r32float, read_write>; @group(0) @binding(1) var b: texture_storage_2d<r32float, read_write>;";
+
+    /// Two textures, one function that hands its texture on, values before and after it, a result, and calls inside of loops and branches.
+    #[test]
+    fn textures_go_into_functions() {
+        let code = format!("{HEAD}
+            fn unused(t: texture_storage_2d<r32float, read_write>) {{ textureStore(t, vec2u(0), vec4f(1)); }}
+            fn put(k: f32, t: texture_storage_2d<r32float, read_write>, at: vec2u) -> f32 {{ textureStore(t, at, vec4f(k)); return k + textureLoad(t, at).r; }}
+            fn both(at: vec2u, t: texture_storage_2d<r32float, read_write>, u: texture_storage_2d<r32float, read_write>) -> f32 {{ return put(1, t, at) + put(2, u, at); }}
+            fn plain(x: f32) -> f32 {{ return put(x, b, vec2u(1)); }}
+            @compute @workgroup_size(1) fn main() {{ var s = 0.0; for (var i = 0u; i < 3; i++) {{ if (i > 0) {{ s += both(vec2u(i), a, b); }} else {{ s = both(vec2u(i), b, a) + plain(s); }} }} textureStore(a, vec2u(5), vec4f(s)); }}");
+        assert!(good(&wgpu::naga::front::wgsl::parse_str(&code).unwrap()).is_err(), "naga does it itself now: this file can go");
+        let m = super::direct(&code).unwrap();
+        good(&m).unwrap();
+        let count = |n: &str| m.functions.iter().filter(|(_, f)| f.name.as_deref() == Some(n)).count();
+        assert_eq!((count("put"), count("both"), count("plain"), count("unused")), (2, 2, 1, 0));
+    }
+    /// What needs nothing is left alone, and a chain without an end is refused.
+    #[test]
+    fn others_stay_as_they_are() {
+        assert!(super::direct(&format!("{HEAD} @compute @workgroup_size(1) fn main() {{ textureStore(a, vec2u(0), vec4f(1)); }}")).is_none());
+        assert!(super::direct("fn f(").is_none());
+        let t = "t: texture_storage_2d<r32float, read_write>";
+        let mut code = format!("{HEAD} fn f0({t}) {{ textureStore(t, vec2u(0), vec4f(1)); }}");
+        (1..100).for_each(|i| code += &format!("fn f{i}({t}) {{ f{}(t); }}", i - 1));
+        assert!(super::direct(&(code + "@compute @workgroup_size(1) fn main() { f99(a); }")).is_none());
     }
 }

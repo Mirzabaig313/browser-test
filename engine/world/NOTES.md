@@ -104,7 +104,8 @@ Interpreted, like the scripts. `checks/wasm.py` runs small modules of our own (`
 - There, and run: loading while it streams, exceptions of both kinds, tail calls, 64 bit numbers and memories, several memories, SIMD and relaxed SIMD, references and tables, struct and array (GC), waiting for a promise (JSPI).
 - **Missing: threads.** Memory cannot be shared between a page and its workers. JavaScriptCore of a Mac has no public way for it; on Linux it could be built. `crossOriginIsolated` is always false and `SharedArrayBuffer` is not there, also
   when the server asks for them with its headers, so programs with two ways take the one without threads. Tried with ONNX Runtime on Linux: its only module declares shared memory and runs with one thread.
-- A module that declares shared memory runs in one thread, as in Chrome (`JSC_useSharedArrayBuffer`). Such a memory cannot be sent with `postMessage`.
+- A module that declares shared memory runs in one thread on Linux, as in Chrome. Such a memory cannot be sent with `postMessage`. **On a Mac such a module is refused** (`CompileError` for the module, `RangeError` for a `WebAssembly.Memory`, and both say why): the JavaScriptCore of
+  macOS switches shared memory off when its compiler (JIT) is off, whatever `JSC_useSharedArrayBuffer` says.
 - `import()` in code made with `Function` knows the import map. In a direct `eval` it does not on a Mac: a function of ours in its place would no longer see what is around it.
 - The sum of 16384 products on an Apple M4, best of 7: as a script 0.71 ms, as WebAssembly 0.14 ms, with SIMD 0.04 ms. Chrome, which compiles: 0.10, 0.011 and 0.003 ms.
 

@@ -68,6 +68,7 @@ impl Look {
     }
 }
 
+const FULL: &str = "the page has no memory left for this canvas";
 pub struct Flat {
     width: u32,
     height: u32,
@@ -76,6 +77,8 @@ pub struct Flat {
     p3: bool,
     /// Empty until something is painted: many canvases are only made to look at letters.
     data: Vec<u8>,
+    /// There was no memory for its points. Whoever reads it is told so and gets no empty picture: with a card process nobody waits for the painting itself.
+    full: bool,
     context: Option<Own>,
     look: Look,
     kept: Vec<Look>,
@@ -188,7 +191,7 @@ fn gradient(w: &mut Words, p3: bool) -> Answer<Option<Own>> {
 
 impl Flat {
     pub fn new(width: u32, height: u32, alpha: bool, p3: bool, most: u64) -> Answer<Flat> {
-        let mut f = Flat { width: 0, height: 0, alpha, p3, data: vec![], context: None, look: Look::new(), kept: vec![], fonts: HashMap::new(), lines: VecDeque::new(), hit: false };
+        let mut f = Flat { width: 0, height: 0, alpha, p3, data: vec![], full: false, context: None, look: Look::new(), kept: vec![], fonts: HashMap::new(), lines: VecDeque::new(), hit: false };
         f.resize(width, height, most)?;
         Ok(f)
     }
@@ -201,7 +204,7 @@ impl Flat {
     pub fn resize(&mut self, width: u32, height: u32, most: u64) -> Answer<()> {
         self.let_go();
         (self.look, self.kept) = (Look::new(), vec![]);
-        (self.width, self.height) = (0, 0);
+        (self.width, self.height, self.full) = (0, 0, false);
         if width > 65535 || height > 65535 || width as u64 * height as u64 > most {
             return Err("the canvas is too large".into());
         }
@@ -219,7 +222,8 @@ impl Flat {
         }
         if self.data.is_empty() {
             if !BUDGET.lock().unwrap().change(0, (w * h * 4) as u64) {
-                return Err("the page has no memory left for this canvas".into());
+                self.full = true;
+                return Err(FULL.into());
             }
             self.data = vec![0; w * h * 4];
             if !self.alpha {
@@ -692,6 +696,9 @@ impl Flat {
         if n == 0 || n > 1 << 28 {
             return Err("the part is empty or too large".into());
         }
+        if self.full {
+            return Err(FULL.into());
+        }
         let mut out = vec![0u8; n as usize * 4];
         self.common(x, y, w, h, |mine, theirs, len| {
             let (from, to) = (&self.data[mine..mine + len], &mut out[theirs..theirs + len]);
@@ -758,6 +765,9 @@ impl Flat {
         Ok(())
     }
     pub fn picture(&mut self) -> Answer<Picture> {
+        if self.full {
+            return Err(FULL.into());
+        }
         let n = self.width as usize * self.height as usize * 4;
         let data = if self.data.is_empty() { if self.alpha { vec![0; n] } else { [0, 0, 0, 255].repeat(n / 4) } } else { self.data.clone() };
         Ok(Picture { p3: self.p3, ..Picture::new(self.width, self.height, data, true)? })

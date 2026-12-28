@@ -1,4 +1,4 @@
-/// The page's half when the graphics card is in a process of its own, on Linux: calls of our scripts go over the line in `../box/src/line.rs`, answers
+/// The page's half when the graphics card is in a process of its own, always on Linux: calls of our scripts go over the line in `../box/src/line.rs`, answers
 /// come back. `../stage/js/far.js` says what is called, `../stage/src/far.rs` is the other half and tells how a call looks. Pages never see any of it.
 ///
 /// This side copies and decides nothing. An answer that makes no sense, or none, ends the line, and the page goes on without a card.
@@ -35,7 +35,7 @@ pub struct Watched {
 }
 /// The garbage collector calls it, at any time and perhaps on another thread: so it only writes the number down.
 @c_fn("owl_world_card_unused")
-pub fn unused(o: owl.world.jsc.Val) { if std.os.target() is .Linux { provide { Line, owl.world.jsc.Js } { Line.unused(owl.world.jsc.Js.data(o)) } } }
+pub fn unused(o: owl.world.jsc.Val) { provide { Line, owl.world.jsc.Js } { Line.unused(owl.world.jsc.Js.data(o)) } }
 
 /// Of the bytes that some calls have, only a part is meant: which value they are, where it begins (or no such value), how long it is, whether that
 /// counts words of 4 bytes, and whether the card fills them. In the order of `part` in far.js, from 1 on.
@@ -51,32 +51,43 @@ const PARTS: [Part; 8] = [
 const OWN: [str; 8] = ["open", "name", "call", "watch", "unused", "why", "onGone", "tell"]
 const ITSELF: u64 = 0x8000
 
-/// What `native.stage` gives on Linux: the function of far.js, made in this context. `null` when the keeper gave no line.
+/// What `native.stage` gives when the card is in another process: the function of far.js, made in this context. `null` when the keeper gave no line.
 pub fn load(h: owl.world.state.Home, c: owl.world.jsc.Ctx) -> owl.world.jsc.Val needs { Line, owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
     let s = h.get()
     // In a page a 2D canvas needs no card.
     if s.far == 0 && !owl.world.jsc.Js.is_true(c, owl.world.jsc.get(c, s.owl, "line")) { return owl.world.jsc.Js.null(c) }
     let o = owl.world.jsc.Js.object(c, .None, 0)
     for i in 0..OWN.len() { owl.world.jsc.function(c, o, OWN[i], Line.code(), h.at + (ITSELF + i) * owl.world.natives.ABOVE) }
-    let code = owl.world.modules.own(3u32)
-    let f = owl.world.modules.evaluate(s.context, code)
-    owl.world.modules.Objc.drop(code)
+    owl.world.jsc.set(c, o, "flat", owl.world.jsc.Js.flag(c, !(std.os.target() is .Linux)))
+    let f = ours(s.context, c)
     let .Some(f) = f else { return owl.world.jsc.Js.null(c) }
     match owl.world.jsc.call(c, f, [o]) { .Good(v) => v, .Bad(_) => owl.world.jsc.Js.null(c) }
+}
+
+/// The function of far.js: on Linux a compiled part of the program.
+fn ours(context: u64, c: owl.world.jsc.Ctx) -> Option<owl.world.jsc.Val> needs { owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
+    if std.os.target() is .Linux {
+        let code = owl.world.modules.own(3u32)
+        let f = owl.world.modules.evaluate(context, code)
+        owl.world.modules.Objc.drop(code)
+        return f
+    }
+    let code = owl.world.jsc.new(owl.world.code.stage())
+    let r = owl.world.jsc.run(c, code, "owl-stage.js", 1)
+    owl.world.jsc.Js.text_free(code)
+    if r is .Good(f) { .Some(f) } else { .None }
 }
 
 @c_fn("owl_world_card")
 pub fn on_card(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, a: u64, e: u64) -> owl.world.jsc.Val {
     provide { owl.world.jsc.Js, std.Unsafe } {
-        if std.os.target() is .Linux {
-            provide { Line } {
-                let d = owl.world.jsc.Js.data(f)
-                let h = owl.world.state.Home { at: d % owl.world.natives.ABOVE }
-                let which = d / owl.world.natives.ABOVE
-                let q = owl.world.jsc.asked(c, n, a, e)
-                if which >= ITSELF { itself(q, h, which - ITSELF) } else { call(q, h, which & 127, which & 128 != 0, which >> 8, std.num.min(n, 60u64)) }
-            }
-        } else { owl.world.jsc.Js.undefined(c) }
+        provide { Line } {
+            let d = owl.world.jsc.Js.data(f)
+            let h = owl.world.state.Home { at: d % owl.world.natives.ABOVE }
+            let which = d / owl.world.natives.ABOVE
+            let q = owl.world.jsc.asked(c, n, a, e)
+            if which >= ITSELF { itself(q, h, which - ITSELF) } else { call(q, h, which & 127, which & 128 != 0, which >> 8, std.num.min(n, 60u64)) }
+        }
     }
 }
 

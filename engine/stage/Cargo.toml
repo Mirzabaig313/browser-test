@@ -16,7 +16,7 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 name = "owl-stage"
 path = "program/main.rs"
 
-# What draws for a page on Linux, in a process of its own.
+# What draws for a page, in a process of its own: on Linux always, on a Mac when the keeper is told so.
 [[bin]]
 name = "owl-card"
 path = "program/card.rs"
@@ -34,6 +34,8 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "=31.0.1", default-features = false, features = ["metal"] }
 objc2 = "0.6"
+owl-box = { path = "../box" }
+libc = "=0.2.192"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSArray"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

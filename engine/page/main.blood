@@ -15,7 +15,7 @@ pub fn main() {
                 for name in owl.world.code.PARTS { code.push(std.sys.Fs.read_text("$folder/$name.js") catch { _ => "" }); code.push("\n") }
                 code.push("\n})")
             }
-            if std.os.target() is .Linux && a.len() > 1 && a[1] == "--line" { owl.world.frame.Sys.keep_line() }
+            if a.len() > 1 && a[1] == "--line" { owl.world.frame.Sys.keep_line() }
             owl.world.page.serve(move code, kind)
         }
         if what == "--check-sandbox" {
@@ -23,7 +23,7 @@ pub fn main() {
             let open = std.os.target() is .Linux && a.len() > 1 && a[1] == "--open"
             let runs = owl.world.sandbox.runs_written(kind, open)
             let own = owl.world.stage.place()
-            if std.os.target() is .Linux && a.len() > 1 && a[1] == "--line" { owl.world.frame.Sys.keep_line() }
+            if a.len() > 1 && a[1] == "--line" { owl.world.frame.Sys.keep_line() }
             // As a page does, so that what is tried here is tried with the fonts open.
             if std.os.target() is .Linux { owl.world.frame.Sys.fonts() }
             let why = if open { "" } else { owl.world.sandbox.close(kind) }

@@ -7,6 +7,8 @@ namespace owl.world.stage
 pub extern service Load {
     fn open(path: std.ffi.CStr, how: i32) -> u64 = "dlopen"
     fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    /// `../box/src/line.rs`: the time inside the library is not the time of a script.
+    fn spent(at: u64) = "owl_line_spent"
     fn path(pid: i32, @ptr mut room: [u8], n: u32) -> i32 = "proc_pidpath"
     fn suffix(name: std.ffi.CStr) -> bool = "_set_user_dir_suffix"
     fn folder(which: i32, @ptr mut room: [u8], n: u64) -> u64 = "confstr"
@@ -61,6 +63,7 @@ pub fn load(c: owl.world.jsc.Ctx) -> owl.world.jsc.Val needs { Load, owl.world.f
         if library == 0 { return owl.world.jsc.Js.null(c) }
         let at = Load.find(library, c"owl_stage")
         if at == 0 { return owl.world.jsc.Js.null(c) }
+        Load.spent(Load.find(library, c"owl_stage_spent"))
         owl.world.jsc.make_function(c, std.ffi.CFn.from_raw<fn(owl.world.jsc.Ctx, owl.world.jsc.Val, u64, u64, u64, u64) -> owl.world.jsc.Val>(at), 0)
     }
 }

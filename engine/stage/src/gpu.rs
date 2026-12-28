@@ -50,11 +50,18 @@ const PART: u64 = 128 << 10;
 /// wgpu gives up the device at 4,096 (Metal would wait without an end). This is a little less, and only the list is lost.
 const PARTS: u64 = 4000;
 const TOO_MANY_PASSES: &str = "too many passes in commands that were not submitted yet";
+const NO_ROOM_FOR_PASSES: &str = "no memory left for the passes of these commands";
 impl crate::lean::Seen {
     fn more_parts(&mut self, open: u64) -> Result<(), String> {
         self.parts += 2;
         // Asked before wgpu makes them: afterwards the memory is taken already.
-        if open + self.parts > PARTS || !BUDGET.lock().unwrap().has(self.parts * PART) { Err(TOO_MANY_PASSES.into()) } else { Ok(()) }
+        if open + self.parts > PARTS {
+            return Err(TOO_MANY_PASSES.into());
+        }
+        if !BUDGET.lock().unwrap().has(self.parts * PART) {
+            return Err(NO_ROOM_FOR_PASSES.into());
+        }
+        Ok(())
     }
 }
 /// Why commands could not be turned into a command buffer.
@@ -494,6 +501,12 @@ impl Gpu {
 
     pub fn buffer_new(&mut self, size: f64, usage: u32, mapped: bool) -> Answer<u32> {
         let size = crate::check::size(size)? as u64;
+        let most = self.device.limits().max_buffer_size;
+        // More than the page asked for is its mistake, not a lack of memory.
+        if size > most {
+            self.fault("GPUValidationError", format!("a buffer of {size} bytes, and maxBufferSize is {most}"));
+            return Ok(self.add(Thing::Missing));
+        }
         if !self.may(size) {
             return Ok(self.add(Thing::Missing));
         }
@@ -589,7 +602,8 @@ impl Gpu {
             "shader" => {
                 let code = j["code"].as_str().unwrap_or("");
                 // What a shader can write has this in its text: `read_write` or `write`. That it is there may also mean nothing.
-                Thing::Shader(self.device.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(code.into()) }), code.contains("write"))
+                let source = shade::direct(code).map_or(ShaderSource::Wgsl(code.into()), |m| ShaderSource::Naga(std::borrow::Cow::Owned(m)));
+                Thing::Shader(self.device.create_shader_module(ShaderModuleDescriptor { label: None, source }), code.contains("write"))
             }
             "groupLayout" => {
                 let mut entries = vec![];
@@ -869,7 +883,7 @@ impl Gpu {
                 None
             }
             Err(e) => {
-                self.fault(if e == TOO_MANY_PASSES { MEMORY } else { "GPUValidationError" }, e);
+                self.fault(if e == TOO_MANY_PASSES || e == NO_ROOM_FOR_PASSES { MEMORY } else { "GPUValidationError" }, e);
                 None
             }
         };
@@ -1554,7 +1568,8 @@ fn texture_bytes(s: Extent3d, f: TextureFormat, levels: u32, samples: u32, d: Te
     let one = |l: u32| {
         let e = Extent3d { width: (s.width >> l).max(1), height: (s.height >> l).max(1), depth_or_array_layers: if flat { s.depth_or_array_layers } else { (s.depth_or_array_layers >> l).max(1) } };
         let (w, h) = f.block_dimensions();
-        let block = f.block_copy_size(None).unwrap_or(8) as u64;
+        // Nobody may copy these two, so wgpu names no size. The first lies in the memory of the card with 4 bytes for each point.
+        let block = f.block_copy_size(None).unwrap_or(if f == TextureFormat::Depth24Plus { 4 } else { 8 }) as u64;
         (e.width.div_ceil(w) as u64).saturating_mul(e.height.div_ceil(h) as u64).saturating_mul(e.depth_or_array_layers as u64).saturating_mul(block)
     };
     (0..levels.min(32)).map(one).fold(0u64, u64::saturating_add).saturating_mul(samples as u64)

@@ -38,6 +38,7 @@ await one('several memories', () => new WebAssembly.Instance(new WebAssembly.Mod
 await one('waiting for a promise (JSPI)', async () => { const i = await WebAssembly.instantiate(await (await fetch('/work.wasm')).arrayBuffer(), { js: { ...js, say: new WebAssembly.Suspending(async (n) => { await new Promise((y) => setTimeout(y, 20)); return n * 2; }) } }); return WebAssembly.promising(i.instance.exports.asks)(21); });
 await one('shared memory, alone', async () => { const m = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true }), i = await WebAssembly.instantiate(await (await fetch('/thread.wasm')).arrayBuffer(), { js: { memory: m } }); i.instance.exports.add(5);
   return i.instance.exports.read() + ' ' + Object.prototype.toString.call(m.buffer); });
+await one('shared memory, a module of it', async () => { try { await WebAssembly.compileStreaming(fetch('/thread.wasm')); return 'made'; } catch (e) { return e.name + (/JIT/.test(e.message) ? ' and why' : ' ' + e.message); } });
 await one('shared memory, isolated', () => typeof SharedArrayBuffer + ' ' + crossOriginIsolated);
 await one('shared memory to a worker', () => { const w = new Worker(URL.createObjectURL(new Blob(['']))); try { w.postMessage(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })); return crossOriginIsolated; } catch (e) { return e.name; } });
 await one('threads', async () => {
@@ -57,9 +58,12 @@ document.title = 'done'; fetch('/done');
 WANT = {"streaming": "7", "streaming of the wrong kind": "TypeError", "exception inside": "42", "exception of the script": "7", "exception to the script": "12", "tail call": "5", "64 bits": "3458764513820540928",
         "a call back": "42", "no end": "RangeError", "past the end": "RuntimeError", "memory at once": "right", "growing": "0 327680", "SIMD": "13", "reference": "true", "table": "13 null", "struct and array (GC)": "7", "exceptions of the new kind": "42", "relaxed SIMD": "10",
         "64 bit memory": "7", "several memories": "7", "waiting for a promise (JSPI)": "42",
-        "shared memory, alone": "5 [object SharedArrayBuffer]"}
+        "shared memory, alone": "5 [object SharedArrayBuffer]", "shared memory, a module of it": "made"}
+# The JavaScriptCore of macOS has no shared memory while its compiler is off, see NOTES.md.
+if sys.platform == "darwin" and len(sys.argv) < 3: WANT |= {"shared memory, alone": "threw RangeError", "shared memory, a module of it": "CompileError and why"}
 # A page is apart from all others when its server says so. Ours has no such pages yet, so also there no memory is shared between threads.
 ALONE = {"shared memory to a worker": "DataCloneError", "threads": "only for a page apart from all others"}
+if sys.platform == "darwin": ALONE["shared memory to a worker"] = "RangeError"
 APART = {"shared memory to a worker": "true", "threads": "done done done done 200000, waits woken 0"}
 
 
@@ -93,5 +97,5 @@ for path in "/", "/apart":
     got = dict(re.findall(r"^\W*(.+?) = (.*)$", t, re.M)); print(f"== {path}", "" if got else t[:800])
     want = WANT | (APART if path == "/apart" and len(sys.argv) > 2 else ALONE)
     for k in dict.fromkeys([*want, *got]):
-        ok = got.get(k) == want.get(k, got.get(k)); bad += not ok; print("ok  " if ok else "BAD ", k, "=", got.get(k), flush=True)
+        ok = got.get(k) == want.get(k, got.get(k)) or want.get(k, '').startswith('threw') and (got.get(k) or '').startswith(want[k]); bad += not ok; print("ok  " if ok else "BAD ", k, "=", got.get(k), flush=True)
 sys.exit(bool(bad))

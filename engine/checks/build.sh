@@ -22,7 +22,12 @@ card() {
   cargo build --release --bin owl-card --locked --manifest-path stage/Cargo.toml --target-dir "$T/stage" && cp "$T/stage/release/owl-card" "$out/" &&
     strip "$out/owl-card" && ln -sf ../owl-card "$out/test/owl-card"
 }
-if [ "$(uname)" = Darwin ]; then part stage stage; else part card card; fi
+# On a Mac the page still draws itself, unless the keeper is started with --card-beside. Without JavaScriptCore, of which this program needs nothing.
+card_mac() {
+  cargo rustc --release --bin owl-card --locked --manifest-path stage/Cargo.toml --target-dir "$T/stage" -- -C link-arg=-Wl,-dead_strip_dylibs && cp "$T/stage/release/owl-card" "$out/" &&
+    strip "$out/owl-card" && codesign -f -s - --options runtime "$out/owl-card" && ln -sf ../owl-card "$out/test/owl-card"
+}
+if [ "$(uname)" = Darwin ]; then part stage stage; part card card_mac; else part card card; fi
 # What the programs hold of others asks for its notices beside them.
 mkdir -p "$out/notices" && cp LICENSE-* looks/NOTICE.txt "$out/notices/" && cp stage/angle/LICENSE "$out/notices/LICENSE-ANGLE" && { [ "$(uname)" != Linux ] || cp page/linux/notices/*.txt "$out/notices/"; } || bad="$bad notices"
 rm -rf "$out/src" "$out/test/src"; ln -sf ../owl-world "$out/test/owl-world"

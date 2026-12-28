@@ -5,7 +5,7 @@ mod jsc;
 mod sandbox;
 #[cfg(not(target_os = "macos"))]
 mod sandbox {
-    pub fn close(_: &[String], _: Option<&str>) -> Result<(), String> {
+    pub fn close(_: &[String], _: Option<&str>, _: &str) -> Result<(), String> {
         Err("there is no --sandbox here yet".into())
     }
     pub fn check() -> String {
@@ -292,7 +292,7 @@ fn page(o: Options, begun: Instant) -> Result<(), String> {
     if o.sandbox {
         let mut read = vec![root.display().to_string()];
         read.extend(o.before.iter().chain(&o.js).chain(Some(&o.angle).filter(|a| !a.is_empty())).cloned());
-        sandbox::close(&read, o.shaders.as_deref())?;
+        sandbox::close(&read, o.shaders.as_deref(), "owl-stage")?;
         eprintln!("[sandbox] after:  {}", sandbox::check());
     }
     FILES.set(Some(files::Files { root, inline: Default::default(), map: vec![] }));

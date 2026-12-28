@@ -228,6 +228,16 @@ class GPUQueue {
     gpu.copyImage(flush(this._v), p.hold, JSON.stringify({ source: { origin: s.origin, flipY: !!s.flipY }, destination: { texture: idFor(this._v, d.texture), mipLevel: d.mipLevel, origin: d.origin, premultipliedAlpha: !!d.premultipliedAlpha, colorSpace: d.colorSpace }, size }));
   }
 }
+/**
+ * naga does not work out `mix` and `smoothstep` of plain numbers and refuses the shader (generated shaders have such lines), so it is done here. The result stands on
+ * the same line, so that the lines of messages stay right. A shader with a function of its own of that name stays as it is.
+ */
+const number = String.raw`\s*(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*`, plain = new RegExp(String.raw`\b(mix|smoothstep)\(${number},${number},${number}\)`, 'g');
+const worked = (code) => /\bfn\s+(mix|smoothstep)\b/.test(code) ? code : code.replace(plain, (all, what, a, b, c) => {
+  a = +a; b = +b; c = +c;
+  if (what === 'smoothstep') { if (a === b) return all; const t = Math.min(Math.max((c - a) / (b - a), 0), 1); return `(${(t * t * (3 - 2 * t)).toExponential()})`; }
+  return `(${(a * (1 - c) + b * c).toExponential()})`;
+});
 /** Formats that a device has only with a feature: the standard wants a TypeError for them, not an error of a scope. */
 const formatNeeds = (f) => f === 'depth32float-stencil8' ? f : /^bc\d/.test(f) ? 'texture-compression-bc' : /^e(tc2|ac)-/.test(f) ? 'texture-compression-etc2' : /^astc-/.test(f) ? 'texture-compression-astc' : /^r(g|gba)?16[us]norm$/.test(f) ? 'texture-formats-tier1' : null;
 const formatsFor = (d, ...list) => { for (const f of list) { const n = f && formatNeeds(f); if (n && !d.features.has(n)) throw new TypeError(`${f} needs the feature ${n}`); } };
@@ -242,7 +252,7 @@ class GPUDevice extends EventTarget {
   createTexture(d) { formatsFor(this, d.format, ...d.viewFormats ?? []); return new GPUTexture(Ours, this._v, send(this._v, 'texture', d), d); }
   createSampler(d = {}) { return new GPUSampler(Ours, this._v, send(this._v, 'sampler', d), d.label); }
   createShaderModule(d) {
-    const code = String(d.code), cuts = !this.features.has('clip-distances') && /\benable\b[^;]*\bclip_distances\b/.test(code);
+    const code = worked(String(d.code)), cuts = !this.features.has('clip-distances') && /\benable\b[^;]*\bclip_distances\b/.test(code);
     return new GPUShaderModule(Ours, this._v, cuts ? mistake(this._v, 'clip_distances needs the feature clip-distances') : send(this._v, 'shader', { code }), { label: d.label, code });
   }
   createBindGroupLayout(d) { for (const e of d.entries) if (e.storageTexture) formatsFor(this, e.storageTexture.format); return new GPUBindGroupLayout(Ours, this._v, send(this._v, 'groupLayout', d), d.label); }
@@ -261,7 +271,8 @@ class GPUDevice extends EventTarget {
     return new GPURenderPipeline(Ours, this._v, send(this._v, 'render', { ...d, layout: d.layout instanceof GPUPipelineLayout ? idFor(this._v, d.layout) : 0, vertex: { ...d.vertex, module: idFor(this._v, d.vertex.module), code: cut ? d.vertex.module._code : undefined }, fragment: f && { ...f, module: idFor(this._v, f.module), code: few ? f.module._code : undefined } }), d.label);
   }
   createComputePipeline(d) { return new GPUComputePipeline(Ours, this._v, send(this._v, 'compute', { layout: d.layout instanceof GPUPipelineLayout ? idFor(this._v, d.layout) : 0, compute: { ...d.compute, module: idFor(this._v, d.compute.module) } }), d.label); }
-  async #async(f) { gpu.pushScope(flush(this._v), 'validation'); let p, e; try { p = f(); } finally { e = JSON.parse(gpu.popScope(flush(this._v))); } if (e) throw new GPUPipelineError(e.message, { reason: 'validation' }); return p; }
+  /** The answer comes in a task of its own, as in other browsers. Pages that make one after the other pause there, and so none of their scripts runs for long. */
+  async #async(f) { gpu.pushScope(flush(this._v), 'validation'); let p, e; try { p = f(); } finally { e = JSON.parse(gpu.popScope(flush(this._v))); } await new Promise((yes) => { later(yes); }); if (e) throw new GPUPipelineError(e.message, { reason: 'validation' }); return p; }
   createRenderPipelineAsync(d) { return this.#async(() => this.createRenderPipeline(d)); }
   createComputePipelineAsync(d) { return this.#async(() => this.createComputePipeline(d)); }
   createCommandEncoder(d) { return new GPUCommandEncoder(Ours, this._v, d); }

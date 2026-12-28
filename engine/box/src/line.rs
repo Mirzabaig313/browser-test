@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use libc::{c_int, c_long};
+use libc::c_int;
+#[cfg(target_os = "linux")]
+use libc::c_long;
 
 /// Bytes of each ring. Longer things go through in pieces.
 const ROOM: u64 = 1 << 20;
@@ -16,7 +18,7 @@ const HEAD: usize = 4096;
 const PART: usize = HEAD + 2 * ROOM as usize;
 /// The page and the workers that draw each have a line of their own in the shared memory, and on the other side a thread. More workers than that cannot draw.
 pub const WORLDS: usize = 9;
-/// The size of the shared memory. The keeper makes it so, see `wire/src/system/linux.rs`. What nobody touches takes no memory.
+/// The size of the shared memory. The keeper makes it so, see `line` in `wire/src/system`. What nobody touches takes no memory.
 pub const SIZE: usize = WORLDS * PART;
 /// So much may wait before the other side hears of it: a call to the system for each small thing would cost more than the thing.
 const PIECE: u64 = 32 << 10;
@@ -36,6 +38,33 @@ pub struct Line {
     /// Longer than this nobody waits for the other side.
     patience: Option<Duration>,
     dead: bool,
+    /// The memory is a part of `KEPT`, and stays.
+    kept: bool,
+}
+
+/// All lines in one piece, where the system gives no more memory of a file once the process is closed in: on a Mac.
+static KEPT: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// Takes the shared memory for all lines. Whether it worked is told by `kept`.
+pub fn keep(shared: c_int) {
+    let at = map(shared, SIZE, 0);
+    if at != libc::MAP_FAILED.cast() {
+        KEPT.store(at, SeqCst);
+    }
+}
+pub fn kept() -> bool {
+    !KEPT.load(SeqCst).is_null()
+}
+/// A piece of the shared memory, or `MAP_FAILED`.
+fn map(shared: c_int, n: usize, from: usize) -> *mut u8 {
+    // SAFETY: a new piece of memory, for reading and writing, and nothing in it is ever run. Touching it past the end of the file would end
+    // this process, so its size is looked at; nobody can make it smaller later: on Linux it is sealed, on a Mac its size is set only once.
+    unsafe {
+        let mut s: libc::stat = std::mem::zeroed();
+        if libc::fstat(shared, &mut s) != 0 || (s.st_size as usize) < SIZE {
+            return libc::MAP_FAILED.cast();
+        }
+        libc::mmap(std::ptr::null_mut(), n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared, from as libc::off_t).cast()
+    }
 }
 
 /// The head of the first line. It stays for as long as the process lives, as every thread may ask for it at any time.
@@ -63,24 +92,18 @@ impl Line {
         if world >= WORLDS {
             return None;
         }
-        // SAFETY: a new piece of memory, for reading and writing, and nothing in it is ever run. Touching it past the end of the file would end
-        // this process, so its size is looked at; it is sealed, so nobody can make it smaller later.
-        let at = unsafe {
-            let mut s: libc::stat = std::mem::zeroed();
-            if libc::fstat(shared, &mut s) != 0 || (s.st_size as usize) < SIZE {
+        let kept = kept();
+        if world == 0 && FIRST.load(SeqCst).is_null() {
+            let head = if kept { KEPT.load(SeqCst) } else { map(shared, HEAD, 0) };
+            // Without it the memory of the card would not be counted.
+            if head == libc::MAP_FAILED.cast() {
                 return None;
             }
-            if world == 0 && FIRST.load(SeqCst).is_null() {
-                let head = libc::mmap(std::ptr::null_mut(), HEAD, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared, 0);
-                // Without it the memory of the card would not be counted.
-                if head == libc::MAP_FAILED {
-                    return None;
-                }
-                FIRST.store(head.cast(), SeqCst);
-            }
-            libc::mmap(std::ptr::null_mut(), PART, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared, (world * PART) as libc::off_t)
-        };
-        (at != libc::MAP_FAILED).then_some(Line { at: at.cast(), me, wrote: 0, told: 0, read: 0, life, patience, dead: false })
+            FIRST.store(head, SeqCst);
+        }
+        // SAFETY: inside the piece that `keep` has taken.
+        let at = if kept { unsafe { KEPT.load(SeqCst).add(world * PART) } } else { map(shared, PART, world * PART) };
+        (at != libc::MAP_FAILED.cast()).then_some(Line { at, me, wrote: 0, told: 0, read: 0, life, patience, dead: false, kept })
     }
     /// Numbers of the head, each in a line of the cache of its own. 0, 1: how much side 0 has written, and how much of it was read. 2, 3: the same
     /// of side 1.
@@ -272,6 +295,23 @@ fn ring_up(on: &AtomicU32) {
     // SAFETY: as above.
     unsafe { libc::syscall(libc::SYS_futex, on.as_ptr(), libc::FUTEX_WAKE, 1 as c_long) };
 }
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn os_sync_wait_on_address_with_timeout(at: *mut u32, is: u64, size: usize, flags: u32, clock: u32, ns: u64) -> c_int;
+    fn os_sync_wake_by_address_any(at: *mut u32, size: usize, flags: u32) -> c_int;
+}
+// Flag 1: between processes. Clock 32: the one of the processor, which stands still while the Mac sleeps.
+#[cfg(target_os = "macos")]
+fn sleep_on(on: &AtomicU32, is: u32, most: Duration) -> bool {
+    // SAFETY: the address stays as long as the line.
+    let r = unsafe { os_sync_wait_on_address_with_timeout(on.as_ptr(), is.into(), 4, 1, 32, most.as_nanos() as u64) };
+    r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ETIMEDOUT)
+}
+#[cfg(target_os = "macos")]
+fn ring_up(on: &AtomicU32) {
+    // SAFETY: as above.
+    unsafe { os_sync_wake_by_address_any(on.as_ptr(), 4, 1) };
+}
 /// Tells the other side of the socket why this one goes.
 pub fn last_words(life: c_int, why: &str) {
     // SAFETY: a text of ours.
@@ -279,8 +319,10 @@ pub fn last_words(life: c_int, why: &str) {
 }
 impl Drop for Line {
     fn drop(&mut self) {
-        // SAFETY: nobody has the memory but this line.
-        unsafe { libc::munmap(self.at.cast(), PART) };
+        if !self.kept {
+            // SAFETY: nobody has the memory but this line.
+            unsafe { libc::munmap(self.at.cast(), PART) };
+        }
     }
 }
 
@@ -341,15 +383,34 @@ fn now() -> u64 {
     static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     FIRST.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
+/// `owl_stage_spent` of the library that draws, where the page draws itself. 0: it does not.
+static SPENT: AtomicU64 = AtomicU64::new(0);
+/// The page has loaded the library that draws: from now on the time inside its functions counts as waiting too.
+///
+/// # Safety
+/// `at` is 0 or the address of a function without arguments that gives microseconds, and it stays there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_line_spent(at: u64) {
+    SPENT.store(at, SeqCst);
+}
+fn spent() -> Duration {
+    match SPENT.load(SeqCst) {
+        0 => Duration::ZERO,
+        // SAFETY: only `owl_line_spent` sets it, and its caller has promised what lies there.
+        at => Duration::from_micros(unsafe { std::mem::transmute::<usize, extern "C" fn() -> u64>(at as usize)() }),
+    }
+}
 /// How many ms this thread has waited for the card since it was asked last: that is not the time of its script. `begins`: a script begins, and what was
 /// before does not count.
 #[unsafe(no_mangle)]
 pub extern "C" fn owl_line_waited(begins: bool) -> u64 {
+    let more = spent();
     if begins {
         WAITED.set(Duration::ZERO);
         TOLD.set(Duration::ZERO);
         return 0;
     }
+    WAITED.set(WAITED.get() + more);
     let ms = WAITED.get().as_millis() as u64;
     // What is less than one stays for the next time.
     WAITED.set(WAITED.get() - Duration::from_millis(ms));
@@ -368,7 +429,7 @@ pub extern "C" fn owl_line_lately() -> bool {
 pub extern "C" fn owl_line_card() -> u64 {
     taken().map_or(0, |t| u64::from(t.load(SeqCst).max(1)) << 10)
 }
-/// Gives this thread a line. The keeper has put the shared memory and the socket at 3 and 4: `wire/src/system/linux.rs`.
+/// Gives this thread a line. The keeper has put the shared memory and the socket at 3 and 4.
 #[unsafe(no_mangle)]
 pub extern "C" fn owl_line_open() -> bool {
     LINE.with_borrow_mut(|l| {
@@ -471,11 +532,25 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    #[cfg(target_os = "macos")]
+    fn shared() -> c_int {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let name = std::ffi::CString::new(format!("/owl-line-test-{}-{}", std::process::id(), N.fetch_add(1, SeqCst))).unwrap();
+        // SAFETY: plain calls to the system.
+        unsafe {
+            let m = libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600);
+            libc::shm_unlink(name.as_ptr());
+            m
+        }
+    }
     fn pair() -> (c_int, [c_int; 2]) {
         let mut s = [0; 2];
         // SAFETY: plain calls to the system.
         unsafe {
+            #[cfg(target_os = "linux")]
             let m = libc::memfd_create(c"line".as_ptr(), 0);
+            #[cfg(target_os = "macos")]
+            let m = shared();
             assert_eq!(libc::ftruncate(m, SIZE as i64), 0);
             assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, s.as_mut_ptr()), 0);
             (m, s)
@@ -543,9 +618,10 @@ mod tests {
         let mut l = Line::new(m, s[0], 0, 0, None).unwrap();
         l.count(1).store(5, SeqCst);
         assert!(l.write(&[1]).is_err());
-        // Memory that is too small is not taken.
+        // Memory that is too small is not taken. On a Mac it cannot even become smaller.
         // SAFETY: a file of ours.
-        unsafe { libc::ftruncate(m, 100) };
-        assert!(Line::new(m, s[0], 0, 0, None).is_none());
+        let smaller = unsafe { libc::ftruncate(m, 100) } == 0;
+        assert_eq!(smaller, cfg!(target_os = "linux"));
+        assert_eq!(Line::new(m, s[0], 0, 0, None).is_none(), smaller);
     }
 }

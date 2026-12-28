@@ -3,7 +3,7 @@
 
 Blood cannot take a file into a program, so the JavaScript of ../world/js is written into code.blood first.
 """
-import os, re, subprocess, sys
+import os, re, shutil, subprocess, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 tests = "-t" in sys.argv
@@ -36,7 +36,7 @@ def joined(parts):
 
 
 def stage():
-    """The scripts of ../stage/js as one function, for Linux, where the card is in another process: see card.blood."""
+    """The scripts of ../stage/js as one function, for where the card is in another process: see card.blood."""
     read = lambda n: open(f"{here}/../stage/js/{n}", encoding="ascii").read()
     # In the order of `SCRIPTS`, and far.js around them.
     names = re.findall(r'include_str!\("\.\./js/([a-z_]+)\.js"\)', open(f"{here}/../stage/src/lib.rs").read())
@@ -45,9 +45,8 @@ def stage():
 
 mac = sys.platform == "darwin"
 # On Linux our JavaScript is compiled before, see linux/build.sh, and is not in here as text.
-own = {"world": joined(parts), "drawer": joined(drawer), "worker": joined(worker)}
+own = {"world": joined(parts), "drawer": joined(drawer), "worker": joined(worker), "stage": stage()}
 if not mac:
-    own["stage"] = stage()
     os.makedirs(here + "/linux/lib", exist_ok=True)
     for name, code in own.items():
         with open(f"{here}/linux/lib/{name}.js", "w", encoding="ascii") as f: f.write(code)
@@ -58,7 +57,13 @@ with open(here + "/code.blood", "w") as f:
     f.write(f"pub fn world() -> str {{ r{marks}\"{own['world']}\"{marks} }}\n")
     f.write(f"/// What the process has that draws pictures.\npub fn drawer() -> str {{ r{marks}\"{own['drawer']}\"{marks} }}\n")
     f.write(f"/// The world of a worker.\npub fn worker() -> str {{ r{marks}\"{own['worker']}\"{marks} }}\n")
+    f.write(f"/// The scripts of ../stage/js.\npub fn stage() -> str {{ r{marks}\"{own['stage']}\"{marks} }}\n")
 blood = os.environ.get("BLOOD", "blood")
+if mac:
+    to = os.path.abspath(os.environ.get("TARGET", here + "/mac/target")) + "/box"
+    flags = f"{os.environ.get('RUSTFLAGS', '')} --remap-path-prefix={os.path.expanduser('~')}=/build"
+    subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path", here + "/../box/Cargo.toml", "--target-dir", to], env={**os.environ, "RUSTFLAGS": flags}, check=True)
+    os.makedirs(here + "/mac/lib", exist_ok=True); shutil.copy(to + "/release/libowl_box.a", here + "/mac/lib/")
 if not mac:
     subprocess.run(["bash", here + "/linux/build.sh", os.environ.get("TARGET", here + "/linux/target")], check=True)
 env = dict(os.environ)

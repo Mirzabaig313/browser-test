@@ -2,7 +2,7 @@
 //! `host.rs` tells how to use it.
 mod border;
 mod check;
-#[cfg(target_os = "linux")]
+mod clock;
 pub mod far;
 #[cfg(target_os = "macos")]
 mod flat;

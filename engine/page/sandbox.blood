@@ -19,6 +19,8 @@ pub fn kind_of(more: [str]) -> Kind {
 
 /// Why it is not closed in. Empty: it is.
 ///
+/// With a line to a process for the card (`card.blood`) a page needs no library for canvases and gets none.
+///
 /// Draw: the rules of a page without the library for canvases, as the points of a canvas come with the page.
 ///
 /// Card: the page may also use the driver of the graphics card, and Metal may ask the one service that compiles shaders:
@@ -29,7 +31,7 @@ fn close_mac(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sy
     // What is denied by name is not covered by `deny default`: other programs and their arguments, numbers of this computer, shared memory.
     let rules = "(version 1)(deny default)(deny process-info* ipc-sysv* ipc-posix* nvram* sysctl* iokit-get-properties system-info)(allow file-read-metadata (subpath \"/System\") (subpath \"/usr/lib\"))(allow file-read* (literal \"/\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/usr/lib\") (subpath \"/usr/share/icu\") (subpath \"/usr/share/zoneinfo\") (subpath \"/private/var/db/timezone\") (subpath \"/private/var/db/dyld\") (literal \"/dev/urandom\") (literal \"/dev/random\"))(allow file-map-executable (subpath \"/System/Library\") (subpath \"/usr/lib\"))(allow sysctl-read (sysctl-name-prefix \"hw.\") (sysctl-name-prefix \"machdep.cpu.\") (sysctl-name-prefix \"kern.os\") (sysctl-name \"kern.version\" \"kern.bootargs\" \"kern.maxfilesperproc\" \"kern.secure_kernel\" \"kern.usrstack64\" \"vm.footprint_suspend\" \"security.mac.lockdown_mode_state\"))(allow process-info* (target self))(allow signal (target self))"
     let library = owl.world.stage.place()
-    if !library.is_empty() && !(kind is .Draw) { rules.push("(allow file-read* file-map-executable (literal \"$library\"))") }
+    if !library.is_empty() && !(kind is .Draw) && !owl.world.frame.Sys.has_line() { rules.push("(allow file-read* file-map-executable (literal \"$library\"))") }
     if kind is .Card(name) {
         // Metal and ANGLE ask what program they are in, and end it when they cannot see its folder. Of the folders above only that they are there.
         let at = owl.world.stage.program()

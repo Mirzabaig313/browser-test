@@ -5,7 +5,7 @@ namespace owl.world.page
 
 /// How the clock of JavaScriptCore finds the code that looks at it.
 pub extern service Watch {
-    // Linux, `../box/src/line.rs`: how many ms this thread waited for the process of the card since it was asked last, with `true` at the beginning of
+    // `../box/src/line.rs`: how many ms this thread waited for the process of the card, or was inside the library that draws, since it was asked last, with `true` at the beginning of
     // a script; whether any thread did so in the last seconds.
     fn waited(begins: bool) -> u64 = "owl_line_waited"
     fn lately() -> bool = "owl_line_lately"
@@ -70,7 +70,7 @@ pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
         alive(h)
         s = h.get()
         // The time that the card took is not the time of the script.
-        let waited = if std.os.target() is .Linux { Watch.waited(false) } else { 0u64 }
+        let waited = Watch.waited(false)
         if s.running > 0 && waited > 0 { s.running += waited; h.put(s) }
         let now = owl.world.state.ms()
         if s.top != 0 {
@@ -100,7 +100,7 @@ pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
 /// Tells the keeper which limit ended something. It knows the switch for it, and the agent hears of it.
 fn limit(kind: str) needs { owl.world.frame.Sys } { owl.world.frame.send("{\"do\":\"limit\",\"kind\":\"$kind\"}", 0, 0) }
 /// MB that a page may take. With a process for the graphics card 512 more, as much as the keeper gives a page that draws itself, and that process counts.
-fn allowed(s: owl.world.state.State) -> f64 needs { owl.world.frame.Sys } { s.memory.to_f64() + if owl.world.frame.card() > 0 { 512.0 } else { 0.0 } }
+fn allowed(s: owl.world.state.State) -> f64 needs { owl.world.frame.Sys } { s.memory.to_f64() + if owl.world.frame.Sys.card() > 0 { 512.0 } else { 0.0 } }
 /// Whether this process takes more than it may, also after a collection: a page is not ended for what it has let go.
 pub fn full(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
     let most = allowed(h.get())
@@ -116,7 +116,7 @@ fn spared(h: owl.world.state.Home, rests: bool) -> bool needs { owl.world.crew.T
 }
 fn too_much() needs { owl.world.frame.Sys } {
     limit("memory")
-    let card = owl.world.frame.card() / 1_048_576
+    let card = owl.world.frame.Sys.card() / 1_048_576
     leave("the page took ${owl.world.frame.memory().to_u64()} MB${if card > 0 { ", $card of them for the graphics card" } else { "" }}, more than it may")
 }
 
@@ -164,7 +164,7 @@ pub fn enter(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> f64 
     // What Foundation makes on the way, such as the texts of modules, is let go at the end.
     let pool = owl.world.modules.pool()
     let s = h.get()
-    if std.os.target() is .Linux { let _ = Watch.waited(true) }
+    let _ = Watch.waited(true)
     s.running = owl.world.state.ms()
     s.stopped = 0
     h.put(s)
@@ -205,9 +205,6 @@ fn tune() needs { owl.world.frame.Sys } {
     // Each call of a function of ours lets go of its lock, and a collection beside the script then goes on for so long that much of what is
     // made in the meantime is kept: some MB more on big pages, and no time won.
     let _ = owl.world.frame.Sys.setenv(c"JSC_useConcurrentGC", c"0", 0)
-    // Modules of WebAssembly that were made for several threads also run in one, but only with shared memory. Scripts do not get its class, see data.js.
-    // The engine on Linux has it from the start.
-    if !std.os.linux() { let _ = owl.world.frame.Sys.setenv(c"JSC_useSharedArrayBuffer", c"1", 0) }
     // It collects again when the heap is this much larger, not 1.2 times: a tenth less time, 15 MB more on the heaviest page, nothing on others.
     let _ = owl.world.frame.Sys.setenv(c"JSC_miniVMHeapGrowthFactor", c"1.4", 0)
 }
@@ -286,7 +283,7 @@ fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.L
     s.code = code
     h.put(s)
     owl.world.jsc.set(c, o, "withCard", owl.world.jsc.Js.flag(c, s.alive != 0))
-    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line())) }
+    owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line()))
     let made = if owl.world.modules.evaluate(context, code) is .Some(f) { owl.world.jsc.call(c, f, [n, o]) } else { owl.world.jsc.Ran.Bad(owl.world.jsc.error(c, "our code has a fault")) }
     if made is .Bad(x) { leave("the world does not start: ${owl.world.jsc.describe(c, x)}") }
     owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected"))

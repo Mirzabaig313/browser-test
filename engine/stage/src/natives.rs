@@ -29,6 +29,10 @@ pub struct State {
     pub gl: Lane<Gl>,
     /// Canvases for 2D, by number.
     pub flats: HashMap<u32, Flat>,
+    /// Bytes of the canvases, and of pictures of them, that were made since the last collection for them.
+    pub opened: u64,
+    /// Bytes of pictures that went to the card since points were let go last.
+    pub sent: u64,
     pub pictures: HashMap<u32, Held>,
     pub parcels: HashMap<u32, Parcel>,
     pub mirrors: HashMap<u32, Arc<Mirror>>,
@@ -81,7 +85,7 @@ fn mirror(id: u32) -> Result<Arc<Mirror>, String> {
 }
 impl State {
     pub fn new(host: Rc<dyn Host>, limits: Limits, angle: &str) -> State {
-        State { host, limits, angle: angle.into(), adapter: None, gpus: Default::default(), last_gpu: 0, gl: Default::default(), flats: Default::default(), pictures: Default::default(), parcels: Default::default(), mirrors: Default::default(), last: 0, gone: Default::default(), asleep: false }
+        State { host, limits, angle: angle.into(), adapter: None, gpus: Default::default(), last_gpu: 0, gl: Default::default(), flats: Default::default(), pictures: Default::default(), parcels: Default::default(), mirrors: Default::default(), last: 0, opened: 0, sent: 0, gone: Default::default(), asleep: false }
     }
     fn card(&mut self, n: f64) -> Result<&mut Card, String> {
         self.gpus.get_mut(&(n as u32)).ok_or("no such GPU device".into())
@@ -102,6 +106,14 @@ impl State {
         self.pictures.insert(id, h);
         Ok(id)
     }
+    /// A picture went to the card. A scene can send all it has in one task, and then everything would be there twice until the task ends.
+    fn went(&mut self, id: u32) {
+        self.sent += self.pictures.get(&id).map_or(0, |p| p.picture.data.len() as u64);
+        if self.sent > 32_000_000 {
+            self.sent = 0;
+            self.pictures.values_mut().for_each(Held::forget);
+        }
+    }
     /// The points of a picture, with the rest of the state still free to use.
     fn points(&mut self, id: u32) -> Result<(&Picture, &mut BTreeMap<u32, Card>, Option<&mut Gl>, &mut HashMap<u32, Flat>), String> {
         let p = self.pictures.get_mut(&id).ok_or("no such picture")?.points(self.limits.points)?;
@@ -113,6 +125,7 @@ impl State {
 macro_rules! natives {
     ($($name:ident, $js:literal, |$c:ident, $a:ident| $body:expr;)*) => {
         $(extern "C" fn $name(c: Ctx, _f: Object, _this: Object, n: usize, a: *const Value, e: *mut Value) -> Value {
+            let _inside = crate::clock::Inside::new();
             let answer = std::panic::catch_unwind(|| {
                 let $c = c;
                 // SAFETY: JavaScriptCore gives `n` values there.
@@ -315,7 +328,9 @@ natives! {
         let j = a.json(2)?;
         nothing(c, with(|s| {
             let (p, gpus, ..) = s.points(a.id(1))?;
-            gpus.get_mut(&(a.number(0) as u32)).ok_or("no such GPU device")?.lane.must()?.copy_image(&j, p)
+            gpus.get_mut(&(a.number(0) as u32)).ok_or("no such GPU device")?.lane.must()?.copy_image(&j, p)?;
+            s.went(a.id(1));
+            Ok(())
         })?)
     };
     map, "map", |c, a| {
@@ -420,7 +435,9 @@ natives! {
         let name = a.text(1);
         nothing(c, with(|s| {
             let (p, _, g, _) = s.points(a.id(2))?;
-            g.ok_or("no WebGL")?.picture(a.id(0) as usize, &name, &longs(&a, 7), a.id(3), a.id(4), p, how(&a, 5, 6))
+            g.ok_or("no WebGL")?.picture(a.id(0) as usize, &name, &longs(&a, 7), a.id(3), a.id(4), p, how(&a, 5, 6))?;
+            s.went(a.id(2));
+            Ok(())
         })?)
     };
     gl_read_buffer, "glReadBuffer", |c, a| {
@@ -444,6 +461,19 @@ natives! {
         s.flats.insert(s.last, f);
         Ok(s.last)
     })?);
+    // Before a canvas of this size is opened: whether enough were made since the last time that a collection is worth it, see flat.js.
+    flat_room, "flatRoom", |c, a| number(c, with(|s| {
+        s.opened += a.id(0) as u64 * a.id(1) as u64 * 4;
+        Ok((s.opened > 100_000_000 && { s.opened = 0; true }) as u32)
+    })?);
+    // Lets go of what a collection has found.
+    flat_rest, "flatRest", |c, _a| nothing(c, with(|s| {
+        let all = |l: &Gone| std::mem::take(&mut *l.lock().unwrap());
+        all(&s.gone.flats).iter().for_each(|id| { s.flats.remove(id); });
+        all(&s.gone.pictures).iter().for_each(|id| { s.pictures.remove(id); });
+        Ok(())
+    })?);
+    flat_free, "flatFree", |c, a| nothing(c, with(|s| { s.flats.remove(&a.id(0)); Ok(()) })?);
     flat_watch, "flatWatch", |c, a| Ok(jsc::watched(c, a.id(0), &with(|s| Ok(s.gone.flats.clone()))?));
     flat_size, "flatSize", |c, a| nothing(c, with(|s| {
         let most = s.limits.points;
@@ -472,6 +502,7 @@ natives! {
     };
     flat_snap, "flatSnap", |c, a| number(c, with(|s| {
         let p = s.flats.get_mut(&a.id(0)).ok_or("no such canvas")?.picture()?;
+        s.opened += p.width as u64 * p.height as u64 * 4;
         s.keep(p, vec![])
     })?);
     // ---- Copies for other threads: see clone.js

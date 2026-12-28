@@ -202,6 +202,9 @@ const fresh = () => ({
 /** What Rust knows of all that; it begins with the same. */
 const known = () => ({ m: '1,0,0,1,0,0', alpha: 1, blend: 0, shadow: '', line: '1,0,0,10,0,', fill: black, stroke: black, fillAge: 0, strokeAge: 0, fillSmooth: 0, strokeSmooth: 0, font: '' });
 const knownFonts = new Map();
+/** Before a canvas gets this size. Those that nobody has any more are only found by a collection, and the engine sees few reasons for one: to it a canvas is a
+ * small object. The page collects, as its elements must be let go of before. far.js does all of it at once where the card has a process of its own. */
+const room = (w, h) => { if (native.flatRoom(w, h)) { page.collect?.(); native.flatRest(); } };
 /** All 2D contexts with something that was not sent. */
 const unsent = new Set();
 after.push(() => { for (const c of [...unsent]) guard(() => c._send()); });
@@ -210,7 +213,7 @@ class FlatContext {
   #s; #o; #l = new List(); #texts = []; #holds = []; #z = fresh(); #k = known(); #kept = []; #id; #watch;
   constructor(key, s, o) {
     ours(key); this.#s = s; this.#o = { alpha: o.alpha !== false, colorSpace: o.colorSpace === 'display-p3' ? 'display-p3' : 'srgb', colorType: 'unorm8', desynchronized: false, willReadFrequently: !!o.willReadFrequently };
-    this.#id = native.flatOpen(s.width, s.height, (this.#o.alpha ? 1 : 0) | (this.#o.colorSpace === 'srgb' ? 0 : 2)); this.#watch = native.flatWatch(this.#id);
+    room(s.width, s.height); this.#id = native.flatOpen(s.width, s.height, (this.#o.alpha ? 1 : 0) | (this.#o.colorSpace === 'srgb' ? 0 : 2)); this.#watch = native.flatWatch(this.#id);
     Object.defineProperty(this, '_track', { value: new Track() });
   }
   get canvas() { return this.#s.owner; }
@@ -222,7 +225,7 @@ class FlatContext {
     unsent.delete(this); const l = this.#l; if (!l.n) return; const n = l.n, texts = this.#texts; l.n = 0; this.#texts = [];
     try { native.flatRun(this.#id, l.u, n, texts.length ? JSON.stringify(texts) : ''); } finally { for (const h of this.#holds) handed(h); this.#holds = []; }
   }
-  _resized() { this.#l.n = 0; this.#texts = []; this.#holds = []; this.#forget(); native.flatSize(this.#id, this.#s.width, this.#s.height); }
+  _resized() { this.#l.n = 0; this.#texts = []; this.#holds = []; this.#forget(); room(this.#s.width, this.#s.height); native.flatSize(this.#id, this.#s.width, this.#s.height); }
   _snap() { this._send(); return native.flatSnap(this.#id); }
   #forget() { this.#z = fresh(); this.#k = known(); this.#kept = []; this._track.clear(); }
   reset() { this.#l.add(17); this.#later(); this.#forget(); this.#s.clean = true; }

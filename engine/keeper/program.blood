@@ -590,6 +590,8 @@ pub fn main() -> u8 {
                 // Pages of a script are never closed to save memory: it would lose what it has done in them.
                 "--for-scripts" => { o.scripts = true; close_over = 0 }
                 "--no-3d" => o.no_3d = true
+                // For trials: 3D on a Mac as on Linux, see `Options.beside`.
+                "--card-beside" => o.beside = true
                 "--help" => { std.sys.Stdio.write_out(HELP) catch { _ => return 1 }; return 0 }
                 "--script" | "--picture" | "--pdf" | "--paper" | "--size" | "--program" | "--block-list" | "--allow-ads" | "--seconds" | "--script-seconds" | "--memory" | "--close-over" | "--max-memory" | "--idle" | "--spare" | "--files" => {
                     if i == args.len() { return wrong("$x needs a value") }

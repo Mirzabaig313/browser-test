@@ -2,6 +2,7 @@
 use super::Usage;
 use std::ffi::{OsString, c_void};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -13,9 +14,37 @@ pub fn settle() {}
 pub fn start(_: &str, _: &[&str], _: &[&str], _: i32, _: i32, _: Option<[i32; 2]>) -> io::Result<i32> {
     Err(io::Error::from_raw_os_error(libc::ENOSYS))
 }
-pub fn line() -> io::Result<[std::os::fd::OwnedFd; 3]> {
-    Err(io::Error::from_raw_os_error(libc::ENOSYS))
+
+/// The size of the memory between a page and the process of the graphics card: `SIZE` in `box/src/line.rs`.
+const LINE: libc::off_t = 9 * (4096 + (2 << 20));
+
+/// What a page needs to speak to a process for the graphics card: shared memory, the page's end of a socket, and the card's. The memory has no
+/// name any more when this returns, and macOS lets its size be set only once, so neither side can take it from under the other one. All three
+/// have high numbers: 3 and 4 are where the page finds its own.
+pub fn line() -> io::Result<[OwnedFd; 3]> {
+    let good = |n: i32| if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n) };
+    // SAFETY: plain calls to the system; each number belongs to one `OwnedFd` as soon as it is known.
+    unsafe {
+        let own = |n: i32| -> io::Result<OwnedFd> { Ok(OwnedFd::from_raw_fd(good(n)?)) };
+        let high = |f: OwnedFd| own(libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10));
+        let mut n = [0u8; 12];
+        libc::arc4random_buf(n.as_mut_ptr().cast(), n.len());
+        let name = n.iter().fold(String::from("/owl"), |s, b| format!("{s}{b:02x}"));
+        let name = std::ffi::CString::new(name)?;
+        let memory = own(libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600))?;
+        good(libc::shm_unlink(name.as_ptr()))?;
+        good(libc::ftruncate(memory.as_raw_fd(), LINE))?;
+        let mut s = [0; 2];
+        good(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, s.as_mut_ptr()))?;
+        let s = s.map(|n| OwnedFd::from_raw_fd(n));
+        for f in &s {
+            good(libc::setsockopt(f.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NOSIGPIPE, (&raw const ONE).cast(), 4))?;
+        }
+        let [page, card] = s;
+        Ok([high(memory)?, high(page)?, high(card)?])
+    }
 }
+static ONE: i32 = 1;
 
 /// The number that Activity Monitor shows as memory.
 pub fn usage(pid: i32) -> Option<Usage> {

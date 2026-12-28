@@ -1,17 +1,21 @@
-//! `owl-card`: the process that draws for one page on Linux. The keeper starts it when a page first wants to draw. It has the drivers and no script:
+//! `owl-card [NAME]`: the process that draws for one page. NAME, on a Mac: under which compiled shaders are kept. The keeper starts it when a page first wants to draw. It has the drivers and no script:
 //! see src/far.rs. Its input is the socket that says whether the page still lives, its output the shared memory.
 //!
 //! `owl-card --check`: what this process can still do when it is closed in; `--check --open`: the same without closing it, which shows that the
 //! questions are good ones.
-#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_str()?.to_string())).unwrap_or_default();
-    owl_box::count_shared();
-    owl_box::owl_box_begin();
+    #[cfg(target_os = "linux")]
+    {
+        owl_box::count_shared();
+        owl_box::owl_box_begin();
+    }
     if args.first().is_some_and(|a| a == "--check") {
         std::process::exit(check(&folder, args.len() > 1));
     }
+    #[cfg(target_os = "macos")]
+    owl_box::line::keep(1);
     let line = |world| owl_box::line::Line::new(1, 0, world, 1, None);
     if line(0).is_none() {
         eprintln!("owl-card is started by owl-keeper");
@@ -22,19 +26,38 @@ fn main() {
         owl_box::line::last_words(0, why);
         unsafe { libc::_exit(0) };
     };
-    if let Err(e) = owl_stage::far::load(&folder) {
-        stop(&e);
+    // On a Mac it is the ANGLE of the system.
+    let angle = if cfg!(target_os = "macos") { "" } else { &folder };
+    match begin(angle, args.first()) {
+        Err(Trouble::Card(e)) => stop(&e),
+        Err(Trouble::Box(e)) => stop(&format!("the card is not closed in: {e}")),
+        Ok(()) => {}
     }
-    if let Err(e) = owl_box::close_card() {
-        stop(&format!("the card is not closed in: {e}"));
-    }
-    owl_stage::far::serve(line, stop, &folder);
+    owl_stage::far::serve(line, stop, angle);
     stop("");
 }
 
-/// The same source serves the library of a Mac, where the page's scripts run beside it, so it names these functions of JavaScriptCore. This process has no
-/// scripts: it is built without JavaScriptCore, and none of them is ever called.
+enum Trouble {
+    Card(String),
+    Box(String),
+}
+/// Loads the drivers and closes this process in, before anything of the page is read. On Linux no driver can be loaded later. On a Mac the rules let Metal
+/// and ANGLE be loaded, and come first, as they also say where Metal keeps its shaders.
 #[cfg(target_os = "linux")]
+fn begin(angle: &str, _: Option<&String>) -> Result<(), Trouble> {
+    owl_stage::far::load(angle).map_err(Trouble::Card)?;
+    owl_box::close_card().map_err(|e| Trouble::Box(e.to_string()))
+}
+#[cfg(target_os = "macos")]
+fn begin(angle: &str, name: Option<&String>) -> Result<(), Trouble> {
+    sandbox::close(&[], name.map(String::as_str), "owl-page").map_err(Trouble::Box)?;
+    owl_stage::far::load(angle).map_err(Trouble::Card)
+}
+#[cfg(target_os = "macos")]
+mod sandbox;
+
+/// The same source serves the library of a Mac, where the page's scripts run beside it, so it names these functions of JavaScriptCore. This process has no
+/// scripts: it is linked without JavaScriptCore, and none of them is ever called.
 mod no_scripts {
     #![allow(non_snake_case)]
     macro_rules! never {
@@ -113,5 +136,38 @@ fn check(folder: &str, open: bool) -> i32 {
     println!("{} things are refused, {bad} work", tried.len() as i32 - bad);
     (bad > 0) as i32
 }
-#[cfg(not(target_os = "linux"))]
-fn main() {}
+#[cfg(target_os = "macos")]
+fn check(_: &str, open: bool) -> i32 {
+    use std::net::{TcpListener, UdpSocket};
+    if !open && let Err(Trouble::Box(e) | Trouble::Card(e)) = begin("", None) {
+        println!("not closed in: {e}");
+        return 1;
+    }
+    let here = std::env::temp_dir().join("owl-card-check");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let tried = [
+        ("read a file", std::fs::read("/etc/hosts").is_ok()),
+        ("list the folder of the person", std::fs::read_dir(&home).is_ok()),
+        ("write a file", std::fs::write(&here, "x").is_ok()),
+        ("remove a file", std::fs::remove_file(&here).is_ok()),
+        ("a connection by TCP", TcpListener::bind("127.0.0.1:0").is_ok()),
+        ("a question by UDP", UdpSocket::bind("127.0.0.1:0").is_ok()),
+        ("start a program", std::process::Command::new("/usr/bin/true").status().is_ok()),
+        // SAFETY: plain calls to the system. 0: only whether it could be done. The twin ends at once.
+        ("a signal to another process", unsafe { libc::kill(libc::getppid(), 0) } == 0),
+        ("a twin of itself", unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::_exit(0);
+            }
+            pid > 0
+        }),
+        ("memory of another process", unsafe { libc::shm_open(c"/owl-card-check".as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o600) } >= 0),
+    ];
+    let bad = tried.iter().filter(|t| t.1).count();
+    for (what, works) in tried {
+        println!("{} {what}: {}", if works { "BAD " } else { "good" }, if works { "works" } else { "refused" });
+    }
+    println!("{} things are refused, {bad} work", tried.len() - bad);
+    (bad > 0) as i32
+}

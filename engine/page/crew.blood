@@ -180,7 +180,7 @@ fn look(page: u64) -> (bool, bool) needs { owl.world.page.Watch, Threads, std.Un
         if x.page != 0 && x.state != 0 {
             if x.since > 0 && (now > x.since + x.longest + 3000 || (x.stop > 0 && now > x.stop + 3000)) {
                 // It may be waiting for the graphics card, which takes up to 20 s: `later` comes only behind that.
-                let waits = if std.os.target() is .Linux { owl.world.page.Watch.lately() } else { false }
+                let waits = owl.world.page.Watch.lately()
                 if !waits || now > x.since + x.longest + 23_000 { return (true, true) }
             }
             if x.since > 0 || (x.still == 0 && (x.rests == 0 || x.due >= 0.0)) { going = true }
@@ -350,7 +350,7 @@ fn work(b: u64, x: Box) -> str needs { looks.letters.Letters, owl.world.far.Insi
     })
     let loader = owl.world.modules.listen(context, h.at)
     owl.world.jsc.set(c, o, "ahead", owl.world.jsc.Js.number(c, x.ahead))
-    if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line())) }
+    owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line()))
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_some(c, n, h)
     owl.world.natives.give_flat(c, n, h)
@@ -363,7 +363,7 @@ fn work(b: u64, x: Box) -> str needs { looks.letters.Letters, owl.world.far.Insi
         why = match h.get().stopped { 1 => "long", 2 => "memory", _ => "" }
     }
     // What it had on the graphics card.
-    if std.os.target() is .Linux { owl.world.card.Line.shut() }
+    owl.world.card.Line.shut()
     let last = owl.world.modules.pool()
     owl.world.world.over(h)
     owl.world.modules.release(loader)

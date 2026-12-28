@@ -24,6 +24,12 @@ const viewSheets = (root) => {
   }
   return out;
 };
+/** All canvases of a picture have 20 MB together. A large one goes only as large as it is shown, so that it leaves room for the others. */
+const lendCanvas = (i, n) => {
+  const large = n.width * n.height > 1 << 20, r = large ? frameOf(n) : null; if (large && !(r.width > 0 && r.height > 0)) return;
+  try { const c = owl.stage.points(n, r?.width, r?.height); if (c && !native.kShot(i, c.width, c.height, c.data)) log('warn', 'a canvas is missing in the picture: all canvases together are too large for it'); }
+  catch (e) { log('warn', `a canvas is missing in the picture: ${e?.message ?? e}`); }
+};
 /** Gives attributes and texts that scripts have back to Blood for this picture, with what a person sees in place of what is written. All roots that are shown. */
 const lendTo = (top, roots) => {
   if (!roots.length) askWorkers();
@@ -38,7 +44,7 @@ const lendTo = (top, roots) => {
       if (n.o$q === 'input') { const v = valueAt(n); if (v !== null) native.kLend(i, 'value', v); if (isOn(n)) native.kLend(i, 'checked', ''); }
       else if (n.o$q === 'option') { if (hasAttr(n, 'value')) native.kLend(i, 'value', attr(n, 'value')); if (isChosen(n)) native.kLend(i, 'selected', ''); }
     }
-    if (n.o$q === 'canvas' && n.o$u === HTML && owl.stage?.points) { try { const c = owl.stage.points(n); if (c) native.kShot(i, c.width, c.height, c.data); } catch { /* It stays empty. */ } }
+    if (n.o$q === 'canvas' && n.o$u === HTML && owl.stage?.points) lendCanvas(i, n);
     if (n.o$q === 'textarea' && n.o$u === HTML && n.o$x?.dirty) native.kType(i, n.o$x.value);
     const s = n.o$x?.shadow; if (s) { native.kJoin(i, s.o$i, s.o$manual); lendTo(s.o$i, roots); }
     // What another website shows in a frame is not known here, so that frame stays empty.

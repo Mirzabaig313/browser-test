@@ -39,9 +39,14 @@ stage.canvasBlob = (e, f, type, quality) => {
 /** For a picture of the page: the number of a picture, or 0. */
 stage.shot = (e) => { const s = surfaceOf(e); return !s || !s.width || !s.height ? 0 : s.is ? s.is.snap() : 0; };
 /** The same as points, multiplied by their cover, or null. Also of a canvas with points from another site: for the painter of the engine only, never for a script. */
-stage.points = (e) => {
-  const id = stage.shot(e); if (!id) return null;
-  try { const [width, height] = both(native.pictureSize(id)); return { width, height, data: native.picturePoints(id, 1) }; } finally { native.pictureFree(id); }
+stage.points = (e, w, h) => {
+  let id = stage.shot(e); if (!id) return null;
+  try {
+    let [width, height] = both(native.pictureSize(id));
+    // `w` and `h`: it is shown as large as this, so more than twice as many points are of no use.
+    if (width > 2 * w && height > 2 * h) { const small = native.pictureScale(id, Math.ceil(2 * w), Math.ceil(2 * h), 3); native.pictureFree(id); id = small; [width, height] = both(native.pictureSize(id)); }
+    return { width, height, data: native.picturePoints(id, 1) };
+  } finally { native.pictureFree(id); }
 };
 
 const side = (x) => { x = +x; if (!Number.isFinite(x) || x < 0 || x > Number.MAX_SAFE_INTEGER) throw new TypeError('the size is out of range'); return Math.trunc(x); };

@@ -102,7 +102,10 @@ fn count(now: bool) {
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     let mut last = LAST.lock().unwrap();
     if now || last.is_none_or(|t| t.elapsed().as_millis() >= 2) {
+        #[cfg(target_os = "linux")]
         owl_box::line::takes(owl_box::owl_box_memory());
+        #[cfg(target_os = "macos")]
+        owl_box::line::takes(crate::memory::footprint().0);
         *last = Some(std::time::Instant::now());
     }
 }
@@ -259,6 +262,7 @@ fn own(what: &str, j: &Json, before: &mut Vec<(u32, Mark)>, faults: &mut Vec<Jso
                 for x in j.as_array().map_or(&[][..], |l| l).chunks_exact(3) {
                     let n = |i: usize| x[i].as_u64().unwrap_or(0) as u32;
                     let to = match n(0) {
+                        0 => Some(&s.gone.flats),
                         1 => Some(&s.gone.pictures),
                         2 => Some(&s.gone.contexts),
                         _ => s.gpus.get(&n(1)).map(|g| &g.gone),

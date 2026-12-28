@@ -59,7 +59,17 @@ if (typeof WebAssembly === 'object') {
   // A module that came with a message has the class of the world it was made in.
   const isModule_ = (x) => { if (!isObject(x)) return false; if (Module.prototype.isPrototypeOf(x)) return true; if (Object.prototype.toString.call(x) !== '[object WebAssembly.Module]') return false; try { Module.customSections(x, 'owl'); return true; } catch { return false; } };
   const may = () => { if (tally.policed && refusesEval('', true)) throw new WebAssembly.CompileError('the policy of the page refuses WebAssembly (Content-Security-Policy)'); };
-  makeModule = (b) => { const m = new Module(b); codeOf.set(m, b); return m; };
+  // JavaScriptCore of macOS has no shared memory while its compiler is off, which it is here. The page is told so, and not given a memory that only looks shared.
+  const NOT_SHARED = 'shared memory of WebAssembly is not there on a Mac, because JavaScriptCore has it only together with its compiler (JIT), which is off';
+  makeModule = (b) => {
+    let m; try { m = new Module(b); } catch (e) { if (/shared memory is not enabled/.test(e?.message)) throw new WebAssembly.CompileError(NOT_SHARED); throw e; }
+    codeOf.set(m, b); return m;
+  };
+  const Plain = WebAssembly.Memory, Memory = { Memory: function (x) {
+    if (!new.target) throw new TypeError('WebAssembly.Memory needs new'); need(arguments, 1, 'WebAssembly.Memory');
+    const m = Reflect.construct(Plain, [x], new.target); if (x.shared && m.buffer instanceof ArrayBuffer) throw new RangeError(NOT_SHARED); return m;
+  } }.Memory;
+  Memory.prototype = Plain.prototype; define(Plain.prototype, 'constructor', { value: Memory, writable: true, configurable: true }); define(WebAssembly, 'Memory', { value: Memory, writable: true, configurable: true });
   const Ours = { Module: function (x) { if (!new.target) throw new TypeError('WebAssembly.Module needs new'); need(arguments, 1, 'WebAssembly.Module'); may(); return makeModule(bytes(x)); } }.Module;
   for (const k of ['exports', 'imports', 'customSections']) define(Ours, k, Object.getOwnPropertyDescriptor(Module, k));
   Ours.prototype = Module.prototype; define(Module.prototype, 'constructor', { value: Ours, writable: true, configurable: true }); define(WebAssembly, 'Module', { value: Ours, writable: true, configurable: true });

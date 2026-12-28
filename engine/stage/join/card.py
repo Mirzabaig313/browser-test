@@ -40,7 +40,20 @@ P = {
       const u = d.createBuffer({{ size: 16, usage: GPUBufferUsage.UNIFORM }}), l = d.createBindGroupLayout({{ entries: [{{ binding: 0, visibility: 1, buffer: {{}} }}] }});
       d.pushErrorScope('validation'); d.createBindGroup({{ layout: l, entries: [{{ binding: 0, resource: {{ buffer: u, offset: 3 }} }}] }}); const f = await d.popErrorScope();
       d.pushErrorScope('validation'); let h, k; try {{ d.createBindGroup({{ layout: l, entries: [{{ binding: 0, resource: {{ buffer: u, size: -5 }} }}] }}); }} catch (e) {{ k = e; }} h = await d.popErrorScope() ?? k; say('groups ' + (f?.constructor.name) + ' ' + (h?.constructor.name));
+      const m = d.createShaderModule({{ code: '@fragment fn f() -> @location(0) vec4f {{ let a = mix( 0.05, 0.16, 0.0 ); const b = smoothstep(0, 2, 1.0); return vec4f(a, b, 0, 1); }}' }}); say('plain numbers ' + (await m.getCompilationInfo()).messages.length);
       d.queue.writeBuffer(b, 0, new Uint8Array([1, 2, 3, 4])); await b.mapAsync(GPUMapMode.READ); say('read ' + new Uint8Array(b.getMappedRange()).slice(0, 4)); </script>""",
+    # A function that gets a storage texture, called from another one: naga does not write to it there, see direct in ../src/shade.rs.
+    "/into": f"""<body><script type=module>{SAY}
+      const d = await (await navigator.gpu.requestAdapter()).requestDevice(), use = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+      const [a, b] = [0, 1].map(() => d.createTexture({{ size: [2, 1], format: 'r32uint', usage: use }}));
+      const p = d.createComputePipeline({{ layout: 'auto', compute: {{ module: d.createShaderModule({{ code: `@group(0) @binding(0) var a: texture_storage_2d<r32uint, write>; @group(0) @binding(1) var b: texture_storage_2d<r32uint, write>;
+        fn put(n: u32, t: texture_storage_2d<r32uint, write>, x: u32) -> u32 {{ textureStore(t, vec2u(x, 0), vec4u(n)); return n + 1; }}
+        fn both(t: texture_storage_2d<r32uint, write>, n: u32) {{ let m = put(n, t, 0); _ = put(m, t, 1); }}
+        @compute @workgroup_size(1) fn main() {{ both(a, 5); both(b, 8); }}` }}) }} }});
+      const g = d.createBindGroup({{ layout: p.getBindGroupLayout(0), entries: [a, b].map((t, binding) => ({{ binding, resource: t.createView() }})) }}), out = d.createBuffer({{ size: 512, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }});
+      const e = d.createCommandEncoder(), c = e.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, g); c.dispatchWorkgroups(1); c.end();
+      [a, b].forEach((texture, i) => e.copyTextureToBuffer({{ texture }}, {{ buffer: out, offset: i * 256, bytesPerRow: 256 }}, [2, 1])); d.queue.submit([e.finish()]);
+      await out.mapAsync(GPUMapMode.READ); const r = new Uint32Array(out.getMappedRange()); say('into ' + [r[0], r[1], r[64], r[65]]); </script>""",
     # Every buffer is one that no script can reach any more.
     "/drop": f"""<body><button onclick=go()>Go</button><script>{SAY} let d; async function go() {{
       d ??= await (await navigator.gpu.requestAdapter()).requestDevice();
@@ -139,7 +152,7 @@ def own(pid):
 # The 2D canvas of a Mac is Core Graphics, and lies in the process of the card too.
 for path, n in ("/none", 0), ("/flat", int(MAC)):
     g = Agent(); t = g.tool("open", url=U + path); say(f"{path}: {n} processes for the card", not t.startswith("ERROR") and len(g.cards()) == n, (t, g.children())); g.end()
-for path, want in ("/gl", "GL 128"), ("/clip", "clip 0,0,0,0,255,255,255,255 error 0"), *(("/lent", w) for w in ("to WebGL 255,0,0,255 0,0,255,255", "from WebGL 0,255,0,255", "to WebGPU 255,0,0,255", "a bitmap 8")), ("/gpu", "GPU "), ("/wrong", "read 1,2,3,4"), ("/wrong", "scope GPUValidationError"), ("/wrong", "groups GPUValidationError GPUValidationError"):
+for path, want in ("/gl", "GL 128"), ("/clip", "clip 0,0,0,0,255,255,255,255 error 0"), *(("/lent", w) for w in ("to WebGL 255,0,0,255 0,0,255,255", "from WebGL 0,255,0,255", "to WebGPU 255,0,0,255", "a bitmap 8")), ("/gpu", "GPU "), ("/wrong", "read 1,2,3,4"), ("/wrong", "scope GPUValidationError"), ("/wrong", "plain numbers 0"), ("/into", "into 5,6,8,9"), ("/wrong", "groups GPUValidationError GPUValidationError"):
     g = Agent(); t = g.tool("open", url=U + path); say(f"{path}: {want.strip()}", want in t, t); say(f"{path}: one process for the card", len(g.cards()) == 1, g.children()); g.end()
 with tempfile.TemporaryDirectory() as d:
     g = Agent(); t = g.tool("open", url=U + "/worker") + g.tool("read")
@@ -160,7 +173,7 @@ for path in "/much", "/less":
     while path == "/much" and "Limit:" not in t and "all is there" not in t and time.time() < end: time.sleep(.2); t += g.tool("read")
     if path == "/much": say("the next page begins without what the last one took", "all is there" in t and "Limit:" not in t, t)
     g.end()
-g = Agent("--memory", "50"); t = g.tool("open", url=U + "/one") + g.tool("read"); say("one thing that is larger than the limit is refused, and the page goes on", "at most true; buffer GPUOutOfMemoryError; texture GPUOutOfMemoryError; small undefined; all is there" in t, t); g.end()
+g = Agent("--memory", "50"); t = g.tool("open", url=U + "/one") + g.tool("read"); say("one thing that is larger than the limit is refused, and the page goes on", "at most true; buffer GPUValidationError; texture GPUOutOfMemoryError; small undefined; all is there" in t, t); g.end()
 g = Agent("--memory", "50"); most, over = [0], threading.Event()
 def weigh():
     while not over.is_set():
