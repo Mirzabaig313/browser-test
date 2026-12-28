@@ -1,0 +1,912 @@
+/// A 2D canvas: what its scripts write down as words (`../stage/js/flat.js`) is painted here, by the painter of the pages.
+///
+/// The words wait until somebody looks at the canvas: most charts are never looked at by an agent. Only how letters are set is followed at once,
+/// as scripts measure texts all the time. All numbers come from a page, so each is looked at here again.
+///
+/// What the painter can do itself goes into one list and is painted together. Everything else, such as shadows and the ways of mixing that also
+/// change what lies beside a shape, is painted alone on an empty sheet and then mixed in, see `canvas_mix.blood`.
+namespace looks.lay
+
+/// Farther away nothing is seen.
+const FAR_AWAY: f32 = 10000000.0
+/// Pages that save and never restore must not fill the memory.
+const MOST_SAVED: u64 = 20_000
+/// Words that wait for one canvas, and bytes of the pictures in them. More are painted, whether somebody looks or not.
+const MOST_WAITING: u64 = 1_000_000
+const MOST_LENT: u64 = 67_108_864
+/// Points of one canvas or picture, and bytes of all together.
+const MOST_SHOWN: u64 = 134_217_728
+const MOST_BYTES: u64 = 2_147_483_648
+/// Points that one turn of painting may touch outside of the list. Behind it the rest is only read.
+const MOST_MIXED: u64 = 4_000_000_000
+const MOST_CLIPS: u64 = 5_000
+const MOST_SCRIPTS: u64 = 50_000
+
+const COPY: u32 = 17
+const ERASE: u32 = 23
+
+/// A picture that scripts hold. `soft`: its points multiplied with their cover, when `data` are not and somebody painted it.
+/// `file`: where the points can be read from again, so that they need not stay.
+struct Shown { w: u64 = 0, h: u64 = 0, data: Vec<u32> = [], soft: Vec<u32> = [], multiplied: bool = true, wide: bool = false, is_opaque: bool = false, uses: u32 = 0, gone: bool = false, file: Vec<u8> = [] }
+
+/// What shapes are filled with. `kind`: 0 nothing, 1 a colour, 2 along a line, 3 between two circles, 4 around a point, 5 a picture.
+struct Paint { kind: u8 = 0, color: u32 = 0, v: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], stops: Vec<looks.ink.Stop> = [], picture: u32 = 0, across: bool = false, down: bool = false, sharp: bool = false, place: looks.geom.Affine = looks.geom.Affine {} }
+
+/// How letters are set: the number of the font and what is said beside it.
+@derive(Copy)
+struct Said { script: u32 = 0, letter: f32 = 0.0, word: f32 = 0.0, right: bool = false, kern: bool = true }
+
+/// What is followed of a list before it is painted.
+@derive(Copy)
+struct Ahead { said: Said = Said {}, m: looks.geom.Affine = looks.geom.Affine {}, cut: bool = false }
+
+/// Everything that `save` keeps. Lists lie in the canvas; here are their numbers.
+@derive(Copy)
+struct Mood {
+    m: looks.geom.Affine = looks.geom.Affine {}
+    alpha: f32 = 1.0
+    blend: u32 = 0
+    shadow: looks.pixels.Color = looks.pixels.Color { a: 0 }
+    shadow_x: f32 = 0.0
+    shadow_y: f32 = 0.0
+    shadow_soft: f32 = 0.0
+    line: looks.path.Line = looks.path.Line { width: 1.0, miter: 10.0 }
+    dash: u32 = 0
+    paint: [u32; 2] = [0, 0]
+    said: Said = Said {}
+    /// How many clips hold, and the box that they leave.
+    clips: u64 = 0
+    box: looks.geom.IRect = looks.geom.IRect {}
+}
+struct Clip { path: looks.path.Path, exact: Option<looks.geom.IRect> }
+
+struct Waiting { words: Vec<u32>, texts: Vec<Vec<u8>>, pictures: Vec<u32> }
+
+struct Canvas {
+    w: u64 = 0
+    h: u64 = 0
+    clear: bool = true
+    /// Its points are in display-p3.
+    wide: bool = false
+    /// Empty until something is painted: many are only made to look at letters.
+    data: Vec<u32> = []
+    now: Mood = Mood {}
+    kept: Vec<Mood> = []
+    clips: Vec<Clip> = []
+    paints: Vec<Paint> = []
+    dashes: Vec<Vec<f32>> = []
+    waits: Vec<Waiting> = []
+    waiting: u64 = 0
+    lent: u64 = 0
+    /// How things are set behind all that waits.
+    ahead: Ahead = Ahead {}
+    ahead_kept: Vec<Ahead> = []
+    /// The last place in what waits where all is made empty: the number of the list, and the word. Before it nothing need be painted.
+    bare_list: u64 = 0
+    bare_word: u64 = 0
+    hit: bool = false
+    /// The cover of all clips together, while the canvas is painted.
+    mask: Vec<u8> = []
+    masked: bool = false
+    is_open: bool = false
+}
+
+/// All canvases, pictures and fonts of the scripts of a page.
+pub struct Board {
+    p: Page
+    d: Draw = Draw {}
+    b: looks.band.Brush = looks.band.Brush {}
+    /// By their number for scripts the places in the lists. Numbers never come twice.
+    at: std.Map<u32, u32> = std.Map.new()
+    all: Vec<Canvas> = []
+    free: Vec<u32> = []
+    shown_at: std.Map<u32, u32> = std.Map.new()
+    shown: Vec<Shown> = []
+    shown_free: Vec<u32> = []
+    last: u32 = 0
+    bytes: u64 = 0
+    /// How many of them were told to the garbage collector.
+    told: u64 = 0
+    scripts: Vec<Script> = []
+    script_of: std.Map<u32, u32> = std.Map.new()
+    own: Vec<OwnFont> = []
+    inks: std.Map<u64, [f32; 4]> = std.Map.new()
+    /// The list is open, and which pictures it has now: their place here, their number there, and whether it is `soft`.
+    on: bool = false
+    lent: Vec<(u32, u32, bool)> = []
+    lent_at: std.Map<u32, u32> = std.Map.new()
+    mixed: u64 = 0
+    /// Nothing is painted, only followed: it would be made empty before anybody sees it.
+    dry: bool = false
+}
+
+pub fn Board.new() -> Board needs { looks.letters.Letters } {
+    let t = looks.tree.Tree.new()
+    let s = looks.css.Styles.new(looks.css.Screen {}, mut t)
+    let o = Board { p: Page.new(move t, move s) }
+    // Font 0 is the one that every canvas begins with.
+    let _ = o.script(b"10px sans-serif")
+    o
+}
+
+/// To be called when it is not needed any more: closes its fonts.
+pub fn Board.end(mut o: Board) needs { looks.letters.Letters } { o.p.f.close() }
+
+fn Board.number(mut o: Board) -> u32 { o.last += 1; o.last }
+
+// ---- Canvases
+
+pub fn Board.open(mut o: Board, w: u64, h: u64, bits: u32) -> Result<u32, str> {
+    if w > 65535 || h > 65535 || w * h > MOST_SHOWN { return .Err("the canvas is too large") }
+    let c = Canvas { w, h, clear: bits & 1 != 0, wide: bits & 2 != 0 }
+    c.fresh()
+    let n = o.number()
+    if o.free.try_pop() is .Some(k) { o.all[k.to_u64()] = c; o.at.insert(n, k) } else { o.all.push(move c); o.at.insert(n, (o.all.len() - 1).to_u32()) }
+    .Ok(n)
+}
+
+pub fn Board.close(mut o: Board, id: u32) {
+    let .Some(k) = o.at.lookup(id) else { return }
+    let c = std.mem.replace(mut o.all[k.to_u64()], Canvas {})
+    o.empty(mut c)
+    let _ = o.at.remove(id)
+    o.free.push(k)
+}
+
+/// Another size, or the same again: everything is as at the beginning.
+pub fn Board.size(mut o: Board, id: u32, w: u64, h: u64) -> Result<(), str> {
+    let .Some(k) = o.at.lookup(id) else { return .Err("no such canvas") }
+    if w > 65535 || h > 65535 || w * h > MOST_SHOWN { return .Err("the canvas is too large") }
+    let c = std.mem.replace(mut o.all[k.to_u64()], Canvas {})
+    o.empty(mut c)
+    c.w = w
+    c.h = h
+    c.fresh()
+    o.all[k.to_u64()] = c
+    .Ok(())
+}
+
+/// Lets go of all that waits and of all points and pictures.
+fn Board.empty(mut o: Board, mut c: Canvas) {
+    for i in 0u64..c.waits.len() { for j in 0u64..c.waits[i].pictures.len() { o.unuse(c.waits[i].pictures[j]) } }
+    c.waits = []
+    c.waiting = 0
+    c.lent = 0
+    for i in 0u64..c.paints.len() { if c.paints[i].kind == 5 { o.unuse(c.paints[i].picture) } }
+    c.paints = []
+    o.bytes -= c.data.len() * 4
+    c.data = []
+}
+fn Canvas.fresh(mut c: Canvas) {
+    c.now = Mood { box: looks.geom.IRect { x0: 0, y0: 0, x1: c.w.to_i32(), y1: c.h.to_i32() } }
+    c.kept = []
+    c.clips = []
+    c.paints = [Paint { kind: 1, color: 0xff000000 }]
+    c.dashes = [[]]
+    c.ahead = Ahead {}
+    c.ahead_kept = []
+    c.bare_word = 0
+    c.hit = false
+    c.mask = []
+    c.masked = false
+}
+
+/// All that was painted is gone.
+fn Board.forget(mut o: Board, mut c: Canvas) {
+    o.leave_list()
+    o.bytes -= c.data.len() * 4
+    c.data = []
+}
+
+/// Takes a list of words. They are looked at as a whole now, and painted when somebody looks.
+pub fn Board.run(mut o: Board, id: u32, move words: Vec<u32>, move texts: Vec<Vec<u8>>) -> Result<(), str> needs { looks.letters.Letters } {
+    let .Some(k) = o.at.lookup(id) else { return .Err("no such canvas") }
+    let c = std.mem.replace(mut o.all[k.to_u64()], Canvas {})
+    let w = Waiting { words, texts, pictures: [] }
+    let bad = o.look_at(mut c, mut w)
+    if bad is .Some(why) {
+        for j in 0u64..w.pictures.len() { o.unuse(w.pictures[j]) }
+        o.all[k.to_u64()] = c
+        return .Err(why)
+    }
+    c.waiting += w.words.len()
+    c.waits.push(move w)
+    if c.waiting > MOST_WAITING || c.lent > MOST_LENT || c.waits.len() > 4096 { o.paint(mut c) }
+    o.all[k.to_u64()] = c
+    .Ok(())
+}
+
+/// Follows the words without painting: whether they make sense, which font is set at the end, and which pictures they need. Fonts and pictures
+/// get the numbers of their places here. None: all is well.
+fn Board.look_at(mut o: Board, mut c: Canvas, mut w: Waiting) -> Option<str> needs { looks.letters.Letters } {
+    let short: Option<str> = .Some("the list of commands is too short")
+    let n = w.words.len()
+    let i: u64 = 0
+    while i < n {
+        let what = w.words[i]
+        i += 1
+        let size: u64 = match what {
+            1 => 6
+            2 | 3 | 5 => if i + 3 <= n { 3 + w.words[i + 2].to_u64() } else { return short }
+            4 => if i + 5 <= n { 5 + w.words[i + 4].to_u64() } else { return short }
+            6 | 7 | 17 => 0
+            8 | 9 => 1
+            10 => 7
+            11 => if i + 6 <= n { 6 + w.words[i + 5].to_u64() } else { return short }
+            12 => {
+                if i + 2 > n { return short }
+                let head: u64 = match w.words[i + 1] { 0 => 6, 1 => 6, 2 => 8, 3 => 5, 4 => 11, _ => return .Some("unknown paint") }
+                if w.words[i + 1] == 0 || w.words[i + 1] == 4 { head } else if i + head < n { head + 1 + w.words[i + head].to_u64() * 5 } else { return short }
+            }
+            13 => 10
+            14 => 5
+            15 => 7
+            16 => 5
+            _ => return .Some("unknown command")
+        }
+        if i + size > n { return short }
+        match what {
+            1 => c.ahead.m = matrix(w.words.view_of(), i)
+            5 => c.ahead.cut = true
+            6 => { if c.ahead_kept.len() >= MOST_SAVED { return .Some("too many states are saved") }; c.ahead_kept.push(c.ahead) }
+            7 => if c.ahead_kept.try_pop() is .Some(s) { c.ahead = s }
+            14 => {
+                let m = c.ahead.m
+                if w.words[i] == 2 && !c.ahead.cut && (m.b == 0.0 && m.c == 0.0) {
+                    let (x, y, wide, high) = (near(w.words[i + 1]), near(w.words[i + 2]), near(w.words[i + 3]), near(w.words[i + 4]))
+                    let r = m.around(looks.geom.Rect { x0: std.f32.min(x, x + wide), y0: std.f32.min(y, y + high), x1: std.f32.max(x, x + wide), y1: std.f32.max(y, y + high) })
+                    if r.x0 <= 0.0 && r.y0 <= 0.0 && r.x1 >= c.w.to_f32() && r.y1 >= c.h.to_f32() { c.bare_list = c.waits.len(); c.bare_word = i }
+                }
+            }
+            12 if w.words[i + 1] == 4 => { let k = o.use_picture(mut c, w.words[i + 2]); if k == NOTHING { return .Some("no such picture") }; w.words[i + 2] = k; w.pictures.push(k) }
+            13 => { let k = o.use_picture(mut c, w.words[i]); if k == NOTHING { return .Some("no such picture") }; w.words[i] = k; w.pictures.push(k) }
+            15 => if w.words[i + 1].to_u64() >= w.texts.len() { return .Some("no such text") }
+            16 => {
+                if w.words[i].to_u64() >= w.texts.len() { return .Some("no such text") }
+                let k = o.script(w.texts[w.words[i].to_u64()].view_of())
+                if k == NOTHING { return .Some("this is no font") }
+                w.words[i] = k
+                c.ahead.said = Said { script: k, letter: near(w.words[i + 1]), word: near(w.words[i + 2]), right: w.words[i + 3] == 1, kern: w.words[i + 4] == 1 }
+            }
+            17 => { c.ahead = Ahead {}; c.ahead_kept.clear(); c.bare_list = c.waits.len(); c.bare_word = i }
+            _ => {}
+        }
+        i += size
+    }
+    .None
+}
+fn Board.use_picture(mut o: Board, mut c: Canvas, id: u32) -> u32 {
+    let .Some(k) = o.shown_at.lookup(id) else { return NOTHING }
+    o.shown[k.to_u64()].uses += 1
+    c.lent += o.shown[k.to_u64()].w * o.shown[k.to_u64()].h * 4
+    k
+}
+fn Board.unuse(mut o: Board, k: u32) {
+    let i = k.to_u64()
+    if o.shown[i].uses > 0 { o.shown[i].uses -= 1 }
+    if o.shown[i].uses == 0 && o.shown[i].gone { o.drop_shown(k) }
+}
+fn Board.drop_shown(mut o: Board, k: u32) {
+    let x = std.mem.replace(mut o.shown[k.to_u64()], Shown {})
+    o.bytes -= x.data.len() * 4
+    o.shown_free.push(k)
+}
+
+/// The canvas with everything painted, for `f` of this file only: it has to go back with `lay_back`.
+fn Board.look(mut o: Board, id: u32) -> Option<(u64, Canvas)> needs { looks.letters.Letters } {
+    let k = o.at.lookup(id)?
+    let c = std.mem.replace(mut o.all[k.to_u64()], Canvas {})
+    o.paint(mut c)
+    .Some((k.to_u64(), c))
+}
+/// All canvases and pictures of a page together may only have so many points. One that finds no room is a single empty point from then on.
+fn Board.fit(mut o: Board, mut c: Canvas) {
+    if c.data.len() > 0 || o.bytes + c.w * c.h * 4 <= MOST_BYTES { return }
+    o.empty(mut c)
+    c.w = 1
+    c.h = 1
+    c.fresh()
+}
+
+pub fn Board.was_hit(mut o: Board, id: u32) -> bool needs { looks.letters.Letters } {
+    let .Some((k, c)) = o.look(id) else { return false }
+    let hit = c.hit
+    o.all[k] = c
+    hit
+}
+
+/// Twelve numbers: how wide a text is, how far its letters reach left and right, and how far the font, the letters, the square of the font and the
+/// other lines lie above and below the line that is asked for.
+pub fn Board.measure(mut o: Board, id: u32, text: [u8], align: u32, base: u32) -> Option<Vec<f64>> needs { looks.letters.Letters } {
+    let k = o.at.lookup(id)?
+    let said = o.all[k.to_u64()].ahead.said
+    .Some(o.measured(said, text, align, base))
+}
+
+/// Points of a part, not multiplied; outside of the canvas they are empty.
+pub fn Board.points(mut o: Board, id: u32, x: i32, y: i32, w: u64, h: u64) -> Result<Vec<u8>, str> needs { looks.letters.Letters } {
+    if w == 0 || h == 0 || w > MOST_SHOWN || h > MOST_SHOWN || w * h > MOST_SHOWN { return .Err("the part is empty or too large") }
+    let .Some((k, c)) = o.look(id) else { return .Err("no such canvas") }
+    let out = Vec.zeroed_u8(w * h * 4)
+    let (left, right) = (std.num.max(x.to_i64(), 0), std.num.min(x.to_i64() + w.to_i64(), c.w.to_i64()))
+    let (top, bottom) = (std.num.max(y.to_i64(), 0), std.num.min(y.to_i64() + h.to_i64(), c.h.to_i64()))
+    if left < right && top < bottom && (c.data.len() > 0 || !c.clear) {
+        for row in top..bottom {
+            for i in left..right {
+                let p = if c.data.len() == 0 { 0xff000000u32 } else { bare(c.data[row.to_u64() * c.w + i.to_u64()]) }
+                if p == 0 { continue }
+                let to = ((row - y.to_i64()).to_u64() * w + (i - x.to_i64()).to_u64()) * 4
+                out[to] = p.to_u8()
+                out[to + 1] = (p >> 8).to_u8()
+                out[to + 2] = (p >> 16).to_u8()
+                out[to + 3] = (p >> 24).to_u8()
+            }
+        }
+    }
+    o.all[k] = c
+    .Ok(out)
+}
+
+/// Puts points into the canvas as they are: nothing that is set matters. `part`: x, y, width and height of the part of them that is wanted.
+pub fn Board.put_points(mut o: Board, id: u32, data: [u8], w: u64, h: u64, x: i32, y: i32, part: [i32; 4]) -> Result<(), str> needs { looks.letters.Letters } {
+    if w > MOST_SHOWN || h > MOST_SHOWN || data.len() != w * h * 4 { return .Err("the points do not fit their size") }
+    let .Some((k, c)) = o.look(id) else { return .Err("no such canvas") }
+    let (px, py) = (part[0].to_i64(), part[1].to_i64())
+    let (dx, dy) = (x.to_i64(), y.to_i64())
+    // In points of the data.
+    let (left, right) = (std.num.max(std.num.max(px, 0), -dx), std.num.min(std.num.min(px + part[2].to_i64(), w.to_i64()), c.w.to_i64() - dx))
+    let (top, bottom) = (std.num.max(std.num.max(py, 0), -dy), std.num.min(std.num.min(py + part[3].to_i64(), h.to_i64()), c.h.to_i64() - dy))
+    if left < right && top < bottom {
+        o.wake(mut c)
+        for row in top..bottom {
+            let from = (row.to_u64() * w + left.to_u64()) * 4
+            let to = (row + dy).to_u64() * c.w + (left + dx).to_u64()
+            for i in 0u64..(right - left).to_u64() {
+                let a = if c.clear { data[from + i * 4 + 3].to_u32() } else { 255 }
+                c.data[to + i] = looks.pixels.fade(data[from + i * 4].to_u32() | data[from + i * 4 + 1].to_u32() << 8 | data[from + i * 4 + 2].to_u32() << 16 | 0xff000000, a)
+            }
+        }
+    }
+    o.all[k] = c
+    .Ok(())
+}
+
+/// The canvas as it is now, as a picture.
+pub fn Board.snap(mut o: Board, id: u32) -> Result<u32, str> needs { looks.letters.Letters } {
+    let .Some((k, c)) = o.look(id) else { return .Err("no such canvas") }
+    let (w, h, wide, clear) = (c.w, c.h, c.wide, c.clear)
+    let data: Vec<u32> = if c.data.len() > 0 { c.data.clone() } else { Vec.filled(w * h, if clear { 0u32 } else { 0xff000000 }) }
+    o.all[k] = c
+    o.keep(Shown { w, h, data, wide, is_opaque: !clear })
+}
+
+// ---- Pictures
+
+fn Board.keep(mut o: Board, move x: Shown) -> Result<u32, str> {
+    let size = x.data.len() * 4
+    if o.bytes + size > MOST_BYTES { return .Err("the page has too many pictures") }
+    o.bytes += size
+    let n = o.number()
+    if o.shown_free.try_pop() is .Some(k) { o.shown[k.to_u64()] = x; o.shown_at.insert(n, k) } else { o.shown.push(move x); o.shown_at.insert(n, (o.shown.len() - 1).to_u32()) }
+    .Ok(n)
+}
+/// A picture from RGBA bytes.
+pub fn Board.picture(mut o: Board, w: u64, h: u64, rgba: [u8], multiplied: bool, wide: bool) -> Result<u32, str> {
+    if w > MOST_SHOWN || h > MOST_SHOWN || w * h > MOST_SHOWN || rgba.len() != w * h * 4 { return .Err("the size of the picture does not fit its points") }
+    let data: Vec<u32> = Vec.with_capacity(w * h)
+    let least: u32 = 255
+    for i in 0u64..w * h {
+        let a = rgba[i * 4 + 3].to_u32()
+        least = std.num.min(least, a)
+        data.push(rgba[i * 4].to_u32() | rgba[i * 4 + 1].to_u32() << 8 | rgba[i * 4 + 2].to_u32() << 16 | a << 24)
+    }
+    o.keep(Shown { w, h, data, multiplied, wide, is_opaque: least == 255 })
+}
+/// A picture from a file.
+pub fn Board.read(mut o: Board, file: [u8]) -> Result<u32, str> needs { looks.letters.Letters } {
+    let size: [u32; 2] = [0, 0]
+    let kind = looks.letters.Letters.picture_size(file, mut size)
+    if kind == 0 || kind == SIZE_ONLY { return .Err("this file is no picture that can be read") }
+    let (w, h) = (size[0].to_u64(), size[1].to_u64())
+    if w == 0 || h == 0 || w * h > MOST_SHOWN { return .Err("the picture is too large") }
+    let data: Vec<u32> = Vec.filled(w * h, 0)
+    let done = looks.letters.Letters.picture_draw(file, size[0], size[1], mut data.view_of_mut())
+    if done == 0 { return .Err("this file is no picture that can be read") }
+    o.keep(Shown { w, h, data, is_opaque: done == 2, file: file.to_vec() })
+}
+/// The page needs its points hardly again: they go, and come back out of the file when they are needed.
+pub fn Board.rest_picture(mut o: Board, id: u32) {
+    let .Some(k) = o.shown_at.lookup(id) else { return }
+    let i = k.to_u64()
+    o.shown[i].soft = []
+    if o.shown[i].file.len() == 0 { return }
+    o.bytes -= o.shown[i].data.len() * 4
+    o.shown[i].data = []
+}
+fn Board.awake(mut o: Board, k: u32) needs { looks.letters.Letters } {
+    let i = k.to_u64()
+    if o.shown[i].data.len() > 0 || o.shown[i].file.len() == 0 { return }
+    let (w, h) = (o.shown[i].w, o.shown[i].h)
+    let data: Vec<u32> = Vec.filled(w * h, 0)
+    let _ = looks.letters.Letters.picture_draw(o.shown[i].file, w.to_u32(), h.to_u32(), mut data.view_of_mut())
+    o.shown[i].data = data
+    o.bytes += w * h * 4
+}
+pub fn Board.picture_size(o: Board, id: u32) -> Option<(u64, u64)> { let k = o.shown_at.lookup(id)?; .Some((o.shown[k.to_u64()].w, o.shown[k.to_u64()].h)) }
+/// 1: its points are multiplied, 2: they are in display-p3.
+pub fn Board.picture_kind(o: Board, id: u32) -> Option<u32> { let k = o.shown_at.lookup(id)?; .Some((if o.shown[k.to_u64()].multiplied { 1 } else { 0 }) | (if o.shown[k.to_u64()].wide { 2 } else { 0 })) }
+/// Bytes that came since this was asked last, if they are many.
+pub fn Board.grown(mut o: Board) -> Option<u64> {
+    if o.bytes < o.told { o.told = o.bytes }
+    let more = o.bytes - o.told
+    if more < 65536 { return .None }
+    o.told = o.bytes
+    .Some(more)
+}
+/// The script has let go of it. It stays while something that waits needs it.
+pub fn Board.free_picture(mut o: Board, id: u32) {
+    let .Some(k) = o.shown_at.lookup(id) else { return }
+    let _ = o.shown_at.remove(id)
+    if o.shown[k.to_u64()].uses == 0 { o.drop_shown(k) } else { o.shown[k.to_u64()].gone = true }
+}
+/// Its points, multiplied or not.
+pub fn Board.picture_points(mut o: Board, id: u32, multiplied: bool) -> Option<Vec<u32>> needs { looks.letters.Letters } {
+    let k = o.shown_at.lookup(id)?.to_u64()
+    o.awake(k.to_u32())
+    let out = o.shown[k].data.clone()
+    if o.shown[k].multiplied != multiplied && !o.shown[k].is_opaque { for i in 0u64..out.len() { out[i] = if multiplied { full(out[i]) } else { bare(out[i]) } } }
+    .Some(out)
+}
+/// A part of a picture as a new one, perhaps upside down. What lies outside is empty.
+pub fn Board.cut_picture(mut o: Board, id: u32, x: i64, y: i64, w: u64, h: u64, flip: bool, multiply: bool) -> Result<u32, str> needs { looks.letters.Letters } {
+    let .Some(k) = o.shown_at.lookup(id) else { return .Err("no such picture") }
+    o.awake(k)
+    if w == 0 || h == 0 || w > MOST_SHOWN || h > MOST_SHOWN || w * h > MOST_SHOWN { return .Err("the part is empty or too large") }
+    if x < -4294967296 || y < -4294967296 || x > 4294967296 || y > 4294967296 { return .Err("the part is too far away") }
+    let s = std.mem.replace(mut o.shown[k.to_u64()], Shown {})
+    let out: Vec<u32> = Vec.filled(w * h, 0)
+    let turns = multiply && !s.multiplied && !s.is_opaque
+    for row in 0u64..h {
+        let from = y + row.to_i64()
+        if from < 0 || from >= s.h.to_i64() { continue }
+        let to = (if flip { h - 1 - row } else { row }) * w
+        for i in 0u64..w { let at = x + i.to_i64(); if at >= 0 && at < s.w.to_i64() { let p = s.data[from.to_u64() * s.w + at.to_u64()]; out[to + i] = if turns { full(p) } else { p } } }
+    }
+    let inside = x >= 0 && y >= 0 && x.to_u64() + w <= s.w && y.to_u64() + h <= s.h
+    let new = Shown { w, h, data: out, multiplied: s.multiplied || multiply, wide: s.wide, is_opaque: s.is_opaque && inside }
+    o.shown[k.to_u64()] = s
+    o.keep(move new)
+}
+/// Another size. `how`: 0 keeps the points sharp.
+pub fn Board.scale_picture(mut o: Board, id: u32, w: u64, h: u64, how: u32) -> Result<u32, str> needs { looks.letters.Letters } {
+    let .Some((sw, sh)) = o.picture_size(id) else { return .Err("no such picture") }
+    if w == 0 || h == 0 { return .Err("the new size is zero") }
+    let wide = o.shown[(o.shown_at.lookup(id) ?? 0).to_u64()].wide
+    let c = o.open(w, h, if wide { 3 } else { 1 })?
+    let list: Vec<u32> = [13, id, how]
+    for v in [0.0f32, 0.0, sw.to_f32(), sh.to_f32(), 0.0, 0.0, w.to_f32(), h.to_f32()] { list.push(std.f32.to_bits(v)) }
+    let done = o.run(c, move list, [])
+    let made = if done is .Err(why) { .Err(why) } else { o.snap(c) }
+    o.close(c)
+    made
+}
+/// The file of a picture: JPEG with a quality from 0 to 1, or PNG for one below 0.
+pub fn Board.file(mut o: Board, id: u32, quality: f32) -> Result<Vec<u8>, str> needs { looks.letters.Letters } {
+    let .Some(size) = o.picture_size(id) else { return .Err("no such picture") }
+    let k = o.shown_at.lookup(id) ?? 0
+    o.awake(k)
+    let x = std.mem.replace(mut o.shown[k.to_u64()], Shown {})
+    let row: Vec<u32> = Vec.filled(size.0, 0)
+    let out: Vec<u8> = []
+    if quality >= 0.0 {
+        if looks.jpeg.Writer.start_at(size.0, size.1, (quality * 100.0 + 0.5).to_u32()) is .Some(w) {
+            let w = w
+            // There is no cover in such a file: what is under it is black.
+            for y in 0u64..size.1 {
+                for i in 0u64..size.0 { let p = x.data[y * size.0 + i]; row[i] = if x.multiplied { p } else { full(p) } }
+                w.add(row.view_of())
+            }
+            out = std.mem.take(mut w.out)
+        }
+    } else if looks.png.Writer.start_covered(size.0, size.1, !x.is_opaque) is .Some(w) {
+        let w = w
+        for y in 0u64..size.1 {
+            for i in 0u64..size.0 { let p = x.data[y * size.0 + i]; row[i] = if x.multiplied && !x.is_opaque { bare(p) } else { p } }
+            w.add(row.view_of())
+        }
+        out = std.mem.take(mut w.out)
+    }
+    o.shown[k.to_u64()] = x
+    if out.len() == 0 { .Err("this picture cannot be a file") } else { .Ok(out) }
+}
+
+// ---- Painting
+
+/// A number of a page: nothing instead of what is none, and never too far away.
+fn near(bits: u32) -> f32 { let x = std.f32.from_bits(bits); if x >= -FAR_AWAY && x <= FAR_AWAY { x } else if x > FAR_AWAY { FAR_AWAY } else if x < -FAR_AWAY { -FAR_AWAY } else { 0.0 } }
+fn matrix(w: [u32], i: u64) -> looks.geom.Affine { looks.geom.Affine { a: near(w[i]), b: near(w[i + 1]), c: near(w[i + 2]), d: near(w[i + 3]), e: near(w[i + 4]), f: near(w[i + 5]) } }
+
+/// Paints all that waits.
+fn Board.paint(mut o: Board, mut c: Canvas) needs { looks.letters.Letters } {
+    o.fit(mut c)
+    if c.waits.len() == 0 { return }
+    o.mixed = 0
+    let all = std.mem.replace(mut c.waits, [])
+    o.dry = c.bare_word != 0
+    for i in 0u64..all.len() { o.go(mut c, all[i], i) }
+    o.dry = false
+    c.bare_word = 0
+    o.flush(mut c)
+    // The memory of the list and of pictures made smaller.
+    o.d.l.clear(1, 1)
+    for i in 0u64..all.len() { for j in 0u64..all[i].pictures.len() { o.unuse(all[i].pictures[j]) } }
+    c.waiting = 0
+    c.lent = 0
+    c.mask = []
+    c.masked = false
+    o.tidy_paints(mut c)
+    o.tidy_letters()
+}
+
+/// Paints and dashes that nothing uses any more go.
+fn Board.tidy_paints(mut o: Board, mut c: Canvas) {
+    if c.paints.len() + c.dashes.len() < 64 + 4 * c.kept.len() { return }
+    let (old, old_dashes) = (std.mem.replace(mut c.paints, []), std.mem.replace(mut c.dashes, []))
+    let (to, to_dash): (Vec<u32>, Vec<u32>) = (Vec.filled(old.len(), NOTHING), Vec.filled(old_dashes.len(), NOTHING))
+    for i in 0u64..=c.kept.len() {
+        let m = if i < c.kept.len() { c.kept[i] } else { c.now }
+        for k in 0u64..2 {
+            let n = m.paint[k].to_u64()
+            if to[n] == NOTHING { to[n] = c.paints.len().to_u32(); c.paints.push(std.mem.replace(mut old[n], Paint {})) }
+            m.paint[k] = to[n]
+        }
+        let n = m.dash.to_u64()
+        if to_dash[n] == NOTHING { to_dash[n] = c.dashes.len().to_u32(); c.dashes.push(std.mem.take(mut old_dashes[n])) }
+        m.dash = to_dash[n]
+        if i < c.kept.len() { c.kept[i] = m } else { c.now = m }
+    }
+    for i in 0u64..old.len() { if old[i].kind == 5 { o.unuse(old[i].picture) } }
+}
+
+fn Board.go(mut o: Board, mut c: Canvas, w: Waiting, number: u64) needs { looks.letters.Letters } {
+    let v = w.words.view_of()
+    let i: u64 = 0
+    // `look_at` has seen that every command is whole.
+    while i < v.len {
+        let what = v[i]
+        i += 1
+        if o.dry && c.bare_list == number && c.bare_word == i { o.dry = false; o.forget(mut c) }
+        match what {
+            1 => { c.now.m = matrix(v, i); i += 6 }
+            2 | 3 | 5 => {
+                let (odd, own, n) = (v[i] == 1, v[i + 1] == 1, v[i + 2].to_u64())
+                let path = outline(v[i + 3..i + 3 + n])
+                i += 3 + n
+                path.path.odd = odd && what != 3
+                // The path is in the page's coordinates, or already in points of the canvas.
+                let m = if own { c.now.m } else { looks.geom.Affine {} }
+                match what {
+                    2 => o.fill(mut c, move path.path, m, 0)
+                    3 => o.stroke(mut c, move path, m)
+                    _ => o.clip(mut c, path.path, m)
+                }
+            }
+            4 => {
+                let (kind, own, x, y, n) = (v[i], v[i + 1] == 1, near(v[i + 2]), near(v[i + 3]), v[i + 4].to_u64())
+                let path = outline(v[i + 5..i + 5 + n])
+                i += 5 + n
+                path.path.odd = kind == 1
+                let m = if own { c.now.m } else { looks.geom.Affine {} }
+                c.hit = c.hits(path, m, kind, x, y)
+            }
+            6 => if c.kept.len() < MOST_SAVED { c.kept.push(c.now) }
+            7 => {
+                if c.kept.try_pop() is .Some(m) {
+                    if c.clips.len() > m.clips { c.masked = false }
+                    while c.clips.len() > m.clips { let _ = c.clips.try_pop(); if o.on { o.d.l.uncut() } }
+                    c.now = m
+                }
+            }
+            8 => { c.now.alpha = std.f32.clamp(near(v[i]), 0.0, 1.0); i += 1 }
+            9 => { c.now.blend = std.num.min(v[i], 27); i += 1 }
+            10 => {
+                c.now.shadow = c.color_of(v, i)
+                c.now.shadow_x = near(v[i + 4])
+                c.now.shadow_y = near(v[i + 5])
+                c.now.shadow_soft = std.f32.clamp(near(v[i + 6]), 0.0, 4096.0)
+                i += 7
+            }
+            11 => {
+                let n = v[i + 5].to_u64()
+                c.now.line = looks.path.Line { width: std.f32.abs(near(v[i])), cap: std.num.min(v[i + 1], 2).to_u8(), join: std.num.min(v[i + 2], 2).to_u8(), miter: std.f32.abs(near(v[i + 3])), dash_at: near(v[i + 4]) }
+                let (dash, sum): (Vec<f32>, f32) = ([], 0.0)
+                if n <= 1000 { for k in 0u64..n { let x = std.f32.max(near(v[i + 6 + k]), 0.0); dash.push(x); sum += x } }
+                if !(sum > 0.0) { c.now.dash = 0 } else { c.dashes.push(dash); c.now.dash = (c.dashes.len() - 1).to_u32() }
+                i += 6 + n
+            }
+            12 => {
+                let which = (v[i] & 1).to_u64()
+                let paint = c.paint_of(v, i + 1)
+                if paint.kind == 5 { o.shown[paint.picture.to_u64()].uses += 1 }
+                i += match v[i + 1] { 0 => 6, 1 => 7 + v[i + 6].to_u64() * 5, 2 => 9 + v[i + 8].to_u64() * 5, 3 => 6 + v[i + 5].to_u64() * 5, _ => 11 }
+                c.paints.push(move paint)
+                c.now.paint[which] = (c.paints.len() - 1).to_u32()
+                // A page that sets thousands of colours in one go.
+                if c.paints.len() > 65536 { o.flush(mut c); o.tidy_paints(mut c) }
+            }
+            13 => {
+                let r: [f32; 8] = [0.0; 8]
+                for k in 0u64..8 { r[k] = near(v[i + 2 + k]) }
+                o.picture_in(mut c, v[i], v[i + 1] == 0, r)
+                i += 10
+            }
+            14 => { o.rectangle(mut c, v[i], near(v[i + 1]), near(v[i + 2]), near(v[i + 3]), near(v[i + 4])); i += 5 }
+            15 => { o.write(mut c, w.texts[v[i + 1].to_u64()].view_of(), v[i] == 1, near(v[i + 2]), near(v[i + 3]), near(v[i + 4]), v[i + 5], v[i + 6]); i += 7 }
+            16 => { c.now.said = Said { script: v[i], letter: near(v[i + 1]), word: near(v[i + 2]), right: v[i + 3] == 1, kern: v[i + 4] == 1 }; i += 5 }
+            _ => {
+                // Everything from the beginning, but what waits behind it stays, and how letters are set there.
+                let (ahead, kept, bare) = (c.ahead, std.mem.replace(mut c.ahead_kept, []), c.bare_word)
+                o.leave_list()
+                o.empty(mut c)
+                c.fresh()
+                c.ahead = ahead
+                c.ahead_kept = kept
+                c.bare_word = bare
+            }
+        }
+    }
+}
+
+/// The colour in four numbers from `i` on, as the canvas keeps its colours.
+fn Canvas.color_of(c: Canvas, v: [u32], i: u64) -> looks.pixels.Color {
+    let x: [f32; 3] = [std.f32.clamp(near(v[i]), 0.0, 1.0), std.f32.clamp(near(v[i + 1]), 0.0, 1.0), std.f32.clamp(near(v[i + 2]), 0.0, 1.0)]
+    if c.wide { x = other_space(x, true) }
+    looks.pixels.Color { r: whole(x[0]), g: whole(x[1]), b: whole(x[2]), a: whole(std.f32.clamp(near(v[i + 3]), 0.0, 1.0)) }
+}
+fn whole(x: f32) -> u8 { (x * 255.0 + 0.5).to_u8() }
+fn packed(c: looks.pixels.Color) -> u32 { c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | c.a.to_u32() << 24 }
+
+fn Canvas.paint_of(c: Canvas, v: [u32], at: u64) -> Paint {
+    let i = at + 1
+    match v[at] {
+        0 => return Paint { kind: 1, color: packed(c.color_of(v, i)) }
+        4 => return Paint { kind: 5, picture: v[i], across: v[i + 1] & 1 != 0, down: v[i + 1] & 2 != 0, sharp: v[i + 2] == 0, place: matrix(v, i + 3) }
+        _ => {}
+    }
+    let n: u64 = match v[at] { 1 => 4, 2 => 6, _ => 3 }
+    let p = Paint { kind: v[at].to_u8() + 1 }
+    for k in 0u64..n { p.v[k] = near(v[i + k]) }
+    let count = std.num.min(v[i + n].to_u64(), 4096)
+    let last: f32 = 0.0
+    for k in 0u64..count {
+        let s = i + n + 1 + k * 5
+        last = std.f32.clamp(near(v[s]), last, 1.0)
+        p.stops.push(looks.ink.Stop { at: last, color: c.color_of(v, s + 1) })
+    }
+    // Nothing is painted between a place and itself.
+    let none = match p.kind { 2 => p.v[0] == p.v[2] && p.v[1] == p.v[3], 3 => p.v[0] == p.v[3] && p.v[1] == p.v[4] && p.v[2] == p.v[5], _ => false }
+    if count == 0 || none { return Paint {} }
+    p
+}
+
+/// A path, and which of its parts are closed. Parts without any length are left out: they have no direction.
+struct Track2 { path: looks.path.Path = looks.path.Path {}, closed: Vec<bool> = [] }
+
+fn outline(v: [u32]) -> Track2 {
+    let t = Track2 {}
+    let (sx, sy, x, y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (first, long, begun) = (0u64, false, false)
+    let i: u64 = 0
+    while i < v.len {
+        let kind = v[i]
+        let size: u64 = match kind { 0 | 1 => 2, 2 => 4, 3 => 6, 4 => 0, _ => return Track2 {} }
+        if i + 1 + size > v.len { break }
+        let p: [f32; 6] = [0.0; 6]
+        for k in 0u64..size { p[k] = near(v[i + 1 + k]) }
+        i += 1 + size
+        if kind == 4 {
+            if begun && long { t.closed[t.closed.len() - 1] = true }
+            if begun && !long { t.path.steps.truncate(first); let _ = t.closed.try_pop() }
+            begun = false
+            x = sx
+            y = sy
+            continue
+        }
+        if kind == 0 || !begun {
+            if begun && !long { t.path.steps.truncate(first); let _ = t.closed.try_pop() }
+            if kind == 0 { sx = p[0]; sy = p[1] }
+            first = t.path.steps.len()
+            t.path.start(sx, sy)
+            t.closed.push(false)
+            begun = true
+            long = false
+            x = sx
+            y = sy
+            if kind == 0 { continue }
+        }
+        for k in 0u64..size / 2 { if p[k * 2] != x || p[k * 2 + 1] != y { long = true } }
+        match kind {
+            1 => t.path.line(p[0], p[1])
+            2 => t.path.steps.push(.Quad { ax: p[0], ay: p[1], x: p[2], y: p[3] })
+            _ => t.path.steps.push(.Cubic { ax: p[0], ay: p[1], bx: p[2], by: p[3], x: p[4], y: p[5] })
+        }
+        x = p[size - 2]
+        y = p[size - 1]
+    }
+    if begun && !long { t.path.steps.truncate(first); let _ = t.closed.try_pop() }
+    t
+}
+
+fn moved(p: looks.path.Path, m: looks.geom.Affine) -> looks.path.Path {
+    let out = looks.path.Path { odd: p.odd }
+    for s in p.steps { out.steps.push(s.moved(m)) }
+    out
+}
+/// The box around a path. None if it has no points.
+fn around_path(p: looks.path.Path, m: looks.geom.Affine) -> Option<looks.geom.Rect> {
+    if p.steps.len() == 0 { return .None }
+    let r = looks.geom.Rect { x0: looks.geom.FAR, y0: looks.geom.FAR, x1: -looks.geom.FAR, y1: -looks.geom.FAR }
+    for s in p.steps {
+        match s.moved(m) {
+            .Move { x, y } | .Line { x, y } => spread_to(mut r, x, y)
+            .Quad { ax, ay, x, y } => { spread_to(mut r, ax, ay); spread_to(mut r, x, y) }
+            .Cubic { ax, ay, bx, by, x, y } => { spread_to(mut r, ax, ay); spread_to(mut r, bx, by); spread_to(mut r, x, y) }
+        }
+    }
+    .Some(r)
+}
+/// The path is one upright box: then the painter needs no outline.
+fn as_box(p: looks.path.Path) -> Option<looks.geom.Rect> {
+    let n = p.steps.len()
+    if n != 4 && n != 5 { return .None }
+    let q: [looks.geom.Point; 5] = [looks.geom.Point { x: 0.0, y: 0.0 }; 5]
+    for i in 0u64..n {
+        match p.steps[i] {
+            .Move { x, y } => { if i > 0 { return .None }; q[i] = looks.geom.Point { x, y } }
+            .Line { x, y } => { if i == 0 { return .None }; q[i] = looks.geom.Point { x, y } }
+            _ => return .None
+        }
+    }
+    if n == 5 && (q[4].x != q[0].x || q[4].y != q[0].y) { return .None }
+    let a = q[0].y == q[1].y && q[1].x == q[2].x && q[2].y == q[3].y && q[3].x == q[0].x
+    let b = q[0].x == q[1].x && q[1].y == q[2].y && q[2].x == q[3].x && q[3].y == q[0].y
+    if !a && !b { return .None }
+    .Some(looks.geom.Rect { x0: std.f32.min(q[0].x, q[2].x), y0: std.f32.min(q[0].y, q[2].y), x1: std.f32.max(q[0].x, q[2].x), y1: std.f32.max(q[0].y, q[2].y) })
+}
+
+fn Board.fill(mut o: Board, mut c: Canvas, move path: looks.path.Path, m: looks.geom.Affine, which: u64) needs { looks.letters.Letters } {
+    if o.dry || c.now.m.back().is_none() { return }
+    let box: Option<looks.geom.Rect> = .None
+    if m.is_upright() { box = as_box(path) }
+    o.mark(mut c, Mark { path, box, m, which })
+}
+fn Board.stroke(mut o: Board, mut c: Canvas, move t: Track2, m: looks.geom.Affine) needs { looks.letters.Letters } {
+    if o.dry { return }
+    let .Some(back) = c.now.m.back() else { return }
+    let path = if m == c.now.m { t.path } else { moved(t.path, back.after(m)) }
+    let line = c.stroked(path, t.closed.view_of())
+    let to = c.now.m
+    o.mark(mut c, Mark { path: line, m: to, which: 1 })
+}
+/// The line around a path, as a shape. All in the page's coordinates.
+fn Canvas.stroked(c: Canvas, path: looks.path.Path, closed: [bool]) -> looks.path.Path {
+    let dash = c.dashes[c.now.dash.to_u64()].view_of()
+    // Dashes that cannot be counted in a reasonable time are a whole line.
+    let (long, one) = (0.0f32, 0.0f32)
+    if dash.len > 0 {
+        for x in dash { one += x }
+        if around_path(path, looks.geom.Affine {}) is .Some(r) { long = r.w() + r.h() }
+    }
+    if dash.len == 0 || !(long / one < 200_000.0) { dash = dash[0..0] }
+    looks.path.lines(path, closed, c.now.line, dash, c.now.m.stretch())
+}
+fn Board.clip(mut o: Board, mut c: Canvas, p: looks.path.Path, m: looks.geom.Affine) {
+    let path = moved(p, m)
+    let exact: Option<looks.geom.IRect> = .None
+    let bounds = looks.geom.IRect {}
+    if around_path(path, looks.geom.Affine {}) is .Some(r) {
+        if r.x1 > r.x0 && r.y1 > r.y0 {
+            bounds = r.outer()
+            if as_box(path) is .Some(b) { exact = b.exact() }
+        }
+    }
+    if bounds.is_empty() { exact = .Some(bounds) }
+    c.now.box = c.now.box.meet(if exact is .Some(b) { b } else { bounds })
+    if c.now.box.is_empty() { c.now.box = looks.geom.IRect {} }
+    // The same again changes nothing: some pages never restore.
+    if c.clips.len() > 0 && exact.is_none() && c.clips[c.clips.len() - 1].path == path { return }
+    if c.clips.len() >= MOST_CLIPS { return }
+    let k = Clip { path, exact }
+    if o.on { o.cut(k) }
+    c.clips.push(move k)
+    c.now.clips = c.clips.len()
+    c.masked = false
+}
+fn Board.cut(mut o: Board, k: Clip) {
+    o.d.l.place = looks.geom.Affine {}
+    if k.exact is .Some(r) { o.d.l.cut_box(looks.geom.Rect { x0: r.x0.to_f32(), y0: r.y0.to_f32(), x1: r.x1.to_f32(), y1: r.y1.to_f32() }, looks.path.Radii {}) } else { o.d.l.cut_path(k.path) }
+}
+
+fn Board.rectangle(mut o: Board, mut c: Canvas, kind: u32, x: f32, y: f32, w: f32, h: f32) needs { looks.letters.Letters } {
+    let m = c.now.m
+    if m.back().is_none() { return }
+    if kind == 1 {
+        let t = Track2 { closed: [true] }
+        t.path.start(x, y)
+        t.path.line(x + w, y)
+        if h != 0.0 && w != 0.0 { t.path.line(x + w, y + h); t.path.line(x, y + h) } else { t.path.line(x + w, y + h); t.closed[0] = false }
+        o.stroke(mut c, move t, m)
+        return
+    }
+    let r = looks.geom.Rect { x0: std.f32.min(x, x + w), y0: std.f32.min(y, y + h), x1: std.f32.max(x, x + w), y1: std.f32.max(y, y + h) }
+    if r.is_empty() || o.dry { return }
+    if kind != 2 { o.mark(mut c, Mark { path: looks.path.Path.from_box(r, looks.path.Radii {}), box: .Some(r), m }); return }
+    // Made empty: whole points at once, everything else as a shape that takes away.
+    let exact: Option<looks.geom.IRect> = if (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0) { m.around(r).exact() } else { .None }
+    let plain = true
+    for i in 0u64..c.clips.len() { if c.clips[i].exact.is_none() { plain = false } }
+    if exact is .Some(b) && plain {
+        let b = b.meet(c.now.box)
+        if b.is_empty() { return }
+        if b.w() == c.w && b.h() == c.h {
+            // All that was painted before is gone, so it need not be painted at all.
+            o.forget(mut c)
+            return
+        }
+        o.flush(mut c)
+        if c.data.len() == 0 { return }
+        let none = if c.clear { 0u32 } else { 0xff000000 }
+        for row in b.y0.to_u64()..b.y1.to_u64() { let part = c.data.slice_mut(row * c.w + b.x0.to_u64(), row * c.w + b.x1.to_u64()); std.slice.fill(mut part, none) }
+        return
+    }
+    let old = c.now
+    c.now.blend = ERASE
+    c.now.alpha = 1.0
+    c.now.shadow.a = 0
+    o.mark(mut c, Mark { path: looks.path.Path.from_box(r, looks.path.Radii {}), box: .Some(r), m, plain: true })
+    c.now = old
+}
+
+/// Part of a picture into a place; `r`: x, y, width and height in the picture, then in the page. Only what the picture has.
+fn Board.picture_in(mut o: Board, mut c: Canvas, k: u32, sharp: bool, r: [f32; 8]) needs { looks.letters.Letters } {
+    if o.dry { return }
+    let (pw, ph) = (o.shown[k.to_u64()].w.to_f32(), o.shown[k.to_u64()].h.to_f32())
+    let (sx, sy) = (r[6] / r[2], r[7] / r[3])
+    let (left, top, right, bottom) = (std.f32.max(r[0], 0.0), std.f32.max(r[1], 0.0), std.f32.min(r[0] + r[2], pw), std.f32.min(r[1] + r[3], ph))
+    if !std.f32.is_finite(sx) || !std.f32.is_finite(sy) || !(right > left) || !(bottom > top) || c.now.m.back().is_none() { return }
+    let place = looks.geom.Affine { a: sx, d: sy, e: r[4] - r[0] * sx, f: r[5] - r[1] * sy }
+    let (x0, y0, x1, y1) = (left * sx + place.e, top * sy + place.f, right * sx + place.e, bottom * sy + place.f)
+    let to = looks.geom.Rect { x0: std.f32.min(x0, x1), y0: std.f32.min(y0, y1), x1: std.f32.max(x0, x1), y1: std.f32.max(y0, y1) }
+    if to.is_empty() { return }
+    let m = c.now.m
+    o.mark(mut c, Mark { path: looks.path.Path.from_box(to, looks.path.Radii {}), box: .Some(to), m, picture: k, place, sharp, part: looks.geom.Rect { x0: left, y0: top, x1: right, y1: bottom } })
+}
+
+// ---- Whether a point lies in a path
+
+fn Canvas.hits(c: Canvas, t: Track2, m: looks.geom.Affine, kind: u32, x: f32, y: f32) -> bool {
+    if kind < 2 { return holds(moved(t.path, m), x, y) }
+    let .Some(back) = c.now.m.back() else { return false }
+    let at = back.at(x, y)
+    holds(c.stroked(if m == c.now.m { t.path.clone() } else { moved(t.path, back.after(m)) }, t.closed.view_of()), at.x, at.y)
+}
+/// Points on the edge count as inside.
+fn holds(p: looks.path.Path, x: f32, y: f32) -> bool {
+    let q = looks.path.Pieces {}
+    let .Some(f) = q.add(p, looks.geom.Affine {}) else { return false }
+    let turns: i64 = 0
+    for l in f.first..f.end {
+        let (from, to) = q.loops[l]
+        for i in from..to {
+            let (a, b) = (q.points[i], q.points[if i + 1 < to { i + 1 } else { from }])
+            let side = (b.x - a.x).to_f64() * (y - a.y).to_f64() - (x - a.x).to_f64() * (b.y - a.y).to_f64()
+            // The end of a circle lies on its beginning: no line, and no edge either.
+            if a.x == b.x && a.y == b.y { continue }
+            let long = std.f32.hypot(b.x - a.x, b.y - a.y)
+            let along = (x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)
+            if std.f64.abs(side) <= long.to_f64() * 0.0005 && along >= 0.0 && along <= long * long { return true }
+            if a.y <= y && b.y > y && side > 0.0 { turns += 1 } else if a.y > y && b.y <= y && side < 0.0 { turns -= 1 }
+        }
+    }
+    if p.odd { turns % 2 != 0 } else { turns != 0 }
+}

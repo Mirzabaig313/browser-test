@@ -35,6 +35,15 @@ pub fn give_all(c: owl.world.jsc.Ctx, o: owl.world.jsc.Val, h: owl.world.state.H
     for i in 0..owl.world.far.NAMES.len() { owl.world.jsc.function(c, o, owl.world.far.NAMES[i], Hash.native_code(), h.at + (NAMES.len() + i) * ABOVE) }
 }
 
+/// For a worker: only the way to a 2D canvas.
+pub fn give_flat(c: owl.world.jsc.Ctx, o: owl.world.jsc.Val, h: owl.world.state.Home) needs { Hash, owl.world.jsc.Js, std.Unsafe } { owl.world.jsc.function(c, o, "fGet", Hash.native_code(), h.at + (NAMES.len() + owl.world.far.NAMES.len() - 1) * ABOVE) }
+/// What `fGet` gives: an object with the functions of `flat.blood`. Their numbers follow those of `far.blood`.
+fn flats(c: owl.world.jsc.Ctx, h: owl.world.state.Home) -> owl.world.jsc.Val needs { Hash, owl.world.jsc.Js, std.Unsafe } {
+    let o = owl.world.jsc.Js.object(c, .None, 0)
+    for i in 0..owl.world.flat.NAMES.len() { owl.world.jsc.function(c, o, owl.world.flat.NAMES[i], Hash.native_code(), h.at + (NAMES.len() + owl.world.far.NAMES.len() + i) * ABOVE) }
+    o
+}
+
 @c_fn("owl_world_native")
 pub fn on_native(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, a: u64, e: u64) -> owl.world.jsc.Val {
     provide { owl.world.crew.Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.url.Names, Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
@@ -43,6 +52,7 @@ pub fn on_native(c: owl.world.jsc.Ctx, f: owl.world.jsc.Val, this: u64, n: u64, 
         let h = owl.world.state.Home { at: d % ABOVE }
         // Nodes that came from a world which is over live on, and what they need works: the tree, addresses and texts.
         if h.get().dead != 0 && ends_with_it(d / ABOVE) { return q.refuse("this world is over") }
+        if d / ABOVE == NAMES.len() + owl.world.far.NAMES.len() - 1 { return flats(c, h) }
         if d / ABOVE >= NAMES.len() { return provide { owl.world.far.Far } { owl.world.far.call(h, d / ABOVE - NAMES.len(), c, n, a, e) } }
         let runs = runs_code(d / ABOVE)
         if runs { busy(h, true) }

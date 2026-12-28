@@ -35,6 +35,11 @@ list.forEach((name, i) => {
   call[name] = (...a) => far.state === 1 || (name !== 'asleep' && !quiet.includes(name) && start()) ? f(...a) : instead(name, a);
   call[name].direct = f;
 });
+/** The 2D canvas and all pictures are in the process of the page (`page/flat.blood`) and need no card. What the card is to have of a picture is sent there. */
+let flat;
+const send = (id) => { const s = flat.pictureSize(id), k = flat.pictureKind(id), b = flat.picturePoints(id, k & 1); return call.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, k & 1, k & 2 ? 1 : 0); };
+const lent = (name, at) => (...a) => { const far = a[at] = send(a[at]); try { return call[name](...a); } finally { call.pictureFree(far); } };
+const fetched = (name) => (...a) => { const far = call[name](...a); if (!far) return 0; const s = call.pictureSize(far), b = call.picturePoints(far, 1); call.pictureFree(far); return flat.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, 1, 0); };
 const none = () => { throw new Error('a 2D canvas is not there on this system yet'); };
 const natives = () => {
   const n = { log: say, now: () => page.now(), most: () => 16, glSpec: () => SPEC };
@@ -55,19 +60,38 @@ const natives = () => {
   n.again = (f, [v, ...a], id) => { call[f + 'At'](v, id, 1, ...a); return id; };
   n.againEnd = (v) => { numbers.delete(v); call.unreserve(v); };
   n.pictureWatch = (id) => line.watch(1, 0, id); n.glWatch = (id) => line.watch(2, 0, id); n.watch = (v, id) => line.watch(3, v, id);
-  for (const name of ['flatOpen', 'flatWatch', 'flatSize', 'flatRun', 'flatAsk', 'flatGet', 'flatPut', 'flatSnap', 'fontAdd']) n[name] = none;
-  n.fontRemove = () => {}; n.fontCheck = () => 'null';
+  if (flat ??= page.flat?.()) {
+    for (const name of Object.keys(flat)) n[name] = flat[name];
+    // Canvases that nobody has any more are only found by a collection, and the engine sees few reasons for one: to it a canvas is a small object.
+    let opened = 0; const room = (w, h) => { opened += w * h * 4; if (opened > 100e6) { opened = 0; page.collect?.(); keep(sweep()); } };
+    n.flatOpen = (w, h, bits) => { room(w, h); return flat.flatOpen(w, h, bits); }; n.flatSize = (id, w, h) => { room(w, h); flat.flatSize(id, w, h); };
+    n.flatWatch = (id) => line.watch(0, 0, id); n.copyImage = lent('copyImage', 1); n.glPicture = lent('glPicture', 2); n.parcelPicture = lent('parcelPicture', 1);
+    for (const name of ['gpuPicture', 'glSnap', 'parcelTakePicture', 'mirrorAsk']) n[name] = fetched(name);
+    n.mirrorPut = (m, id) => { call.mirrorPut(m, send(id)); flat.pictureFree(id); };
+  } else {
+    for (const name of ['flatOpen', 'flatWatch', 'flatSize', 'flatRun', 'flatAsk', 'flatGet', 'flatPut', 'flatSnap', 'fontAdd']) n[name] = none;
+    n.fontRemove = () => {}; n.fontCheck = () => 'null';
+  }
   // From one thread to another: the number of a parcel means the same in all of them.
   n.parcelPost = (p) => call['!post'](`[${p}]`); n.parcelGet = (n) => call['!take'](`[${n}]`); return n;
 };
 /** The numbers of what no script can reach any more, in threes: kind, device, number. */
 const unused = () => { const b = new Uint32Array(line.unused()), l = []; for (let i = 0; i < b.length; i += 2) l.push(b[i + 1] >>> 16, b[i + 1] & 65535, b[i]); return l; };
+/** Lets go of canvases and pictures that nobody has any more; what is left is for the card. */
+let kept = [];
+const keep = (l) => { kept = l; };
+const sweep = () => {
+  const l = [...kept, ...unused()], rest = []; kept = []; if (!flat) return l;
+  for (let i = 0; i < l.length; i += 3) if (l[i] === 0) flat.flatFree(l[i + 2]); else if (l[i] === 1) flat.pictureFree(l[i + 2]); else rest.push(l[i], l[i + 1], l[i + 2]);
+  return rest;
+};
 const does = {
   make(p, limits) { page = p; far = { state: 0, why: '', asleep: false, limits: { graphics: 2 ** 31, seconds: 5, ...limits } }; object = scripts(natives(), page); object.far = far; return object; },
   more(p) { page = p; far = p.main.far; object = p.main; const o = scripts(natives(), p); o.far = far; object = o; return o; },
   turn() {
+    const gone = sweep();
     if (far.state === 1) {
-      const gone = unused(); if (gone.some((x, i) => i % 3 === 0 && x === 3)) object.flush();
+      if (gone.some((x, i) => i % 3 === 0 && x === 3)) object.flush();
       const t = call['!turn'](JSON.stringify(gone));
       if (t) {
         const [waits, news, faults] = JSON.parse(t); for (const [what, ...a] of news) object[what](...a);

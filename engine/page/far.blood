@@ -10,6 +10,8 @@ namespace owl.world.far
 pub extern service Inside {
     fn run(at: u64, f: (u64, u64, u64, u64, u64) -> u64) = "owl_world_live"
     @c_symbol("owl_world_live") fn code() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    fn run_crew(at: u64, f: (u64, u64, u64, u64, u64) -> u64) = "owl_world_crew_live"
+    @c_symbol("owl_world_crew_live") fn crew_code() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     fn at(@ptr v: [u32], n: u64) -> u64 = "owl_world_same"
     @c_symbol("owl_world_same") fn same_code() -> std.ffi.CFn<fn(u64, u64) -> u64>
     @c_symbol("owl_world_stays") fn stays() -> std.ffi.CFn<fn(u64, u64) -> ()>
@@ -19,11 +21,12 @@ pub extern service Far { @indirect fn call(fp: u64, op: u64, c: u64, n: u64, a: 
 @c_fn("owl_world_stays") pub fn stays(p: u64, n: u64) {}
 
 /// After those of `natives.NAMES`, in the order of `handle`.
-pub const NAMES: [str; 68] = [
+pub const NAMES: [str; 69] = [
     "tView", "tCount", "tAtom", "tName", "tLoud", "tNode", "tPut", "tOut", "tFree", "tMove", "tCopy", "tTake", "tText", "tId", "tSetId", "tParse", "tRun", "tRare", "tNewIds", "tRoots", "tIdOf", "tSay", "tFind", "tAhead", "tSilent", "tSize", "tRead",
     "kBegin", "kLend", "kJoin", "kType", "kShot", "kFile", "kPack", "kFrame", "kScroll", "kEnd",
     "pOpen", "pImports", "pSheet", "pSheets", "pDraw", "pFile", "pPaint", "pDoc", "pSize", "pWhere", "pWindow",
     "gBegin", "gLend", "gKeep", "gJoin", "gImports", "gSheet", "gSheets", "gDrop", "gFollow", "gAsk", "gStyle", "gScroll", "gMissing", "gKnow", "gFrame", "gUnframe", "gFit", "gFace", "gWindow", "gEnd",
+    "fGet",
 ]
 
 pub fn hold(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.world.jsc.Js, std.Unsafe } {
@@ -31,15 +34,27 @@ pub fn hold(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.
     let v: Vec<owl.world.picture.View> = []
     let k: Vec<owl.world.still.Still> = []
     let g: Vec<owl.world.gauge.Gauge> = []
+    let f: Vec<looks.lay.Board> = []
     let r = owl.world.read.reader(mut d)
     let _ = Inside.code()
     let _ = Inside.same_code()
     Inside.run(h.at) { op, c, n, a, e =>
         let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
-        (try { if op < 26 { handle(mut d, h, op, q)? } else if op == 26 { read(d, mut r, q) } else if op < 37 { still(mut d, mut k, op - 27, q)? } else if op < 48 { draw(mut d, mut v, h, op - 37, q)? } else { gauge(mut d, mut g, h, op - 48, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+        (try { if op < 26 { handle(mut d, h, op, q)? } else if op == 26 { read(d, mut r, q) } else if op < 37 { still(mut d, mut k, op - 27, q)? } else if op < 48 { draw(mut d, mut v, h, op - 37, q)? } else if op > 68 { owl.world.flat.answer(mut f, op - 69, q)? } else { gauge(mut d, mut g, h, op - 48, q)? } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
     }
 }
-/// `which`: the number in `NAMES`.
+/// The same for a worker, which has no tree: only 2D canvases. All of the worker runs inside.
+pub fn hold_flat(h: owl.world.state.Home) needs { looks.letters.Letters, Inside, owl.world.jsc.Js, std.Unsafe } {
+    let f: Vec<looks.lay.Board> = []
+    let _ = Inside.crew_code()
+    Inside.run_crew(h.at) { op, c, n, a, e =>
+        let q = owl.world.jsc.asked(owl.world.jsc.ctx_of(c), n, a, e)
+        (try { if op > 68 { owl.world.flat.answer(mut f, op - 69, q)? } else { fail owl.world.jsc.Refused { why: "a worker has no nodes" } } } catch { owl.world.jsc.Refused { why } => q.refuse(why) }).raw_of()
+    }
+    // The thread stays for the next worker, and with it all fonts that are open.
+    for i in 0..f.len() { f[i].end() }
+}
+/// `which`: the number in `NAMES`, or above them in those of `flat.blood`.
 pub fn call(h: owl.world.state.Home, which: u64, c: owl.world.jsc.Ctx, n: u64, a: u64, e: u64) -> owl.world.jsc.Val needs { Far, std.Unsafe } {
     let s = h.get()
     assert s.far != 0

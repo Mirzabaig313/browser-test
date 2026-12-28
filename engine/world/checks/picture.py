@@ -126,6 +126,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         path, other = self.path.split("?")[0], self.headers.get("host", "").startswith("localhost")
         SEEN.append((other or self.server.server_port != PORTS[0], path, self.headers.get("cookie", ""), self.headers.get("sec-fetch-mode", "")))
         kind, body, more = {
+            "/chart": ("text/html", b"<body style=margin:0><canvas id=c width=200 height=100 style='display:block;margin:50px 0 0 100px;width:100px;height:50px'></canvas><script>const x=c.getContext('2d');x.fillStyle='red';x.fillRect(0,0,80,100);x.fillStyle='#00f';x.beginPath();x.moveTo(80,0);x.lineTo(160,0);x.lineTo(160,100);x.lineTo(80,100);x.fill()</script>", []),
             "/plain": ("text/html", PLAIN, []), "/tall": ("text/html", TALL, []), "/closed": ("text/html", PLAIN, [("content-security-policy", "img-src 'none'")]), "/slow": ("text/html", b"<title>Slow</title><p>still here<img src=/late.png>", []),
             "/others": ("text/html", OTHERS % self.server.server_port, [("set-cookie", "own=1")]), "/red.png": ("image/png", png(50, 50, (255, 0, 0)), []), "/late.png": ("image/png", png(50, 50, (255, 0, 0)), []),
             "/framed": ("text/html", FRAMED % self.server.server_port, []), "/f/in": ("text/html", INNER, []), "/f/red.png": ("image/png", png(50, 50, (255, 0, 0)), []),
@@ -212,6 +213,10 @@ def main():
             except (IndexError, OSError, TypeError, ValueError, KeyError, UnboundLocalError) as z: x = y = 0; seen = None; t = repr(z)
             far = sorted(max(abs(p - q) for p, q in zip(of(u, v), seen(u, v))) for u in range(0, w, 7) for v in range(0, h, 5)) if (x, y) == (w, h) else [999]
             check(f"JPEG: {what} is the same picture", not e and far[len(far) // 2] <= 3 and far[len(far) * 9 // 10] <= 12, (e, t, (w, h), (x, y), far[len(far) // 2], far[-1]))
+        # A chart is seen as its script drew it, in the place and the size that the page gives it.
+        a.call("open", url=at + "chart"); e, t, b = a.call("screenshot"); w, h, of = points(b)
+        check("a 2D canvas", not e and of(110, 60) == (255, 0, 0) and of(150, 60) == (0, 0, 255) and of(190, 60) == (255, 255, 255) and of(5, 60) == (255, 255, 255), (e, t, of(110, 60), of(150, 60), of(190, 60)))
+        a.call("open", url=at + "plain")
         e, t, b = a.call("screenshot", full=True)
         check("the first part of a long page", b and points(b)[:2] == (1280, 1568) and t == "Part 1 of 4: the page from 0 to 1568 of 5100 points. Next: part 2.", (e, t))
         e, t, b = a.call("screenshot", part=4)

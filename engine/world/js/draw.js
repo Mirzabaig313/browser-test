@@ -56,7 +56,7 @@ const loadStage = () => {
   delete Navigator.prototype.gpu;
   const f = native.stage(); if (!f) return null; if (main === null) stage = f;
   owl.stage = f(main === null ? 'make' : 'more', {
-    card: owl.withCard || owl.line, hold: owl.withCard || owl.line, start: kin ? kin.startCard : startCard, collect: native.collect, graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
+    card: owl.withCard || owl.line, hold: owl.withCard || owl.line, start: kin ? kin.startCard : startCard, collect: native.collect, flat: () => native.fGet(), graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
     picture: pictureOf,
     load: async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`the font answered with ${r.status}`); return r.arrayBuffer(); },
     later, report, now, log: (level, text) => log(level, text), over: (text) => say({ do: 'answer', error: text, last: true }),

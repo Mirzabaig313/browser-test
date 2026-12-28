@@ -1,0 +1,444 @@
+/// Letters of the 2D canvas (`canvas.blood`): the text of `font`, fonts that scripts bring, one line of text, and how far it reaches.
+namespace looks.lay
+
+/// A font as it was set: `text` as scripts read it back.
+struct Script { text: Vec<u8>, t: looks.css.Text, small: bool }
+/// A font that a script brought, by the name that flat.js gave it.
+struct OwnFont { name: Vec<u8>, family: u32, source: u32, italic: bool, from: f32, to: f32, data: Vec<u8> }
+
+/// One line of text: words side by side, from left to right.
+struct Strip { said: Said, pieces: Vec<Bit>, wide: f32 }
+@derive(Copy)
+struct Bit { word: u32, wide: f32, small: bool, level: u8 }
+
+const SMALL: f32 = 0.7
+const LARGEST: f32 = 20000.0
+const WIDTHS: [(str, f32); 8] = [("ultra-condensed", 50.0), ("extra-condensed", 62.5), ("condensed", 75.0), ("semi-condensed", 87.5), ("semi-expanded", 112.5), ("expanded", 125.0), ("extra-expanded", 150.0), ("ultra-expanded", 200.0)]
+const GENERIC: str = "serif sans-serif monospace cursive fantasy system-ui -apple-system blinkmacsystemfont ui-sans-serif ui-serif ui-monospace ui-rounded math"
+
+/// The `font` of CSS, read.
+struct Wish { italic: bool = false, small: bool = false, weight: f32 = 400.0, stretch: f32 = 100.0, size: f32 = 0.0, names: Vec<(Vec<u8>, bool)> = [] }
+
+/// Splits at spaces and commas, but not inside of quotes. A comma is a piece of its own. True: it stood in quotes.
+fn font_pieces(s: [u8]) -> Option<Vec<(Vec<u8>, bool)>> {
+    let out: Vec<(Vec<u8>, bool)> = []
+    let now: Vec<u8> = []
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len {
+        let c = s[i]
+        i += 1
+        if quote != 0 {
+            if c == quote { out.push((std.mem.take(mut now), true)); quote = 0; continue }
+            if c == '\\' { if i >= s.len { return .None }; now.push(s[i]); i += 1 } else { now.push(c) }
+            continue
+        }
+        if (c == '"' || c == '\'') && now.len() == 0 { quote = c; continue }
+        if c == ',' || looks.tree.is_space(c) {
+            if now.len() > 0 { out.push((std.mem.take(mut now), false)) }
+            if c == ',' { out.push(([','], false)) }
+            continue
+        }
+        if c == ';' || c == '{' || c == '}' || c == '!' { return .None }
+        if c == '\\' { if i >= s.len { return .None }; now.push(s[i]); i += 1 } else { now.push(c) }
+    }
+    if now.len() > 0 { out.push((now, false)) }
+    if quote != 0 { .None } else { .Some(out) }
+}
+
+/// A length in points. `base`: the size of the element, for `em` and `%`.
+fn font_length(s: [u8], base: f32) -> Option<f32> {
+    let named: [f32; 10] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0, base * 1.2, base / 1.2]
+    if looks.atoms.pick("xx-small x-small small medium large x-large xx-large xxx-large larger smaller", s) is .Some(n) { return .Some(named[n.to_u64()]) }
+    if s.len == 0 || !((s[0] >= '0' && s[0] <= '9') || s[0] == '.' || s[0] == '+' || s[0] == '-') { return .None }
+    let i: u64 = 0
+    let n = next_number(s, mut i)?
+    let one: f32 = match looks.atoms.pick("px pt pc in cm mm q em rem ex ch %", s[i..s.len]) {
+        .Some(0) => 1.0
+        .Some(1) => 4.0 / 3.0
+        .Some(2) => 16.0
+        .Some(3) => 96.0
+        .Some(4) => 96.0 / 2.54
+        .Some(5) => 9.6 / 2.54
+        .Some(6) => 2.4 / 2.54
+        .Some(7) => base
+        .Some(8) => 16.0
+        .Some(9) | .Some(10) => base / 2.0
+        .Some(11) => base / 100.0
+        _ => if i == s.len && n == 0.0 { 1.0 } else { return .None }
+    }
+    if n >= 0.0 && std.f32.is_finite(n * one) { .Some(n * one) } else { .None }
+}
+fn font_height(s: [u8], base: f32) -> bool {
+    if looks.atoms.equal(s, b"normal") || font_length(s, base).is_some() { return true }
+    let i: u64 = 0
+    match next_number(s, mut i) { .Some(n) => i == s.len && n >= 0.0, .None => false }
+}
+
+/// None: this is no font, and what was set before stays.
+fn read_font(s: [u8], base: f32) -> Option<Wish> {
+    let f = Wish {}
+    let p = font_pieces(s)?
+    let i: u64 = 0
+    let seen = [false, false, false, false]
+    // Everything before the size may come in any order, each once.
+    loop {
+        if i >= p.len() || p[i].1 || looks.atoms.equal(p[i].0.view_of(), b",") { return .None }
+        let w = looks.atoms.small(p[i].0.view_of())
+        let which = 9u64
+        match looks.atoms.pick("normal italic oblique small-caps bold bolder lighter", w.view_of()) {
+            .Some(0) => which = 4
+            .Some(1) | .Some(2) => { f.italic = true; which = 0 }
+            .Some(3) => { f.small = true; which = 1 }
+            .Some(4) | .Some(5) => { f.weight = 700.0; which = 2 }
+            .Some(6) => { f.weight = 100.0; which = 2 }
+            _ => {
+                for x in WIDTHS { if looks.atoms.equal(std.bytes.of_str(x.0), w.view_of()) { f.stretch = x.1; which = 3 } }
+                if which == 9 {
+                    let k: u64 = 0
+                    if next_number(w.view_of(), mut k) is .Some(n) { if k == w.len() && n >= 1.0 && n <= 1000.0 { f.weight = n; which = 2 } }
+                }
+            }
+        }
+        if which == 9 { break }
+        if which < 4 { if seen[which] { return .None }; seen[which] = true }
+        i += 1
+        if i > 4 { return .None }
+    }
+    // The size, and the height of a line, which a canvas does not use.
+    let w = looks.atoms.small(p[i].0.view_of())
+    let cut = w.len()
+    for k in 0u64..w.len() { if w[k] == '/' { cut = k; break } }
+    f.size = std.f32.min(font_length(w.view_range(0, cut), base)?, LARGEST)
+    i += 1
+    let high: Option<Vec<u8>> = .None
+    if cut < w.len() { high = .Some(w.view_range(cut + 1, w.len()).to_vec()) } else if i < p.len() && !p[i].1 && p[i].0.len() > 0 && p[i].0[0] == '/' {
+        high = .Some(looks.atoms.small(p[i].0.view_range(1, p[i].0.len())))
+        i += 1
+    }
+    if high is .Some(h) {
+        let h = h
+        if h.len() == 0 { if i >= p.len() { return .None }; h = looks.atoms.small(p[i].0.view_of()); i += 1 }
+        if !font_height(h.view_of(), base) { return .None }
+    }
+    // The names.
+    let (name, parts, quoted): (Vec<u8>, u64, bool) = ([], 0, false)
+    while i <= p.len() {
+        if i == p.len() || (looks.atoms.equal(p[i].0.view_of(), b",") && !p[i].1) {
+            if parts == 0 || (quoted && parts > 1) { return .None }
+            let low = looks.atoms.small(name.view_of())
+            if !quoted && ((name[0] >= '0' && name[0] <= '9') || looks.atoms.pick("inherit initial unset revert default", low.view_of()).is_some()) { return .None }
+            let generic = !quoted && looks.atoms.pick(GENERIC, low.view_of()).is_some()
+            f.names.push((if generic { low } else { std.mem.take(mut name) }, generic))
+            name = []
+            parts = 0
+            quoted = false
+        } else {
+            if parts > 0 { name.push(' ') }
+            name.push_bytes(p[i].0.view_of())
+            parts += 1
+            quoted = quoted || p[i].1
+        }
+        i += 1
+    }
+    .Some(f)
+}
+
+/// A number as scripts read it: with at most four digits behind the point.
+fn push_number(mut out: Vec<u8>, x: f32) {
+    let n = std.f64.round(x.to_f64() * 10000.0).to_u64()
+    out.push_bytes(std.bytes.of_str("${n / 10000}"))
+    let rest = n % 10000
+    if rest == 0 { return }
+    out.push('.')
+    let by: u64 = 1000
+    while rest > 0 { out.push('0' + (rest / by).to_u8()); rest %= by; by /= 10 }
+}
+/// The font as a page reads it back.
+fn Wish.show(f: Wish) -> Vec<u8> {
+    let s: Vec<u8> = []
+    if f.italic { s.push_bytes(b"italic ") }
+    if f.small { s.push_bytes(b"small-caps ") }
+    if f.weight == 700.0 { s.push_bytes(b"bold ") } else if f.weight != 400.0 { push_number(mut s, f.weight); s.push(' ') }
+    for x in WIDTHS { if x.1 == f.stretch { s.push_bytes(std.bytes.of_str(x.0)); s.push(' ') } }
+    push_number(mut s, f.size)
+    s.push_bytes(b"px ")
+    for i in 0u64..f.names.len() {
+        if i > 0 { s.push_bytes(b", ") }
+        let plain = true
+        for c in f.names[i].0 { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c >= 0x80) { plain = false } }
+        if f.names[i].1 || plain { s.push_bytes(f.names[i].0.view_of()); continue }
+        s.push('"')
+        for c in f.names[i].0 { if c == '"' || c == '\\' { s.push('\\') }; s.push(c) }
+        s.push('"')
+    }
+    s
+}
+/// What a text for `font` means: how it reads back, and its size. None: it is no font.
+pub fn font_check(text: [u8], base: f32) -> Option<(Vec<u8>, f32)> { let f = read_font(text, base)?; .Some((f.show(), f.size)) }
+
+/// The number of a font, by its text.
+fn Board.script(mut o: Board, text: [u8]) -> u32 needs { looks.letters.Letters } {
+    if text.len > 4096 { return NOTHING }
+    let key = o.p.t.atoms.add(text)
+    if o.script_of.lookup(key) is .Some(n) { return n }
+    if o.scripts.len() >= MOST_SCRIPTS { return NOTHING }
+    let .Some(f) = read_font(text, 10.0) else { return NOTHING }
+    let names: Vec<u8> = []
+    for i in 0u64..f.names.len() {
+        if i > 0 { names.push(',') }
+        for c in f.names[i].0 { if c != ',' { names.push(looks.atoms.low(c)) } }
+    }
+    let family = o.p.t.atoms.add(names.view_of())
+    let t = looks.css.Text { family, size: f.size, weight: f.weight, italic: f.italic, stretch: f.stretch }
+    let n = o.scripts.len().to_u32()
+    o.scripts.push(Script { text: text.to_vec(), t, small: f.small })
+    o.script_of.insert(key, n)
+    n
+}
+fn Board.text_of(mut o: Board, said: Said, small: bool) -> looks.css.Text {
+    let t = o.scripts[said.script.to_u64()].t
+    t.letter = said.letter
+    if small { t.size *= SMALL }
+    if !said.kern { t.switches[3] = o.p.t.atoms.add(b"kern0") }
+    t
+}
+
+// ---- Fonts of scripts
+
+/// Takes a font under a name of ours. Without a family it is only looked at. `from`, `to`: the weights it is for; 0: those that it has.
+pub fn Board.add_font(mut o: Board, name: [u8], family: [u8], italic: bool, from: f32, to: f32, data: [u8]) -> Result<(), str> needs { looks.letters.Letters } {
+    let id = looks.letters.Letters.open(data, 0)
+    if id == 0 { return .Err("this file is no font that can be read") }
+    looks.letters.Letters.close(id)
+    if family.len == 0 { return .Ok(()) }
+    if o.own.len() >= 1000 { return .Err("the page has too many fonts") }
+    let sign: Vec<u8> = b"own font ".to_vec()
+    sign.push_bytes(name)
+    let clean: Vec<u8> = []
+    for c in family { if c != ',' { clean.push(looks.atoms.low(c)) } }
+    let one = OwnFont { name: name.to_vec(), family: o.p.t.atoms.add(clean.view_of()), source: o.p.t.atoms.add(sign.view_of()), italic, from, to, data: data.to_vec() }
+    o.own.push(move one)
+    o.bring_fonts()
+    .Ok(())
+}
+pub fn Board.remove_font(mut o: Board, name: [u8]) needs { looks.letters.Letters } {
+    let left: Vec<OwnFont> = []
+    let old = std.mem.replace(mut o.own, [])
+    let n = old.len()
+    for i in 0u64..n {
+        let x = std.mem.replace(mut old[i], OwnFont { name: [], family: 0, source: 0, italic: false, from: 0.0, to: 0.0, data: [] })
+        if !looks.atoms.equal(x.name.view_of(), name) { left.push(move x) }
+    }
+    o.own = left
+    if o.own.len() != n { o.bring_fonts() }
+}
+/// Tells the fonts which of them the scripts have now. Those that are open stay open.
+fn Board.bring_fonts(mut o: Board) needs { looks.letters.Letters } {
+    // What waits was set with the fonts from before.
+    for i in 0u64..o.all.len() {
+        if o.all[i].waits.len() == 0 { continue }
+        let c = std.mem.replace(mut o.all[i], Canvas {})
+        o.paint(mut c)
+        o.all[i] = c
+    }
+    o.p.f.forget_brought()
+    let faces: Vec<looks.css.Face> = []
+    for i in 0u64..o.own.len() {
+        let open = o.own[i].from <= 0.0
+        faces.push(looks.css.Face { family: o.own[i].family, sources: [o.own[i].source], from: if open { 400.0 } else { o.own[i].from }, to: if open { 400.0 } else { o.own[i].to }, italic: o.own[i].italic, letters: [], open })
+    }
+    o.p.f.bring(faces, [], 0, 0)
+    for i in 0u64..o.own.len() { o.p.f.give(o.own[i].source, o.own[i].data.view_of()) }
+}
+/// Words that were set stay for the next time. A page that counts for hours must not fill the memory with them.
+fn Board.tidy_letters(mut o: Board) needs { looks.letters.Letters } {
+    if o.p.f.glyphs.len() < 1_000_000 { return }
+    o.p.f.close()
+    o.p.f = looks.letters.Fonts.new()
+    o.d = Draw {}
+    o.inks = std.Map.new()
+    o.bring_fonts()
+}
+
+// ---- Lines
+
+/// Sets a line of text. Its words stand in the order in which they are seen.
+fn Board.row(mut o: Board, said: Said, text: [u8]) -> Strip needs { looks.letters.Letters } {
+    let small = o.scripts[said.script.to_u64()].small
+    let out = Strip { said, pieces: [], wide: 0.0 }
+    if text.len == 0 { return out }
+    let turns = said.right
+    for c in text { if c >= 0xD6 { turns = true; break } }
+    let levels: Vec<u8> = []
+    if turns { looks.words.levels(text, if said.right { 1 } else { 0 }, mut levels) }
+    let t: [looks.css.Text; 2] = [o.text_of(said, false), o.text_of(said, true)]
+    let i: u64 = 0
+    while i < text.len {
+        let level = if i < levels.len() { levels[i] } else { 0u8 }
+        let low = small && is_small(text, i)
+        let k = i
+        let space = false
+        while k < text.len {
+            if k > i && ((k < levels.len() && levels[k] != level) || (small && !is_inner(text[k]) && is_small(text, k) != low)) { break }
+            if said.word != 0.0 && text[k] == ' ' { k += 1; space = true; break }
+            k += 1
+        }
+        let part = if low { looks.words.cased(text[i..k], 1, 0) } else { text[i..k].to_vec() }
+        i = k
+        let which: u64 = if low { 1 } else { 0 }
+        let runs: Vec<(u32, u32)> = []
+        o.p.f.split(o.p.t.atoms, t[which], part.view_of(), mut runs)
+        let from: u64 = 0
+        for q in runs {
+            let how = o.p.f.how(o.p.t.atoms, t[which], q.1, level % 2 == 1)
+            let one = part.view_range(from, q.0.to_u64()).to_vec()
+            let n = o.p.f.word(how, one.view_of())
+            from = q.0.to_u64()
+            let w = o.p.f.all[n.to_u64()]
+            let wide = w.w * t[which].size + said.letter * w.len.to_f32() + if space && from == part.len() { said.word } else { 0.0 }
+            out.pieces.push(Bit { word: n, wide, small: low, level })
+            out.wide += wide
+        }
+    }
+    if turns { in_order(mut out.pieces) }
+    out
+}
+fn is_inner(c: u8) -> bool { c & 0xC0 == 0x80 }
+fn is_small(text: [u8], i: u64) -> bool { let (c, _) = looks.words.letter_at(text, i); (c >= 'a' && c <= 'z') || (c >= 0xDF && c < 0x100 && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9) || (c >= 0x430 && c <= 0x45F) }
+/// Puts words of texts that run from right to left where they are seen: from the highest level down, each run of it is turned round.
+fn in_order(mut v: Vec<Bit>) {
+    let (high, n) = (0u8, v.len())
+    for x in v { high = std.num.max(high, x.level) }
+    while high > 0 {
+        let i: u64 = 0
+        while i < n {
+            if v[i].level < high { i += 1; continue }
+            let k = i
+            while k < n && v[k].level >= high { k += 1 }
+            let (a, b) = (i, k - 1)
+            while a < b { let x = v[a]; v[a] = v[b]; v[b] = x; a += 1; b -= 1 }
+            i = k
+        }
+        high -= 1
+    }
+}
+
+/// How far above and below its line the font reaches.
+fn Board.reach_of(mut o: Board, said: Said) -> (f32, f32) needs { looks.letters.Letters } {
+    let t = o.text_of(said, false)
+    let face = o.p.f.first(o.p.t.atoms, t)
+    let m = o.p.f.metrics(face, t.size)
+    (m.up, m.down)
+}
+/// How far below its line of letters a text is moved: 0 top, 1 hanging, 2 middle, 3 alphabetic, 4 ideographic, 5 bottom.
+fn base_of(which: u32, up: f32, down: f32, size: f32) -> f32 {
+    // The square of the letter, cut where the font says.
+    let em = size / std.f32.max(up + down, 0.000001)
+    match which { 0 => up * em, 1 => up * 0.8, 2 => (up - down) * em / 2.0, 4 => -down, 5 => -down * em, _ => 0.0 }
+}
+fn shift_of(align: u32, wide: f32) -> f32 { match align { 1 => wide, 2 => wide / 2.0, _ => 0.0 } }
+
+fn Board.measured(mut o: Board, said: Said, text: [u8], align: u32, base: u32) -> Vec<f64> needs { looks.letters.Letters } {
+    let row = o.row(said, text)
+    let size = o.scripts[said.script.to_u64()].t.size
+    let (up, down) = o.reach_of(said)
+    let (left, low) = (shift_of(align, row.wide), base_of(base, up, down, size))
+    let em = size / std.f32.max(up + down, 0.000001)
+    // What the letters cover; upwards counts below nothing.
+    let r = looks.geom.Rect { x0: looks.geom.FAR, y0: looks.geom.FAR, x1: -looks.geom.FAR, y1: -looks.geom.FAR }
+    let x: f32 = 0.0
+    for i in 0u64..row.pieces.len() {
+        let q = row.pieces[i]
+        let w = o.p.f.all[q.word.to_u64()]
+        let t = o.text_of(said, q.small)
+        for j in 0u64..w.len.to_u64() {
+            let g = o.p.f.glyphs[w.at.to_u64() + j]
+            let k = t.size * w.scale
+            let b = o.ink_of(w, g.id, t.italic && !o.p.f.faces[w.face.to_u64()].italic)
+            if b[2] <= b[0] { continue }
+            let (gx, gy) = (x + (g.x + g.dx) * t.size + said.letter * j.to_f32(), -(g.y * t.size))
+            spread_to(mut r, gx + b[0] * k, gy - b[3] * k)
+            spread_to(mut r, gx + b[2] * k, gy - b[1] * k)
+        }
+        x += q.wide
+    }
+    if r.x1 < r.x0 { r = looks.geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+    let out: Vec<f64> = []
+    for v in [row.wide, left - r.x0, r.x1 - left, up - low, down + low, -r.y0 - low, r.y1 + low, up * em - low, down * em + low, up * 0.8 - low, -low, -down - low] {
+        // There is no nothing below nothing for scripts.
+        out.push(if v == 0.0 || !std.f32.is_finite(v) { 0.0 } else { v.to_f64() })
+    }
+    out
+}
+/// The box of a letter in parts of its size, upwards above nothing.
+fn Board.ink_of(mut o: Board, w: looks.letters.Word, id: u32, slant: bool) -> [f32; 4] needs { looks.letters.Letters } {
+    let key = looks.atoms.join(w.face.to_u64() | id.to_u64() << 32, std.f32.to_bits(w.weight).to_u64() << 2 | (if slant { 1 } else { 0 }) | (if w.bold { 2 } else { 0 }) | std.f32.to_bits(w.size).to_u64() << 34)
+    if o.inks.lookup(key) is .Some(b) { return b }
+    let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if o.p.f.faces[w.face.to_u64()].colors == 1 {
+        let part: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        if looks.letters.Letters.sign(o.p.f.faces[w.face.to_u64()].id, id, 32.0, mut part) != 0 { b = [part[0], part[1] - part[3], part[0] + part[2], part[1]] }
+    } else if o.p.outline(mut o.d, w, id, slant) is .Some(path) {
+        if around_path(path, looks.geom.Affine {}) is .Some(r) { b = [r.x0, r.y0, r.x1, r.y1] }
+    }
+    if o.inks.len() > 100_000 { o.inks = std.Map.new() }
+    o.inks.insert(key, b)
+    b
+}
+
+/// Writes a text. `most`: it is made narrower than this, if it is above nothing.
+fn Board.write(mut o: Board, mut c: Canvas, text: [u8], stroke: bool, x: f32, y: f32, most: f32, align: u32, base: u32) needs { looks.letters.Letters } {
+    let z = c.now
+    if o.dry || z.m.back().is_none() || most == 0.0 { return }
+    let size = o.scripts[z.said.script.to_u64()].t.size
+    if !(size > 0.0) { return }
+    let row = o.row(z.said, text)
+    let (up, down) = o.reach_of(z.said)
+    let narrow = if most > 0.0 && row.wide > most { most / row.wide } else { 1.0 }
+    let place = looks.geom.Affine { a: narrow, e: x - shift_of(align, row.wide * narrow), f: y + base_of(base, up, down, size) }
+    // Letters may reach out of their line, but not far.
+    let box = looks.geom.Rect { x0: -size, y0: -up - size, x1: row.wide + size, y1: down + size }
+    if !stroke && c.paints[z.paint[0].to_u64()].kind == 1 {
+        o.mark(mut c, Mark { box: .Some(box), m: z.m.after(place), row: .Some(row) })
+        return
+    }
+    let path = o.shape_of(row, place)
+    if stroke {
+        let closed: Vec<bool> = []
+        for s in path.steps { if s is .Move { .. } { closed.push(true) } }
+        o.stroke(mut c, Track2 { path, closed }, z.m)
+    } else { o.fill(mut c, path, z.m, 0) }
+}
+/// All letters of a line as one shape. Those that are pictures have none.
+fn Board.shape_of(mut o: Board, row: Strip, place: looks.geom.Affine) -> looks.path.Path needs { looks.letters.Letters } {
+    let out = looks.path.Path {}
+    let x: f32 = 0.0
+    for i in 0u64..row.pieces.len() {
+        let q = row.pieces[i]
+        let w = o.p.f.all[q.word.to_u64()]
+        let t = o.text_of(row.said, q.small)
+        let k = t.size * w.scale
+        let slant = t.italic && !o.p.f.faces[w.face.to_u64()].italic
+        for j in 0u64..w.len.to_u64() {
+            let g = o.p.f.glyphs[w.at.to_u64() + j]
+            let m = place.after(looks.geom.Affine { a: k, d: -k, e: x + (g.x + g.dx) * t.size + row.said.letter * j.to_f32(), f: -(g.y * t.size) })
+            if o.p.outline(mut o.d, w, g.id, slant) is .Some(path) { for s in path.steps { out.steps.push(s.moved(m)) } }
+        }
+        x += q.wide
+    }
+    out
+}
+/// Letters in one colour into the open list, as those of a page.
+fn Board.lay_letters(mut o: Board, row: Strip, color: u32, alpha: f32, m: looks.geom.Affine) needs { looks.letters.Letters } {
+    let ink = color & 0xffffff | ((color >> 24).to_f32() * alpha + 0.5).to_u32() << 24
+    let x: f32 = 0.0
+    for i in 0u64..row.pieces.len() {
+        let q = row.pieces[i]
+        let t = o.text_of(row.said, q.small)
+        t.color = ink
+        o.d.l.place = looks.geom.Affine {}
+        o.p.word(mut o.d, q.word, t, x, 0.0, ink, State { m })
+        x += q.wide
+    }
+}

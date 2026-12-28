@@ -54,7 +54,8 @@ const ITSELF: u64 = 0x8000
 /// What `native.stage` gives on Linux: the function of far.js, made in this context. `null` when the keeper gave no line.
 pub fn load(h: owl.world.state.Home, c: owl.world.jsc.Ctx) -> owl.world.jsc.Val needs { Line, owl.world.jsc.Js, owl.world.modules.Objc, std.Unsafe } {
     let s = h.get()
-    if !owl.world.jsc.Js.is_true(c, owl.world.jsc.get(c, s.owl, "line")) { return owl.world.jsc.Js.null(c) }
+    // In a page a 2D canvas needs no card.
+    if s.far == 0 && !owl.world.jsc.Js.is_true(c, owl.world.jsc.get(c, s.owl, "line")) { return owl.world.jsc.Js.null(c) }
     let o = owl.world.jsc.Js.object(c, .None, 0)
     for i in 0..OWN.len() { owl.world.jsc.function(c, o, OWN[i], Line.code(), h.at + (ITSELF + i) * owl.world.natives.ABOVE) }
     let code = owl.world.modules.own(3u32)

@@ -57,18 +57,22 @@ priv fn signs(i: u64) -> Vec<u8> {
 priv fn two(mut out: Vec<u8>, v: u64) { out.push((v >> 8).to_u8()); out.push(v.to_u8()) }
 
 /// Begins a picture without cover. None if it has no points, or more than this kind of file can have.
-pub fn Writer.start(w: u64, h: u64) -> Option<Writer> {
+pub fn Writer.start(w: u64, h: u64) -> Option<Writer> { Writer.start_at(w, h, QUALITY) }
+
+/// The same with a quality from 0 to 100.
+pub fn Writer.start_at(w: u64, h: u64, quality: u32) -> Option<Writer> {
     if w == 0 || h == 0 || w > 65535 || h > 65535 { return .None }
     let p = Writer { w, rows: h, by: Vec.filled(128, 0.0) }
     p.out.push_bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
     // The way of Arai, Agui and Nakajima leaves these out of each value.
     let left: [f32; 8] = [1.0, 1.3870399, 1.306563, 1.1758756, 1.0, 0.78569496, 0.5411961, 0.27589938]
+    let part = if quality < 50 { 5000 / std.num.max(quality, 1) } else { 200 - 2 * std.num.min(quality, 100) }
     for t in 0u64..2 {
         p.out.push_bytes([0xff, 0xdb, 0, 67])
         p.out.push(t.to_u8())
         for k in 0u64..64 {
             let i = ORDER[k].to_u64()
-            let step = std.num.min(std.num.max((STEPS[t][i].to_u32() * (200 - 2 * QUALITY) + 50) / 100, 1u32), 255u32)
+            let step = std.num.min(std.num.max((STEPS[t][i].to_u32() * part + 50) / 100, 1u32), 255u32)
             p.out.push(step.to_u8())
             p.by[t * 64 + i] = 1.0 / (step.to_f32() * 8.0 * left[i / 8] * left[i % 8])
         }

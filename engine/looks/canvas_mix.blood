@@ -1,0 +1,426 @@
+/// The second half of the 2D canvas (`canvas.blood`): how one mark gets into the points, by the list of the painter or alone.
+namespace looks.lay
+
+/// One thing to paint: a shape and what fills it. `m` leads from its coordinates to the points of the canvas.
+struct Mark {
+    path: looks.path.Path = looks.path.Path {}
+    /// The shape is this upright box.
+    box: Option<looks.geom.Rect> = .None
+    m: looks.geom.Affine = looks.geom.Affine {}
+    which: u64 = 0
+    /// Full black instead of the paint that is set: for what is taken away.
+    plain: bool = false
+    /// A picture of `shown` instead of a paint, how it lies in the coordinates of the shape, and the part that is wanted.
+    picture: u32 = NOTHING
+    place: looks.geom.Affine = looks.geom.Affine {}
+    sharp: bool = false
+    part: looks.geom.Rect = looks.geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    /// Letters in one colour, instead of the shape: `box` is about where they are.
+    row: Option<Strip> = .None
+}
+
+/// These ways of mixing change also what lies beside a shape.
+fn is_wide(blend: u32) -> bool { match blend { 16 | 17 | 18 | 19 | 22 | 24 => true, _ => false } }
+
+fn Board.mark(mut o: Board, mut c: Canvas, k: Mark) needs { looks.letters.Letters } {
+    let z = c.now
+    let paint = c.paints[z.paint[k.which].to_u64()].kind
+    if paint == 0 && !k.plain && k.picture == NOTHING && !is_wide(z.blend) { return }
+    let shadow = z.shadow.a > 0 && (z.shadow_x != 0.0 || z.shadow_y != 0.0 || z.shadow_soft > 0.0)
+    if z.blend == 0 && !shadow {
+        if z.box.is_empty() || z.alpha == 0.0 { return }
+        o.ready(mut c)
+        o.lay(mut c, k, looks.geom.Affine {})
+        // Pictures of gradients that the painter has no way for lie in the list until it is painted.
+        if o.d.l.ops.len() > 262144 { o.flush(mut c) }
+        return
+    }
+    o.apart(mut c, k, shadow)
+}
+
+/// Opens the list of the painter with the clips that hold.
+fn Board.ready(mut o: Board, mut c: Canvas) {
+    if o.on { return }
+    o.clear_list(c.w, c.h)
+    o.on = true
+    for i in 0u64..c.clips.len() { o.cut(c.clips[i]) }
+}
+fn Board.clear_list(mut o: Board, w: u64, h: u64) {
+    if o.d.l.masks.data.len() > MOST_LETTERS { o.d.l.masks = looks.list.Masks {}; o.d.letters.clear() }
+    o.d.l.clear(w, h)
+    o.d.tidy()
+    while o.d.curves.len() < 4 { o.d.curves.push(looks.list.curve(o.d.curves.len())) }
+}
+/// Paints the list into the canvas and closes it.
+fn Board.flush(mut o: Board, mut c: Canvas) {
+    if !o.on { return }
+    o.d.l.finish()
+    let (top, bottom) = (c.h.to_i32(), 0i32)
+    for i in 0u64..o.d.l.ops.len() {
+        let op = o.d.l.ops[i]
+        if op.kind is .Fill { .. } || op.kind is .Mask { .. } { top = std.num.min(top, op.bounds.y0); bottom = std.num.max(bottom, op.bounds.y1) }
+    }
+    if top < bottom {
+        o.wake(mut c)
+        o.b.start()
+        let y = std.num.max(top, 0).to_u64()
+        let end = std.num.min(bottom.to_u64(), c.h)
+        while y < end {
+            let next = std.num.min(y + looks.band.ROWS, end)
+            let part = c.data.slice_mut(y * c.w, next * c.w)
+            // What takes too long is left out, as in pages.
+            if o.b.go_on(o.d.l, y, mut part) is .Err(_) { break }
+            y = next
+        }
+    }
+    o.leave_list()
+}
+/// Closes the list without painting it, and takes the points of pictures back.
+fn Board.leave_list(mut o: Board) {
+    o.on = false
+    if o.lent.len() == 0 { return }
+    for i in 0u64..o.lent.len() {
+        let (k, number, soft) = o.lent[i]
+        let data = std.mem.take(mut o.d.l.inks.pictures[number.to_u64()].data)
+        if soft { o.shown[k.to_u64()].soft = data } else { o.shown[k.to_u64()].data = data }
+    }
+    o.lent.clear()
+    o.lent_at = std.Map.new()
+}
+/// The points of the canvas, if there are none yet.
+fn Board.wake(mut o: Board, mut c: Canvas) {
+    if c.data.len() > 0 { return }
+    c.data = Vec.filled(c.w * c.h, if c.clear { 0u32 } else { 0xff000000 })
+    o.bytes += c.data.len() * 4
+}
+
+/// Gives the points of a picture to the painter, without a copy where that is possible.
+fn Board.lend(mut o: Board, c: Canvas, k: u32) -> u32 needs { looks.letters.Letters } {
+    if o.lent_at.lookup(k) is .Some(n) { return n }
+    o.awake(k)
+    let i = k.to_u64()
+    let (w, h, is_opaque) = (o.shown[i].w, o.shown[i].h, o.shown[i].is_opaque)
+    if o.shown[i].wide != c.wide {
+        let data = o.shown[i].data.clone()
+        for j in 0u64..data.len() { let p = data[j]; let q = recolored(if o.shown[i].multiplied { bare(p) } else { p }, c.wide); data[j] = full(q) }
+        return o.d.l.add_picture(looks.pixels.Pixels { w, h, data, is_opaque })
+    }
+    let soft = !o.shown[i].multiplied && !is_opaque
+    if soft && o.shown[i].soft.len() == 0 {
+        let data: Vec<u32> = Vec.with_capacity(w * h)
+        for p in o.shown[i].data { data.push(full(p)) }
+        o.shown[i].soft = data
+    }
+    let data = if soft { std.mem.take(mut o.shown[i].soft) } else { std.mem.take(mut o.shown[i].data) }
+    let n = o.d.l.add_picture(looks.pixels.Pixels { w, h, data, is_opaque })
+    o.lent.push((k, n, soft))
+    o.lent_at.insert(k, n)
+    n
+}
+
+/// Writes a mark into the open list. `off` leads from the points of the canvas to those of the list.
+fn Board.lay(mut o: Board, mut c: Canvas, k: Mark, off: looks.geom.Affine) needs { looks.letters.Letters } {
+    let z = c.now
+    let n = z.paint[k.which].to_u64()
+    if k.row is .Some(row) {
+        o.lay_letters(row, c.paints[n].color, z.alpha, off.after(k.m))
+        return
+    }
+    let to = off.after(k.m)
+    let area = looks.geom.IRect { x0: 0, y0: 0, x1: o.d.l.w.to_i32(), y1: o.d.l.h.to_i32() }
+    let bounds = if k.box is .Some(r) { to.around(r).outer() } else { match around_path(k.path, to) { .Some(r) => r.outer(), .None => return } }
+    let seen = bounds.grown(1).meet(area)
+    if seen.is_empty() { return }
+    // The box outside of which a picture that is not repeated has no points, and where it counts.
+    let inside: Option<looks.geom.Rect> = .None
+    let way = off.after(z.m)
+    let fill: looks.ink.Fill = .Color(0xff000000)
+    if k.picture != NOTHING {
+        fill = o.picture_fill(c, k.picture, to.after(k.place), k.sharp, false, false, z.alpha, seen, .Some(k.part))
+    } else if !k.plain {
+        match c.paints[n].kind {
+            1 => { let q = color(c.paints[n].color); q.a = (q.a.to_f32() * z.alpha + 0.5).to_u8(); fill = .Color(q.point()) }
+            2 => {
+                let v = c.paints[n].v
+                o.d.l.place = way
+                fill = o.d.l.gradient(looks.ink.Gradient { way: .Line { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }, stops: steady(c.paints[n].stops) }, z.alpha)
+            }
+            3 => fill = o.circles(c.paints[n], way, z.alpha, seen)
+            4 => {
+                let v = c.paints[n].v
+                o.d.l.place = way
+                fill = o.d.l.gradient(looks.ink.Gradient { way: .Around { x: v[0], y: v[1], start: v[2] * 180.0 / std.f32.PI + 90.0 }, stops: steady(c.paints[n].stops) }, z.alpha)
+            }
+            5 => {
+                let (picture, across, down) = (c.paints[n].picture, c.paints[n].across, c.paints[n].down)
+                way = way.after(c.paints[n].place)
+                let .Some(back) = way.back() else { return }
+                let (w, h) = (o.shown[picture.to_u64()].w.to_f32(), o.shown[picture.to_u64()].h.to_f32())
+                if w == 0.0 || h == 0.0 { return }
+                fill = o.picture_fill(c, picture, way, c.paints[n].sharp, across, down, z.alpha, seen, .None)
+                if !across || !down {
+                    let r = back.around(looks.geom.Rect { x0: seen.x0.to_f32(), y0: seen.y0.to_f32(), x1: seen.x1.to_f32(), y1: seen.y1.to_f32() }).grown(1.0)
+                    inside = .Some(looks.geom.Rect { x0: if across { r.x0 } else { 0.0 }, y0: if down { r.y0 } else { 0.0 }, x1: if across { r.x1 } else { w }, y1: if down { r.y1 } else { h } })
+                }
+            }
+            _ => return
+        }
+    }
+    if inside is .Some(r) { o.d.l.place = way; o.d.l.cut_box(r, looks.path.Radii {}) }
+    o.d.l.place = to
+    if k.box is .Some(r) && to.is_upright() { o.d.l.fill_box(r, looks.path.Radii {}, fill) } else { o.d.l.fill_path(k.path, fill) }
+    if inside.is_some() { o.d.l.uncut() }
+}
+
+/// A picture as a fill. `m` leads from its points to the list; `part`: only this part of it may be seen.
+fn Board.picture_fill(mut o: Board, c: Canvas, k: u32, m: looks.geom.Affine, sharp: bool, across: bool, down: bool, alpha: f32, seen: looks.geom.IRect, part: Option<looks.geom.Rect>) -> looks.ink.Fill needs { looks.letters.Letters } {
+    let number = o.lend(c, k)
+    let i = number.to_u64()
+    let (w, h) = (o.d.l.inks.pictures[i].w, o.d.l.inks.pictures[i].h)
+    o.d.l.place = looks.geom.Affine {}
+    let moved = m.a == 1.0 && m.d == 1.0 && m.b == 0.0 && m.c == 0.0
+    if sharp && !(moved && m.e == std.f32.round(m.e) && m.f == std.f32.round(m.f)) {
+        let .Some(back) = m.back() else { return .Color(0) }
+        if !o.may_mix(seen) { return .Color(0) }
+        let data: Vec<u32> = Vec.with_capacity(seen.w() * seen.h())
+        let is_opaque = o.d.l.inks.pictures[i].is_opaque
+        for y in seen.y0..seen.y1 {
+            for x in seen.x0..seen.x1 {
+                let q = back.at(x.to_f32() + 0.5, y.to_f32() + 0.5)
+                data.push(o.d.l.inks.pictures[i].data[place_in(q.y, h, down) * w + place_in(q.x, w, across)])
+            }
+        }
+        let n = o.d.l.add_picture(looks.pixels.Pixels { w: seen.w(), h: seen.h(), data, is_opaque })
+        return o.d.l.picture(n, looks.ink.Lie { place: looks.geom.Affine.moved(seen.x0.to_f32(), seen.y0.to_f32()), alpha })
+    }
+    // A part that is made larger or smaller must not take colours from its neighbours, so it becomes a picture of its own.
+    if part is .Some(r) && !moved {
+        let (x0, y0) = (std.f32.floor(r.x0).to_u64(), std.f32.floor(r.y0).to_u64())
+        let (x1, y1) = (std.num.min(std.f32.ceil(r.x1).to_u64(), w), std.num.min(std.f32.ceil(r.y1).to_u64(), h))
+        if (x0 > 0 || y0 > 0 || x1 < w || y1 < h) && x1 > x0 && y1 > y0 {
+            let data: Vec<u32> = Vec.with_capacity((x1 - x0) * (y1 - y0))
+            for y in y0..y1 { for x in x0..x1 { data.push(o.d.l.inks.pictures[i].data[y * w + x]) } }
+            o.mixed += data.len()
+            let is_opaque = o.d.l.inks.pictures[i].is_opaque
+            let n = o.d.l.add_picture(looks.pixels.Pixels { w: x1 - x0, h: y1 - y0, data, is_opaque })
+            return o.d.l.picture(n, looks.ink.Lie { place: m.after(looks.geom.Affine.moved(x0.to_f32(), y0.to_f32())), alpha })
+        }
+    }
+    o.d.l.picture(number, looks.ink.Lie { place: m, across, down, alpha })
+}
+fn place_in(v: f32, n: u64, again: bool) -> u64 {
+    let f = std.f32.floor(if again { std.f32.rem_euclid(v, n.to_f32()) } else { v })
+    if f > 0.0 { std.num.min(f.to_u64(), n - 1) } else { 0 }
+}
+/// Whether there is still time for so many points.
+fn Board.may_mix(mut o: Board, area: looks.geom.IRect) -> bool { o.mixed += area.w() * area.h() + 1000; o.mixed < MOST_MIXED }
+
+/// Colours go over into each other before they are multiplied with their cover; the painter does it after. So where the cover changes there are
+/// more steps between.
+fn steady(stops: Vec<looks.ink.Stop>) -> Vec<looks.ink.Stop> {
+    let out: Vec<looks.ink.Stop> = []
+    for i in 0u64..stops.len() {
+        if i > 0 && stops.len() <= 128 {
+            let (a, b) = (stops[i - 1], stops[i])
+            if a.color.a != b.color.a && b.at > a.at && (a.color.r != b.color.r || a.color.g != b.color.g || a.color.b != b.color.b) {
+                for k in 1u64..24 { let t = k.to_f32() / 24.0; out.push(looks.ink.Stop { at: a.at + (b.at - a.at) * t, color: amid(a.color, b.color, t) }) }
+            }
+        }
+        out.push(stops[i])
+    }
+    out
+}
+fn amid(a: looks.pixels.Color, b: looks.pixels.Color, t: f32) -> looks.pixels.Color {
+    looks.pixels.Color { r: mid(a.r, b.r, t), g: mid(a.g, b.g, t), b: mid(a.b, b.b, t), a: mid(a.a, b.a, t) }
+}
+fn mid(a: u8, b: u8, t: f32) -> u8 { (a.to_f32() + (b.to_f32() - a.to_f32()) * t + 0.5).to_u8() }
+
+/// The colours between two circles, as a picture of the part that is seen.
+fn Board.circles(mut o: Board, p: Paint, way: looks.geom.Affine, alpha: f32, seen: looks.geom.IRect) -> looks.ink.Fill {
+    let v = p.v
+    // From a point outwards: the painter has this one.
+    if v[0] == v[3] && v[1] == v[4] && v[2] <= 0.0 && v[5] > 0.0 {
+        o.d.l.place = way
+        return o.d.l.gradient(looks.ink.Gradient { way: .Round { x: v[3], y: v[4], rx: v[5], ry: v[5] }, stops: steady(p.stops) }, alpha)
+    }
+    let .Some(back) = way.back() else { return .Color(0) }
+    if !o.may_mix(seen) { return .Color(0) }
+    // 1024 steps of all colours, so that no point has to look for its two.
+    let table: Vec<u32> = Vec.with_capacity(1025)
+    let k: u64 = 0
+    for i in 0u64..=1024 {
+        let t = i.to_f32() / 1024.0
+        while k + 1 < p.stops.len() && p.stops[k + 1].at <= t { k += 1 }
+        let q = if t < p.stops[0].at || k + 1 == p.stops.len() { p.stops[k].color } else { amid(p.stops[k].color, p.stops[k + 1].color, (t - p.stops[k].at) / (p.stops[k + 1].at - p.stops[k].at)) }
+        table.push(looks.pixels.fade(q.point(), (alpha * 255.0 + 0.5).to_u32()))
+    }
+    let (x0, y0, r0) = (v[0].to_f64(), v[1].to_f64(), std.f64.max(v[2].to_f64(), 0.0))
+    let (dx, dy, dr) = (v[3].to_f64() - x0, v[4].to_f64() - y0, std.f64.max(v[5].to_f64(), 0.0) - r0)
+    let a = dx * dx + dy * dy - dr * dr
+    let data: Vec<u32> = Vec.with_capacity(seen.w() * seen.h())
+    for y in seen.y0..seen.y1 {
+        for x in seen.x0..seen.x1 {
+            let q = back.at(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let (px, py) = (q.x.to_f64() - x0, q.y.to_f64() - y0)
+            // The largest circle on the way that goes through the point: |p - t d| = r0 + t dr.
+            let (b, e) = (px * dx + py * dy + r0 * dr, px * px + py * py - r0 * r0)
+            let (t, good) = (0.0f64, false)
+            if std.f64.abs(a) < 1.0e-9 {
+                if b != 0.0 { t = e / (2.0 * b); good = r0 + t * dr >= 0.0 }
+            } else {
+                let s = b * b - a * e
+                if s >= 0.0 {
+                    let root = std.f64.sqrt(s)
+                    let (u, w) = ((b + root) / a, (b - root) / a)
+                    t = std.f64.max(u, w)
+                    good = r0 + t * dr >= 0.0
+                    if !good { t = std.f64.min(u, w); good = r0 + t * dr >= 0.0 }
+                }
+            }
+            data.push(if good { table[(std.f64.clamp(t, 0.0, 1.0) * 1024.0 + 0.5).to_u64()] } else { 0 })
+        }
+    }
+    let n = o.d.l.add_picture(looks.pixels.Pixels { w: seen.w(), h: seen.h(), data, is_opaque: false })
+    o.d.l.place = looks.geom.Affine {}
+    o.d.l.picture(n, looks.ink.Lie { place: looks.geom.Affine.moved(seen.x0.to_f32(), seen.y0.to_f32()) })
+}
+
+/// Paints a mark on a sheet of its own, and mixes its shadow and then itself into the canvas.
+fn Board.apart(mut o: Board, mut c: Canvas, k: Mark, shadow: bool) needs { looks.letters.Letters } {
+    let z = c.now
+    let clip = z.box
+    if clip.is_empty() { return }
+    let bounds: looks.geom.IRect = if k.box is .Some(r) { k.m.around(r).outer().grown(1) } else if around_path(k.path, k.m) is .Some(r) { r.outer().grown(1) } else { looks.geom.IRect {} }
+    let sigma = z.shadow_soft / 2.0
+    let far = if shadow { looks.blur.reach(sigma) } else { 0 }
+    let (dx, dy) = (std.f32.round(z.shadow_x).to_i32(), std.f32.round(z.shadow_y).to_i32())
+    // Also what lies outside of the canvas can throw a shadow into it.
+    let need = clip
+    if shadow { need = need.join(looks.geom.IRect { x0: clip.x0 - dx - far, y0: clip.y0 - dy - far, x1: clip.x1 - dx + far, y1: clip.y1 - dy + far }) }
+    let area = bounds.meet(need)
+    if area.is_empty() && !is_wide(z.blend) { return }
+    if area.is_empty() { area = looks.geom.IRect {} }
+    if area.w() * area.h() > MOST_SHOWN / 2 || !o.may_mix(area) || (is_wide(z.blend) && !o.may_mix(clip)) { return }
+    o.flush(mut c)
+    o.wake(mut c)
+    o.cover(mut c)
+    let sheet: Vec<u32> = Vec.filled(area.w() * area.h(), 0)
+    if sheet.len() > 0 && z.alpha > 0.0 {
+        o.clear_list(area.w(), area.h())
+        o.lay(mut c, k, looks.geom.Affine.moved(-(area.x0.to_f32()), -(area.y0.to_f32())))
+        let _ = o.b.draw(mut o.d.l, mut sheet.view_of_mut(), looks.pixels.Color { a: 0 })
+        o.leave_list()
+    }
+    if shadow {
+        let outer = if sheet.len() > 0 { area.grown(far) } else { area }
+        let (w, h) = (outer.w(), outer.h())
+        if w * h > MOST_SHOWN / 2 || !o.may_mix(outer) || !o.may_mix(outer) { return }
+        let soft = Vec.zeroed_u8(w * h)
+        for y in 0u64..area.h() { for x in 0u64..area.w() { soft[(y + far.to_u64()) * w + x + far.to_u64()] = (sheet[y * area.w() + x] >> 24).to_u8() } }
+        looks.blur.grey(mut soft.view_of_mut(), w, h, sigma)
+        let ink = z.shadow.point()
+        let tinted: Vec<u32> = Vec.with_capacity(w * h)
+        for v in soft { tinted.push(looks.pixels.fade(ink, v.to_u32())) }
+        c.mix_in(tinted.view_of(), looks.geom.IRect { x0: outer.x0 + dx, y0: outer.y0 + dy, x1: outer.x1 + dx, y1: outer.y1 + dy }, z.blend, clip)
+    }
+    c.mix_in(sheet.view_of(), area, z.blend, clip)
+}
+
+/// The cover of all clips together, unless they are only boxes.
+fn Board.cover(mut o: Board, mut c: Canvas) {
+    if c.masked { return }
+    c.masked = true
+    c.mask = []
+    let plain = true
+    for i in 0u64..c.clips.len() { if c.clips[i].exact.is_none() { plain = false } }
+    if plain { return }
+    o.clear_list(c.w, c.h)
+    for i in 0u64..c.clips.len() { o.cut(c.clips[i]) }
+    o.d.l.fill_all(.Color(0xffffffff))
+    let sheet: Vec<u32> = Vec.filled(c.w * c.h, 0)
+    let _ = o.b.draw(mut o.d.l, mut sheet.view_of_mut(), looks.pixels.Color { a: 0 })
+    c.mask = Vec.with_capacity(sheet.len())
+    for p in sheet { c.mask.push((p >> 24).to_u8()) }
+}
+
+/// Mixes a sheet that lies at `area` into the canvas.
+fn Canvas.mix_in(mut c: Canvas, sheet: [u32], area: looks.geom.IRect, blend: u32, clip: looks.geom.IRect) {
+    let r = if is_wide(blend) { clip } else { clip.meet(area) }
+    if r.is_empty() { return }
+    let full_cover: u32 = if c.clear { 0 } else { 0xff000000 }
+    let (w, covered) = (area.w(), c.mask.len() > 0)
+    for y in r.y0..r.y1 {
+        let inside = y >= area.y0 && y < area.y1
+        for x in r.x0..r.x1 {
+            let i = y.to_u64() * c.w + x.to_u64()
+            let k: u32 = if covered { c.mask[i].to_u32() } else { 255 }
+            if k == 0 { continue }
+            let s = if inside && x >= area.x0 && x < area.x1 { sheet[(y - area.y0).to_u64() * w + (x - area.x0).to_u64()] } else { 0 }
+            let d = c.data[i]
+            let v = mixed(blend, s, d)
+            c.data[i] = (if k == 255 { v } else { looks.pixels.between(d, v, k + (k >> 7)) }) | full_cover
+        }
+    }
+}
+
+const WAYS: [looks.blend.Blend; 16] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .SoftLight, .HardLight, .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity]
+
+/// `s` put on `d` by the number of `blends` in flat.js; both multiplied.
+@overflow(wrap)
+fn mixed(blend: u32, s: u32, d: u32) -> u32 {
+    let (a, b) = (s >> 24, d >> 24)
+    match blend {
+        0 => looks.pixels.over(d, s)
+        16 => 0
+        17 => s
+        18 => looks.pixels.fade(s, b)
+        19 => looks.pixels.fade(s, 255 - b)
+        20 => both_of(looks.pixels.fade(s, b), looks.pixels.fade(d, 255 - a))
+        21 => looks.pixels.over(s, d)
+        22 => looks.pixels.fade(d, a)
+        23 => looks.pixels.fade(d, 255 - a)
+        24 => both_of(looks.pixels.fade(d, a), looks.pixels.fade(s, 255 - b))
+        25 => both_of(looks.pixels.fade(s, 255 - b), looks.pixels.fade(d, 255 - a))
+        26 | 27 => looks.blend.mix(.Plus, d, s)
+        _ => looks.blend.mix(WAYS[blend.to_u64()], d, s)
+    }
+}
+/// Two parts of one point. Rounding can make them one too many.
+fn both_of(a: u32, b: u32) -> u32 { looks.blend.mix(.Plus, a, b) | (if a >> 24 == 0 { b } else { 0 }) }
+
+// ---- Points and colours
+
+/// Multiplied with its cover, and back.
+fn full(p: u32) -> u32 { looks.pixels.fade(p | 0xff000000, p >> 24) }
+fn bare(p: u32) -> u32 {
+    let a = p >> 24
+    if a == 255 { return p }
+    if a == 0 { return 0 }
+    std.num.min(((p & 255) * 255 + a / 2) / a, 255) | std.num.min((((p >> 8) & 255) * 255 + a / 2) / a, 255) << 8 | std.num.min((((p >> 16) & 255) * 255 + a / 2) / a, 255) << 16 | a << 24
+}
+
+fn to_light(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+fn from_light(x: f32) -> f32 { let x = std.f32.clamp(x, 0.0, 1.0); if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+/// Colours of sRGB as those of display-p3, or back.
+fn other_space(c: [f32; 3], wide: bool) -> [f32; 3] {
+    let (r, g, b) = (to_light(c[0]), to_light(c[1]), to_light(c[2]))
+    if wide { [from_light(0.8224621 * r + 0.177538 * g), from_light(0.0331941 * r + 0.9668058 * g), from_light(0.0170827 * r + 0.0723974 * g + 0.9105199 * b)] }
+    else { [from_light(1.2249401 * r - 0.2249401 * g), from_light(-0.0420569 * r + 1.0420569 * g), from_light(-0.0196375 * r - 0.078636 * g + 1.0982735 * b)] }
+}
+fn recolored(p: u32, wide: bool) -> u32 {
+    let x = other_space([(p & 255).to_f32() / 255.0, ((p >> 8) & 255).to_f32() / 255.0, ((p >> 16) & 255).to_f32() / 255.0], wide)
+    whole(x[0]).to_u32() | whole(x[1]).to_u32() << 8 | whole(x[2]).to_u32() << 16 | (p & 0xff000000)
+}
+/// The same for RGBA bytes that are not multiplied. What is left of four bytes stays.
+pub fn recolor(data: [u8], wide: bool) -> Vec<u8> {
+    let out = data.to_vec()
+    let i: u64 = 0
+    while i + 4 <= out.len() {
+        let p = recolored(out[i].to_u32() | out[i + 1].to_u32() << 8 | out[i + 2].to_u32() << 16, wide)
+        out[i] = p.to_u8()
+        out[i + 1] = (p >> 8).to_u8()
+        out[i + 2] = (p >> 16).to_u8()
+        i += 4
+    }
+    out
+}

@@ -54,6 +54,7 @@ can take the same list later.
 - Colours are blended in the numbers of sRGB, as CSS asks.
 - Letters and pictures get a number (`keep_mask`, `keep_picture`) and stay when the list is emptied, so a second
   picture of the same page needs only the marks.
+- `Brush.go_on` paints a list on top of points that are there; `Brush.draw` and `band` fill the ground first.
 - Finished points from elsewhere (canvas, WebGL, WebGPU) come in by `Pixels.from_bytes(w, h, bytes, false)`.
 - A mask is a group with the mode `.Keep` inside the group that it masks.
 - For a long page: `l.finish()`, `b.start()`, then `b.band(...)` for each 64 rows, and each band to

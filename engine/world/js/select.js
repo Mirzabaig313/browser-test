@@ -22,11 +22,13 @@ const select = (text, top, first) => {
   if (kept !== undefined && (first || kept.all)) return first ? kept[0] ?? null : kept.slice();
   const out = [], list = s.list, scope = top.o$t === 1 ? top : top.o$t === 11 && top.o$host ? top.o$host : top.o$t === 9 ? top.documentElement : null;
   // Blood names those that can fit. Of a page with old rules it does not know enough: there capitals in ids and classes do not matter.
-  const t = numberOf(top), key = docOf(top).o$quirks ? s.wide : s.key;
+  const quirks = docOf(top).o$quirks, t = numberOf(top), key = quirks ? s.wide : s.key, exact = s.exact && !quirks;
   walk: for (let from = 0, most = first ? 4 : 4000000; ; most = 4000000) {
     const l = native.tFind(t, key, most, from);
     for (let j = 0; j < l.length; j++) {
-      const n = nodeAt(l[j]);
+      // One that no script has had yet is known to Blood as it is: it need not be tested again.
+      const sure = exact && objects[l[j]] === undefined, n = nodeAt(l[j]);
+      if (sure && (list[0].name === null || n.o$q === list[0].name)) { out.push(n); if (first) break walk; continue; }
       for (let i = 0; i < list.length; i++) {
         const c = list[i]; if (c.name !== null && n.o$q !== c.name) continue;
         if (c.element === null && matchComplex(c, c.parts.length - 1, n, scope)) { out.push(n); if (first) break walk; break; }
@@ -54,6 +56,9 @@ class Selector {
     if (this.list.length === 1 && this.list[0].parts.length === 1 && this.list[0].parts[0].onlyId) this.id = this.list[0].parts[0].onlyId;
     this.s = '';
     const keyOf = (c, quirks) => { const p = c.parts.at(-1), k = quirks ? [p.name ?? '', '', '', '', p.has ?? ''] : [p.name ?? '', '', p.id ?? '', p.cls ?? '', p.has ?? '']; return k.every(isPlainKey) ? k.join('\x01') : ANY; };
+    // Only a name, an id and a class: all that `tFind` looks at.
+    const p = this.list.length === 1 && this.list[0].parts.length === 1 && !this.list[0].element ? this.list[0].parts[0] : null;
+    this.exact = p !== null && p.tests.length > 0 && p.tests.length === (p.name !== null) + (p.id !== null) + (p.cls !== null) && keyOf(this.list[0], false) !== ANY;
     this.key = this.list.map((c) => keyOf(c, false)).join('\n'); this.wide = this.list.map((c) => keyOf(c, true)).join('\n');
   }
   test(e, scope) { for (const c of this.list) if (c.element === null && matchComplex(c, c.parts.length - 1, e, scope)) return true; return false; }

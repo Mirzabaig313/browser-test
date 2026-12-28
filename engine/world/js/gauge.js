@@ -121,37 +121,44 @@ const enterFrame = (d) => {
 /** Rules for another window were left out when its sheets were read. */
 const readAgain = (p) => { native.gFace(p.root); for (const x of p.sheets.values()) for (const n of x.numbers) native.gDrop(n); p.sheets.clear(); p.styles = -1; };
 /** Brings one document up to date; those around it are. */
-const layPage = (p) => {
+const layPage = (p, look) => {
   if (p.box) {
     native.gAsk(0, numberOf(p.box.e), 0, 0); const [w, h, x, y, other] = native.gFit(p.root); if (w === undefined || !gauge.pages.get(p.box.e.o$d)?.size) { p.size = null; return; }
     p.size = [w, h]; p.at = [x, y];
     if (other) readAgain(p);
   } else { p.size = win.size(); if (native.gWindow(...p.size, win.scale, win.dark, win.touch, win.still, win.media === 'print')) readAgain(p); }
   if (p.styles !== tally.style) measureSheets(p);
+  if (look) return;
   const top = p.doc.documentElement; if (top) { native.gAsk(0, numberOf(top), 0, 0); if (learnSizes(p)) native.gAsk(0, numberOf(top), 0, 0); }
 };
 /** True when sizes in this document can be asked for, and it is laid out as it is now. The world of the page does it for those of frames. */
-const layNow = (d) => {
+const layNow = (d, look) => {
   if (noGauge || (d !== document && !d.o$box)) return false;
   if (gauge !== null && gauge.at === tally.version && gauge.styles === tally.style && gauge.pages.has(d)) return true;
+  // Only how things look is asked: that needs no places. Frames are as large as their place, so with them all is worked out.
+  look = look && gauge !== null && gauge.pages.size === 1 && d === document;
+  const follow = gauge === null || gauge.seen !== tally.version || gauge.seenStyles !== tally.style || !gauge.pages.has(d); if (look && !follow) return true;
   const begun = native.now(), waited = sheetWait; if (tally.policed) shutStyles();
   if (gauge === null) {
     if (!document.o$view || !document.documentElement || native.tCount() > GAUGE_NODES) return false;
     native.gBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''), ...win.size());
-    const p = pageOf(document, 1); setGauge({ dirty: new Set(), hosts: new Set(), pages: new Map([[document, p]]), count: 0, at: -1, styles: -1 }); tally.dirty = gauge.dirty;
+    const p = pageOf(document, 1); setGauge({ dirty: new Set(), hosts: new Set(), pages: new Map([[document, p]]), count: 0, at: -1, styles: -1, seen: -1, seenStyles: -1 }); tally.dirty = gauge.dirty;
     lendTree(p, 1);
-  } else {
+  } else if (follow) {
     leaveFrames(); for (const i of gauge.dirty) lendNode(i, false);
     for (const i of gauge.hosts) { const n = objects[i], s = n?.o$x?.shadow, p = s && gauge.pages.get(n.o$d); if (p) joinTree(p, n, s); }
   }
   gauge.dirty.clear(); gauge.hosts.clear(); const known = d === document || enterFrame(d);
-  native.gFollow(); for (const p of gauge.pages.values()) layPage(p);
+  if (follow) native.gFollow(); for (const p of gauge.pages.values()) layPage(p, look);
+  gauge.seen = tally.version; gauge.seenStyles = tally.style; if (look) { gaugeWork += native.now() - begun - (waited - sheetWait); return true; }
   if (movedOnes.size) for (const e of movedOnes) if (e.o$c) placeAgain(e); else movedOnes.delete(e);
   gauge.at = tally.version; gauge.styles = tally.style; gaugeWork += native.now() - begun - (waited - sheetWait);
   if (gaugeWork > GAUGE_WORK) { log('sizes', `this page asks too often how large something is: after ${Math.round(gaugeWork)} ms of work the answers are guessed`); noGauge = true; endGauge(); return false; }
   return known;
 };
-const isMeasured = (d = document) => kin ? kin.layNow(d) : layNow(d);
+const isMeasured = (d = document, look = false) => kin ? kin.layNow(d, look) : layNow(d, look);
+/** What does not depend on where things are. */
+const ONLY_LOOK = /^(display|visibility|position|float|clear|opacity|color|z-index|cursor|pointer-events|content|white-space|direction|overflow(-[xy])?|(font|text|background|border|transition|animation|outline)(-.*)?|--.*)$/;
 /** `what` of an element, see `Gauge.ask`; or what was said last when nothing can be worked out any more. */
 const sizeAsked = (what, e) => {
   const now = isMeasured(e.o$d); let a = lastSaid.get(e); if (!now) return a?.[what]; if (!gauge.pages.get(e.o$d).size) return [];
@@ -188,8 +195,21 @@ const resized = (e) => {
 const hasFiles = (d) => sheetsOf(d).o$list().some((s) => s.o$owner && is(s.o$owner, 'link') && !s.o$off && s.o$file === undefined && (!s.o$media?.o$t || matchesMedia(s.o$media.o$t)));
 /** A property for `getComputedStyle`. A size starts the work, and so does any other when the page has sheets in files; else they come from there only when it runs already. */
 const styleNow = (e, k) => {
-  if (isLaid(e) && (k === 'width' || k === 'height' || gauge !== null || hasFiles(e.o$d)) && isMeasured(e.o$d)) { const s = native.gStyle(numberOf(e), 0, k); if (s !== undefined) return s; }
-  return computed(e, k);
+  const ask = () => { if (!isMeasured(e.o$d, ONLY_LOOK.test(k))) return undefined; return native.gStyle(numberOf(e), 0, k); };
+  if (!isLaid(e)) return computed(e, k);
+  if (k === 'width' || k === 'height' || gauge !== null || hasFiles(e.o$d)) return ask() ?? computed(e, k);
+  const v = computed(e, k); return isUnsure(e, k, v) ? ask() ?? v : v;
+};
+/** Names of which one says several: `background` says `background-color`. */
+const wholeOf = (k) => { const m = /^(background|margin|padding|border|font|overflow|outline|flex|grid|list-style|text-decoration|transition|animation|columns?|inset)-/.exec(k); return m && m[1]; };
+const FULL_COLOR = /^(rgb\(\d+, \d+, \d+\)|rgba\(\d+, \d+, \d+, [\d.]+\))$/;
+/** `computed` takes no short forms apart and knows few ways to write a colour. Where that matters, the engine that lays out is asked. */
+const isUnsure = (e, k, v) => {
+  if (/color$/.test(k) && v && !FULL_COLOR.test(v)) return true;
+  const w = wholeOf(k); if (!w) return false;
+  if (w === 'border') { const p = k.split('-'); return !!(saidOf(e, 'border') || saidOf(e, `border-${p[1]}`) || saidOf(e, `border-${p.at(-1)}`)); }
+  if (w === 'font') { for (let n = e; n && n.o$t === 1; n = n.o$p) if (saidOf(n, 'font')) return true; return false; }
+  return !!saidOf(e, w);
 };
 /** The element at a point, as `root` may see it: of a shadow tree inside only the host. */
 const elementAt = (x, y, root) => {

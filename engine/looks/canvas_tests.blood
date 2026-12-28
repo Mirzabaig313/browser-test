@@ -1,0 +1,315 @@
+/// The 2D canvas against points worked out by hand, and against lists that no script of ours would send.
+namespace looks.canvas_tests
+
+fn bits(x: f32) -> u32 { std.f32.to_bits(x) }
+fn floats(mut w: Vec<u32>, v: [f32]) { for x in v { w.push(bits(x)) } }
+fn paint(mut w: Vec<u32>, r: f32, g: f32, b: f32, a: f32) { w.push(12); w.push(0); w.push(0); floats(mut w, [r, g, b, a]) }
+fn rect(mut w: Vec<u32>, kind: u32, x: f32, y: f32, wide: f32, high: f32) { w.push(14); w.push(kind); floats(mut w, [x, y, wide, high]) }
+fn board() -> looks.lay.Board needs { looks.letters.Letters } { looks.lay.Board.new() }
+fn make(mut o: looks.lay.Board, w: u64, h: u64) -> u32 { match o.open(w, h, 1) { .Ok(n) => n, .Err(_) => 0 } }
+fn send(mut o: looks.lay.Board, n: u32, w: Vec<u32>, texts: Vec<Vec<u8>>) needs { looks.letters.Letters } { assert o.run(n, w.clone(), texts.clone()) is .Ok(_) }
+fn dot(mut o: looks.lay.Board, n: u32, x: i32, y: i32) -> [u32; 4] needs { looks.letters.Letters } {
+    match o.points(n, x, y, 1, 1) { .Ok(b) => [b[0].to_u32(), b[1].to_u32(), b[2].to_u32(), b[3].to_u32()], .Err(_) => [999, 999, 999, 999] }
+}
+fn near(a: [u32; 4], b: [u32; 4], by: u32) -> bool { for i in 0u64..4 { if (if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }) > by { return false } }; true }
+
+test "boxes, colours, and what was there stays" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 20, 10)
+        let w: Vec<u32> = []
+        paint(mut w, 1.0, 0.0, 0.0, 1.0)
+        rect(mut w, 0, 0.0, 0.0, 10.0, 10.0)
+        send(mut o, n, w, [])
+        assert dot(mut o, n, 5, 5) == [255, 0, 0, 255]
+        assert dot(mut o, n, 15, 5) == [0, 0, 0, 0]
+        assert dot(mut o, n, -1, 5) == [0, 0, 0, 0]
+        // Painted later, on top of it, half covering.
+        let w: Vec<u32> = []
+        paint(mut w, 0.0, 0.0, 1.0, 0.5)
+        rect(mut w, 0, 5.0, 0.0, 10.0, 10.0)
+        rect(mut w, 2, 0.0, 0.0, 2.0, 2.0)
+        send(mut o, n, w, [])
+        assert near(dot(mut o, n, 7, 5), [127, 0, 128, 255], 1)
+        assert near(dot(mut o, n, 12, 5), [0, 0, 255, 128], 1)
+        assert dot(mut o, n, 1, 1) == [0, 0, 0, 0]
+        assert dot(mut o, n, 2, 2) == [255, 0, 0, 255]
+    }
+}
+
+test "what is made empty later is not painted, but counts for what follows" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 20, 10)
+        let w: Vec<u32> = []
+        paint(mut w, 1.0, 0.0, 0.0, 1.0)
+        rect(mut w, 0, 0.0, 0.0, 20.0, 10.0)
+        rect(mut w, 2, 0.0, 0.0, 20.0, 10.0)
+        rect(mut w, 0, 0.0, 0.0, 5.0, 10.0)
+        send(mut o, n, w, [])
+        let w: Vec<u32> = []
+        rect(mut w, 0, 10.0, 0.0, 5.0, 10.0)
+        send(mut o, n, w, [])
+        assert dot(mut o, n, 2, 5) == [255, 0, 0, 255]
+        assert dot(mut o, n, 7, 5) == [0, 0, 0, 0]
+        assert dot(mut o, n, 12, 5) == [255, 0, 0, 255]
+    }
+}
+
+test "save, clip and restore" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 20, 20)
+        // Save, clip to a box from 5 to 10, fill all, restore, fill a point elsewhere.
+        let w: Vec<u32> = [6, 5, 0, 1, 13, 0]
+        floats(mut w, [5.0, 5.0])
+        for p in [(10.0f32, 5.0f32), (10.0, 10.0), (5.0, 10.0)] { w.push(1); floats(mut w, [p.0, p.1]) }
+        w.push(4)
+        paint(mut w, 0.0, 1.0, 0.0, 1.0)
+        rect(mut w, 0, 0.0, 0.0, 20.0, 20.0)
+        w.push(7)
+        rect(mut w, 0, 15.0, 15.0, 1.0, 1.0)
+        send(mut o, n, w, [])
+        assert dot(mut o, n, 7, 7) == [0, 255, 0, 255]
+        assert dot(mut o, n, 11, 7) == [0, 0, 0, 0]
+        // The colour of before `save` is black.
+        assert dot(mut o, n, 15, 15) == [0, 0, 0, 255]
+    }
+}
+
+test "ways of mixing" {
+    provide { looks.letters.Letters } {
+        // Blue on the right half of red on the left half: what is at the left only, in both, and at the right only.
+        let wants: [(u32, [u32; 4], [u32; 4], [u32; 4]); 9] = [
+            (17, [0, 0, 0, 0], [0, 0, 255, 255], [0, 0, 255, 255]), (18, [0, 0, 0, 0], [0, 0, 255, 255], [0, 0, 0, 0]), (19, [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 255, 255])
+            (20, [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]), (21, [255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255]), (22, [0, 0, 0, 0], [255, 0, 0, 255], [0, 0, 0, 0])
+            (23, [255, 0, 0, 255], [0, 0, 0, 0], [0, 0, 0, 0]), (25, [255, 0, 0, 255], [0, 0, 0, 0], [0, 0, 255, 255]), (27, [255, 0, 0, 255], [255, 0, 255, 255], [0, 0, 255, 255])
+        ]
+        for x in wants {
+            let o = board()
+            let n = make(mut o, 30, 4)
+            let w: Vec<u32> = []
+            paint(mut w, 1.0, 0.0, 0.0, 1.0)
+            rect(mut w, 0, 0.0, 0.0, 20.0, 4.0)
+            w.push(9)
+            w.push(x.0)
+            paint(mut w, 0.0, 0.0, 1.0, 1.0)
+            rect(mut w, 0, 10.0, 0.0, 20.0, 4.0)
+            send(mut o, n, w, [])
+            assert dot(mut o, n, 5, 2) == x.1
+            assert dot(mut o, n, 15, 2) == x.2
+            assert dot(mut o, n, 25, 2) == x.3
+        }
+    }
+}
+
+test "a gradient along a line, and between circles" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 100, 10)
+        let w: Vec<u32> = [12, 0, 1]
+        floats(mut w, [0.0, 0.0, 100.0, 0.0])
+        w.push(2)
+        floats(mut w, [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0])
+        rect(mut w, 0, 0.0, 0.0, 100.0, 10.0)
+        send(mut o, n, w, [])
+        assert near(dot(mut o, n, 50, 5), [126, 0, 129, 255], 2)
+        let w: Vec<u32> = [12, 0, 2]
+        floats(mut w, [20.0, 5.0, 2.0, 80.0, 5.0, 2.0])
+        w.push(2)
+        floats(mut w, [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0])
+        rect(mut w, 2, 0.0, 0.0, 100.0, 10.0)
+        rect(mut w, 0, 0.0, 0.0, 100.0, 10.0)
+        send(mut o, n, w, [])
+        // Both circles are the same size: a bar between them, and nothing above it.
+        assert dot(mut o, n, 50, 0) == [0, 0, 0, 0]
+        // The furthest circle that still touches this point has its middle 1.94 to the right of it: 0.54 of the way.
+        assert near(dot(mut o, n, 50, 5), [0, 117, 138, 255], 2)
+    }
+}
+
+test "a shadow lies beside its box" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 40, 20)
+        let w: Vec<u32> = [10]
+        floats(mut w, [0.0, 1.0, 0.0, 1.0, 20.0, 0.0, 0.0])
+        paint(mut w, 1.0, 0.0, 0.0, 1.0)
+        rect(mut w, 0, 5.0, 5.0, 10.0, 10.0)
+        // This one lies outside of the canvas; only its shadow is seen.
+        rect(mut w, 0, -20.0, 0.0, 3.0, 3.0)
+        send(mut o, n, w, [])
+        assert dot(mut o, n, 10, 10) == [255, 0, 0, 255]
+        assert dot(mut o, n, 30, 10) == [0, 255, 0, 255]
+        assert dot(mut o, n, 20, 10) == [0, 0, 0, 0]
+        assert dot(mut o, n, 1, 1) == [0, 255, 0, 255]
+    }
+}
+
+test "pictures: whole, larger and sharp, and gone before they are painted" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 20, 10)
+        let p = match o.picture(2, 1, [255, 0, 0, 255, 0, 0, 255, 128], false, false) { .Ok(p) => p, .Err(_) => 0 }
+        let w: Vec<u32> = [13, p, 0]
+        floats(mut w, [0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 20.0, 10.0])
+        send(mut o, n, w, [])
+        o.free_picture(p)
+        assert o.run(n, w.clone(), []) is .Err(_)
+        assert dot(mut o, n, 9, 5) == [255, 0, 0, 255]
+        assert near(dot(mut o, n, 10, 5), [0, 0, 255, 128], 1)
+    }
+}
+
+test "a line, and whether points lie on it" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 20, 20)
+        let w: Vec<u32> = [11, bits(4.0), 0, 0, bits(10.0), bits(0.0), 0]
+        let path: Vec<u32> = [6, 0]
+        floats(mut path, [2.0, 10.0])
+        path.push(1)
+        floats(mut path, [18.0, 10.0])
+        w.push(3)
+        w.push(0)
+        w.push(1)
+        for v in path { w.push(v) }
+        send(mut o, n, w, [])
+        assert dot(mut o, n, 10, 8) == [0, 0, 0, 255]
+        assert dot(mut o, n, 10, 7) == [0, 0, 0, 0]
+        assert dot(mut o, n, 1, 10) == [0, 0, 0, 0]
+        for x in [(11.5f32, true), (12.5, false)] {
+            let w: Vec<u32> = [4, 2, 1, bits(10.0), bits(x.0)]
+            for v in path { w.push(v) }
+            send(mut o, n, w, [])
+            assert o.was_hit(n) == x.1
+        }
+    }
+}
+
+test "whether points lie in a circle" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 40, 40)
+        // All the way round, so that its end lies on its beginning.
+        let path: Vec<u32> = []
+        for i in 0u32..=32 {
+            let a = (i % 32).to_f32() * 0.19634954
+            path.push(if i == 0 { 0 } else { 1 })
+            floats(mut path, [20.0 + 15.0 * std.f32.cos(a), 20.0 + 15.0 * std.f32.sin(a)])
+        }
+        for x in [(20.0f32, 20.0f32, true), (3.0, 3.0, false), (35.0, 20.0, true), (36.0, 20.0, false)] {
+            let w: Vec<u32> = [4, 0, 1, bits(x.0), bits(x.1), path.len().to_u32()]
+            for v in path { w.push(v) }
+            send(mut o, n, w, [])
+            assert o.was_hit(n) == x.2
+        }
+    }
+}
+
+test "a thousand canvases, one after the other" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        for i in 0u64..1000 {
+            let n = make(mut o, 100, 100)
+            let w: Vec<u32> = []
+            paint(mut w, 1.0, 0.0, 0.0, 1.0)
+            rect(mut w, 0, 0.0, 0.0, 9.0, 9.0)
+            send(mut o, n, w, [])
+            assert dot(mut o, n, 1, 1) == [255, 0, 0, 255]
+            let _ = o.grown()
+            // Twenty at a time are there.
+            if i >= 20 { o.close(n - 20) }
+        }
+    }
+}
+
+test "points come back as they were put" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 4, 4)
+        assert o.put_points(n, [10, 20, 30, 255, 200, 100, 50, 128, 1, 2, 3, 0, 9, 9, 9, 255], 2, 2, 1, 1, [0, 0, 2, 2]) is .Ok(_)
+        assert dot(mut o, n, 1, 1) == [10, 20, 30, 255]
+        assert near(dot(mut o, n, 2, 1), [200, 100, 50, 128], 1)
+        assert dot(mut o, n, 1, 2) == [0, 0, 0, 0]
+        assert o.put_points(n, [1, 2, 3], 1, 1, 0, 0, [0, 0, 1, 1]) is .Err(_)
+    }
+}
+
+test "fonts are read as CSS does" {
+    let wants: [(str, str); 10] = [
+        ("bold 12px Arial", "bold 12px Arial"), ("  italic  700 1.5em/2 'Open Sans' , serif", "italic bold 15px \"Open Sans\", serif"), ("10PT Sans-Serif", "13.3333px sans-serif"), ("small-caps 300 20px a, b", "small-caps 300 20px a, b")
+        ("12 Arial", ""), ("12px", ""), ("bold bold 12px a", ""), ("12px a,", ""), ("-1px a", ""), ("", "")
+    ]
+    for x in wants {
+        let got = match looks.lay.font_check(std.bytes.of_str(x.0), 10.0) { .Some(f) => f.0, .None => [] }
+        assert looks.atoms.equal(got.view_of(), std.bytes.of_str(x.1))
+    }
+}
+
+test "letters are painted and measured" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 200, 40)
+        let w: Vec<u32> = [16, 0, bits(0.0), bits(0.0), 0, 1, 15, 0, 1]
+        floats(mut w, [10.0, 30.0, -1.0])
+        w.push(0)
+        w.push(3)
+        let texts: Vec<Vec<u8>> = [b"20px sans-serif".to_vec(), b"HHH".to_vec()]
+        send(mut o, n, w, texts)
+        let m = o.measure(n, b"HHH", 0, 3) ?? []
+        assert m.len() == 12
+        assert m[0] > 36.0 && m[0] < 48.0
+        // Capitals stand on their line and are about seven tenths of the size.
+        assert m[5] > 12.0 && m[5] < 16.0
+        assert m[6] > -0.5 && m[6] < 0.5
+        let all = match o.points(n, 0, 0, 200, 40) { .Ok(b) => b, .Err(_) => [] }
+        let (inside, outside) = (0u64, 0u64)
+        for i in 0u64..8000 { if all[i * 4 + 3] > 100 { let (x, y) = (i % 200, i / 200); if x >= 10 && x < 58 && y >= 14 && y < 31 { inside += 1 } else { outside += 1 } } }
+        assert inside > 100
+        assert outside == 0
+    }
+}
+
+test "lists that are wrong are refused, wild ones do no harm" {
+    provide { looks.letters.Letters } {
+        let o = board()
+        let n = make(mut o, 30, 30)
+        for w in [[1u32, 2, 3], [2, 0, 0], [99, 0, 0], [12, 0, 9], [15, 0, 5], [13, 77, 0], [11, 0, 0]] { assert o.run(n, w.to_vec(), []) is .Err(_) }
+        let d = looks.anything.Dice { state: 77 }
+        let odd: [u32; 10] = [0, bits(1.0), bits(-5.0), bits(1.0e30), 0x7FC00000, 0xFF800000, bits(20.0), bits(0.00001), bits(400.0), bits(-1.0e7)]
+        let kinds: [u32; 16] = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 17, 14, 14, 3]
+        let heads: [u64; 4] = [4, 4, 6, 3]
+        for round in 0u64..400 {
+            let w: Vec<u32> = []
+            for _ in 0u64..d.pick(30) {
+                let what = kinds[d.pick(16)]
+                w.push(what)
+                let count: u64 = match what { 1 => 6, 8 => 1, 10 => 7, _ => 0 }
+                for _ in 0u64..count { w.push(odd[d.pick(10)]) }
+                match what {
+                    2 | 3 | 5 => {
+                        let k = d.pick(6)
+                        w.push(d.pick(2).to_u32())
+                        w.push(d.pick(2).to_u32())
+                        w.push((k * 7).to_u32())
+                        for _ in 0u64..k { w.push(3); for _ in 0u64..6 { w.push(odd[d.pick(10)]) } }
+                    }
+                    9 => w.push(d.pick(28).to_u32())
+                    11 => { w.push(odd[d.pick(10)]); w.push(d.pick(4).to_u32()); w.push(d.pick(4).to_u32()); w.push(odd[d.pick(10)]); w.push(odd[d.pick(10)]); w.push(2); w.push(odd[d.pick(10)]); w.push(odd[d.pick(10)]) }
+                    12 => {
+                        let (kind, stops) = (d.pick(4), d.pick(4))
+                        w.push(d.pick(2).to_u32())
+                        w.push(kind.to_u32())
+                        for _ in 0u64..heads[kind] { w.push(odd[d.pick(10)]) }
+                        if kind > 0 { w.push(stops.to_u32()); for _ in 0u64..stops * 5 { w.push(odd[d.pick(10)]) } }
+                    }
+                    14 => { w.push(d.pick(3).to_u32()); for _ in 0u64..4 { w.push(odd[d.pick(10)]) } }
+                    _ => {}
+                }
+            }
+            send(mut o, n, w, [])
+            if round % 3 == 0 { assert o.points(n, -3, -3, 36, 36) is .Ok(_) }
+        }
+    }
+}

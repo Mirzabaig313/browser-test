@@ -76,6 +76,25 @@ test "a shadow tree has its own rules" {
     }
 }
 
+test "a style is right after each change, also when only what is inside changed" {
+    provide { looks.letters.Letters } {
+        let m = small(".a{color:red}.b .c{color:lime}.b{display:flex}div:empty{color:blue}")
+        let box = put(mut m.p, m.body, "div", "", "")
+        assert say(mut m.p, box, "color") == "rgb(0, 0, 255)"
+        let inner = put(mut m.p, box, "div", "c", "")
+        // One came into it: it is not empty any more.
+        assert say(mut m.p, box, "color") == "rgb(0, 0, 0)"
+        assert say(mut m.p, inner, "color") == "rgb(0, 0, 255)"
+        let low = put(mut m.p, inner, "p", "", "")
+        assert say(mut m.p, box, "display") == "block"
+        assert say(mut m.p, m.body, "display") == "block"
+        m.p.t.set_attr(box, "class", "b")
+        m.p.renew_all()
+        assert say(mut m.p, box, "display") == "flex"
+        assert say(mut m.p, low, "color") == "rgb(0, 255, 0)"
+    }
+}
+
 test "states" {
     provide { looks.letters.Letters } {
         let m = small("p{height:1px;margin:0}p:hover{height:2px}div:focus-within p{width:9px}p:checked{height:4px}a:active+p{height:8px}")

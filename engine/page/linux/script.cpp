@@ -533,6 +533,13 @@ void owl_script_limit(JSContextGroupRef group, double after, JSShouldTerminateCa
         pthread_cond_signal(&clockWake);
     pthread_mutex_unlock(&clockLock);
 }
+/// So many bytes came that belong to objects of scripts, but lie outside of the engine's memory.
+void owl_script_more(JSContextRef context, uint64_t bytes)
+{
+    VM& vm = toJS(context)->vm();
+    JSLockHolder lock(vm);
+    vm.heap.deprecatedReportExtraMemory(bytes);
+}
 void owl_script_collect(JSContextRef context)
 {
     VM& vm = toJS(context)->vm();

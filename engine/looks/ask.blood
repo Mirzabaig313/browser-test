@@ -532,9 +532,24 @@ fn put_shown(text: [u8], t: looks.css.Text, mut w: Words, mut out: Vec<u8>) {
 
 // Styles as text.
 
+/// Nothing that waits to be styled again can change this element: neither it nor anything around it is marked. Scripts ask for the style of a box
+/// after each change of what is in it.
+fn Page.is_settled(p: Page, n: u32) -> bool {
+    if p.stale || p.t.has_shades() || n == 0 || !p.t.is_element(n) || p.s.look_of(n) == 0 { return false }
+    let c = n
+    let left = p.t.steps()
+    while c != 0 {
+        left -= 1
+        if p.t.node(c).marks & (looks.tree.MARK_SELF | looks.tree.MARK_BELOW) != 0 { return false }
+        c = p.t.shown_up(c)
+    }
+    true
+}
+
 /// The value of a property as `getComputedStyle` gives it. `part`: 0 the element, 1 `::before`, 2 `::after`, 3 `::marker`. False: there is no such property, or its value has no text here yet.
 pub fn Page.style_text(mut p: Page, n: u32, part: u8, property: [u8], mut out: str) -> bool needs { looks.letters.Letters } {
-    p.style_again()
+    // Rules that ask how large something around is need the places too.
+    if p.s.sheets.asks.len() > 0 { p.refresh() } else if !p.is_settled(n) { p.style_again() }
     if n == 0 || !p.t.is_element(n) || p.t.document_of(n) != p.s.top { return false }
     // Elements below one that is not shown have a style as well.
     let look = p.s.any_look(mut p.t, mut p.f, n)

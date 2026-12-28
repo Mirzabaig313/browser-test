@@ -320,7 +320,7 @@ pub fn too_long(h: owl.world.state.Home, now: u64) -> bool needs { Threads, std.
 /// The life of a thread: for each worker a world is made, reads letters and does what is due, until it has to end.
 @c_fn("owl_world_crew")
 pub fn live(b: u64) -> u64 {
-    provide { Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, owl.world.frame.Sys, std.Unsafe } {
+    provide { looks.letters.Letters, owl.world.far.Inside, Threads, owl.world.card.Line, owl.world.stage.Load, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.natives.Hash, owl.world.page.Watch, owl.world.frame.Sys, std.Unsafe } {
         while true {
             let x = hold(b)
             if x.state != 1 { quiet(mut x); let_go(b, x); wait(b, -1); continue }
@@ -334,7 +334,7 @@ pub fn live(b: u64) -> u64 {
     }
     0
 }
-fn work(b: u64, x: Box) -> str needs { Threads, owl.world.card.Line, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+fn work(b: u64, x: Box) -> str needs { looks.letters.Letters, owl.world.far.Inside, Threads, owl.world.card.Line, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
     let pool = owl.world.modules.pool()
     let context = owl.world.modules.context()
     let c = owl.world.modules.context_of(context)
@@ -351,12 +351,13 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.card.Line, owl.world.p
     if std.os.target() is .Linux { owl.world.jsc.set(c, o, "line", owl.world.jsc.Js.flag(c, owl.world.frame.Sys.has_line())) }
     let n = owl.world.jsc.Js.object(c, .None, 0)
     owl.world.natives.give_some(c, n, h)
+    owl.world.natives.give_flat(c, n, h)
     let made = match own_code(c, context) { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
     let why = if made is .Bad(e) { owl.world.jsc.describe(c, e) } else { "" }
     if why.is_empty() { owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected")) }
     owl.world.modules.pool_end(pool)
     if why.is_empty() {
-        turns(h, b)
+        owl.world.far.hold_flat(h)
         why = match h.get().stopped { 1 => "long", 2 => "memory", _ => "" }
     }
     // What it had on the graphics card.
@@ -386,6 +387,18 @@ fn stop_full(h: owl.world.state.Home) needs { std.Unsafe } {
     let s = h.get()
     s.stopped = 2
     h.put(s)
+}
+/// All turns of a worker: `f` and `own` are the closure of `far.hold_flat`.
+@c_fn("owl_world_crew_live")
+pub fn work_on(at: u64, f: u64, own: u64) {
+    provide { Threads, owl.world.card.Line, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
+        let h = owl.world.state.Home { at }
+        let s = h.get()
+        s.far = f
+        s.far_own = own
+        h.put(s)
+        turns(h, s.box)
+    }
 }
 fn turns(h: owl.world.state.Home, b: u64) needs { Threads, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
     let c = h.get().c

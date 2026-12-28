@@ -75,6 +75,12 @@ pub fn Brush.draw(mut b: Brush, mut l: looks.list.List, mut out: [u32], ground: 
 pub fn Brush.band(mut b: Brush, l: looks.list.List, y: u64, mut out: [u32], ground: looks.pixels.Color) -> Result<(), Error> {
     if l.w == 0 || out.len() % l.w != 0 || y > l.h || out.len() / l.w > l.h - y { return .Err(.Size) }
     std.slice.fill(mut out, ground.point())
+    b.go_on(l, y, mut out)
+}
+
+/// The same on top of what is there already: for a canvas that is painted a bit at a time.
+pub fn Brush.go_on(mut b: Brush, l: looks.list.List, y: u64, mut out: [u32]) -> Result<(), Error> {
+    if l.w == 0 || out.len() % l.w != 0 || y > l.h || out.len() / l.w > l.h - y { return .Err(.Size) }
     let area = looks.geom.IRect { x0: 0, y0: y.to_i32(), x1: l.w.to_i32(), y1: (y + out.len() / l.w).to_i32() }
     run(mut b, l, 0, l.ops.len(), area, mut out)
     if b.is_over { .Err(.TooMuch) } else { .Ok(()) }

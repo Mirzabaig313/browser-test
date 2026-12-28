@@ -171,6 +171,16 @@ JavaScriptCore ends everything on the stack, our own code too, and runs no `fina
 - Memory is only looked at every 50 ms and every 64 tasks: a page can go over its limit for a moment.
 - Nobody else has reviewed the native functions, and there was no fuzzing.
 
+## The 2D canvas on Linux
+
+- The scripts are those of the Mac (`../stage/js/flat.js`, `pictures.js`). What they write down as words is painted in Blood: `../looks/canvas.blood` (words,
+  paths, pictures), `canvas_mix.blood` (mixing, shadows, gradients), `canvas_text.blood` (fonts and lines), on the painter of the pages. `../page/flat.blood` is
+  the border; a page has one function of it, `fGet`, and the others only when it wants a canvas.
+- Words wait until somebody looks: a picture of the page, `getImageData`, `toDataURL`, `isPointInPath`. How letters are set is followed at once, for `measureText`.
+  What a later `clearRect` over the whole canvas makes empty is never painted. More than a million words, or 64 MB of pictures in them, are painted at once.
+- Every list is looked at as a whole before anything of it counts, and every number is held between +-10,000,000.
+- No canvas in 2D starts the process of the graphics card. Pictures for WebGL and WebGPU are sent there (`far.js`: `send`, `fetched`).
+
 ## Learned
 
 - What is made for JavaScript must lie on the stack or be protected. Strings in a `Vec` were collected and the process crashed much later in another place.

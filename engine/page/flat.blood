@@ -1,0 +1,158 @@
+/// What the scripts of a 2D canvas (`../stage/js/flat.js`, `pictures.js`) ask for, with the names and values of `../stage/src/natives.rs`. The canvas
+/// itself is `../looks/canvas.blood`. No function here runs a script.
+///
+/// A page has one of these functions, `fGet`; the others are made when a canvas is first wanted.
+namespace owl.world.flat
+
+pub const NAMES: [str; 22] = [
+    "flatOpen", "flatFree", "flatSize", "flatRun", "flatAsk", "flatGet", "flatPut", "flatSnap", "fontAdd", "fontRemove", "fontCheck",
+    "pictureRead", "pictureSize", "pictureRest", "pictureOf", "pictureCut", "pictureScale", "picturePoints", "colors", "pictureFile", "pictureFree", "pictureKind",
+]
+fn no(why: str) -> owl.world.jsc.Refused { owl.world.jsc.Refused { why: why.clone() } }
+fn good<T>(move r: Result<T, str>) -> T fails { owl.world.jsc.Refused } { match r { .Ok(x) => x, .Err(why) => fail no(why) } }
+fn some<T>(move r: Option<T>) -> T fails { owl.world.jsc.Refused } { let .Some(x) = r else { fail no("no such picture") }; x }
+
+/// A number of a script as a whole one, never outside of what it can be here.
+fn id(q: owl.world.jsc.Asked, i: u64) -> u32 needs { owl.world.jsc.Js, std.Unsafe } { let x = q.number(i); if x >= 0.0 && x < 4294967295.0 { x.to_u32() } else if x > 0.0 { 4294967295 } else { 0 } }
+fn int(q: owl.world.jsc.Asked, i: u64) -> i32 needs { owl.world.jsc.Js, std.Unsafe } { let x = q.number(i); if x > -1000000000.0 && x < 1000000000.0 { x.to_i32() } else if x > 0.0 { 1000000000 } else if x < 0.0 { -1000000000 } else { 0 } }
+fn bytes(q: owl.world.jsc.Asked, i: u64) -> Vec<u8> needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } { let r = q.room(i)?; r.part(0, r.len) }
+
+/// A list of texts and numbers in JSON, as our own scripts write it. Half letters become the sign for a wrong one.
+pub fn listed(j: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    let half: u32 = 0
+    while i < j.len {
+        let c = j[i]
+        i += 1
+        if (c >= '0' && c <= '9') || c == '-' {
+            let from = i - 1
+            while i < j.len && j[i] != ',' && j[i] != ']' { i += 1 }
+            out.push(j[from..i].to_vec())
+        }
+        if c != '"' { continue }
+        let s: Vec<u8> = []
+        while i < j.len && j[i] != '"' {
+            let c = j[i]
+            i += 1
+            if c != '\\' || i >= j.len { if half != 0 { owl.world.jsc.push_letter(mut s, 0xFFFD); half = 0 }; s.push(c); continue }
+            let e = j[i]
+            i += 1
+            if e != 'u' {
+                if half != 0 { owl.world.jsc.push_letter(mut s, 0xFFFD); half = 0 }
+                s.push(match e { 'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, _ => e })
+                continue
+            }
+            let v: u32 = 0
+            for _ in 0u64..4 {
+                if i >= j.len { break }
+                let h = j[i] | 32
+                v = v * 16 + if h >= 'a' && h <= 'f' { (h - 'a' + 10).to_u32() } else if j[i] >= '0' && j[i] <= '9' { (j[i] - '0').to_u32() } else { 0 }
+                i += 1
+            }
+            if half != 0 && v >= 0xDC00 && v < 0xE000 { owl.world.jsc.push_letter(mut s, 0x10000 + ((half - 0xD800) << 10) + (v - 0xDC00)); half = 0; continue }
+            if half != 0 { owl.world.jsc.push_letter(mut s, 0xFFFD); half = 0 }
+            if v >= 0xD800 && v < 0xDC00 { half = v } else { owl.world.jsc.push_letter(mut s, if v >= 0xDC00 && v < 0xE000 { 0xFFFD } else { v }) }
+        }
+        if half != 0 { owl.world.jsc.push_letter(mut s, 0xFFFD); half = 0 }
+        i += 1
+        out.push(move s)
+    }
+    out
+}
+fn count(s: [u8]) -> u32 { let n: u32 = 0; for c in s { if c >= '0' && c <= '9' && n < 1000000 { n = n * 10 + (c - '0').to_u32() } }; n }
+
+/// `op`: the number in `NAMES`. `b` is empty until a script wants something of this.
+pub fn answer(mut b: Vec<looks.lay.Board>, op: u64, q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { looks.letters.Letters, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    let c = q.c
+    // fontCheck(text, size of the element): JSON
+    if op == 10 {
+        let text = q.text(0)
+        let out: Vec<u8> = []
+        if looks.lay.font_check(text, q.number(1).to_f32()) is .Some((shown, size)) {
+            out.push_bytes(b"{\"text\":\"")
+            for x in shown { if x == '"' || x == '\\' { out.push('\\') }; if x >= 32 { out.push(x) } }
+            out.push_bytes(std.bytes.of_str("\",\"size\":$size}"))
+        } else { out.push_bytes(b"null") }
+        return owl.world.jsc.make_text(c, out)
+    }
+    // colors(bytes, into display-p3)
+    if op == 18 { let data = bytes(q, 0)?; return owl.world.jsc.make_buffer(c, looks.lay.recolor(data, q.flag(1))) }
+    if b.len() == 0 { b.push(looks.lay.Board.new()) }
+    let n: f64 = match op {
+        // flatOpen(width, height, 1 it can be seen through + 2 display-p3)
+        0 => good(b[0].open(id(q, 0).to_u64(), id(q, 1).to_u64(), id(q, 2)))?.to_f64()
+        1 => { b[0].close(id(q, 0)); 0.0 }
+        2 => { good(b[0].size(id(q, 0), id(q, 1).to_u64(), id(q, 2).to_u64()))?; 0.0 }
+        // flatRun(canvas, words, how many, texts as JSON)
+        3 => {
+            let r = q.room(1)?
+            let many = id(q, 2).to_u64()
+            if many * 4 > r.len { fail no("the list is shorter than it says") }
+            let words: Vec<u32> = Vec.filled(many, 0)
+            if many > 0 { let _ = owl.world.jsc.Js.take_words(mut words, r.at, many * 4) }
+            let texts = q.text(3)
+            good(b[0].run(id(q, 0), move words, listed(texts)))?
+            0.0
+        }
+        // flatAsk(canvas, 'hit' or 'measure', [text, side, base line] as JSON): JSON
+        4 => {
+            let what = q.text(1)
+            if looks.atoms.equal(what, b"hit") { return owl.world.jsc.make_text(c, std.bytes.of_str(if b[0].was_hit(id(q, 0)) { "true" } else { "false" })) }
+            let l = listed(q.text(2))
+            if l.len() < 3 { fail no("no text") }
+            let .Some(m) = b[0].measure(id(q, 0), l[0].view_of(), count(l[1].view_of()), count(l[2].view_of())) else { fail no("no such canvas") }
+            let out = "["
+            for i in 0..m.len() { if i > 0 { out.push(",") }; let x = m[i]; out.push("$x") }
+            out.push("]")
+            return owl.world.jsc.make_text(c, out)
+        }
+        5 => { let data = good(b[0].points(id(q, 0), int(q, 1), int(q, 2), id(q, 3).to_u64(), id(q, 4).to_u64()))?; return owl.world.jsc.make_buffer(c, data) }
+        // flatPut(canvas, bytes, their width and height, x, y, the part of them)
+        6 => { let data = bytes(q, 1)?; good(b[0].put_points(id(q, 0), data, id(q, 2).to_u64(), id(q, 3).to_u64(), int(q, 4), int(q, 5), [int(q, 6), int(q, 7), int(q, 8), int(q, 9)]))?; 0.0 }
+        7 => good(b[0].snap(id(q, 0)))?.to_f64()
+        // fontAdd(name, bytes, family, {italic, weight: [from, to]} as JSON)
+        8 => {
+            let (name, data, family, more) = (q.text(0), bytes(q, 1)?, q.text(2), q.text(3))
+            let w: Vec<u32> = []
+            let k: u64 = 0
+            while k < more.len() {
+                if !(more[k] >= '0' && more[k] <= '9') { k += 1; continue }
+                let from = k
+                while k < more.len() && more[k] >= '0' && more[k] <= '9' { k += 1 }
+                w.push(count(more.view_range(from, k)))
+            }
+            let italic = looks.atoms.equal(more.view_range(0, std.num.min(more.len(), 14u64)), b"{\"italic\":true")
+            let (from, to) = if w.len() >= 2 { (w[0].to_f32(), w[1].to_f32()) } else { (0.0f32, 0.0f32) }
+            good(b[0].add_font(name, family, italic, from, to, data))?
+            0.0
+        }
+        9 => { b[0].remove_font(q.text(0)); 0.0 }
+        11 => good(b[0].read(bytes(q, 0)?))?.to_f64()
+        12 => { let s = some(b[0].picture_size(id(q, 0)))?; s.0.to_f64() * 65536.0 + s.1.to_f64() }
+        13 => { b[0].rest_picture(id(q, 0)); 0.0 }
+        // pictureOf(bytes, from, length, width, height, multiplied, display-p3)
+        14 => {
+            let (r, from, len) = (q.room(0)?, id(q, 1).to_u64(), id(q, 2).to_u64())
+            if from + len > r.len { fail no("the part lies outside of the bytes") }
+            good(b[0].picture(id(q, 3).to_u64(), id(q, 4).to_u64(), r.part(from, from + len), q.flag(5), q.number(6) == 1.0))?.to_f64()
+        }
+        // pictureCut(picture, x, y, width, height, upside down, multiply)
+        15 => good(b[0].cut_picture(id(q, 0), int(q, 1).to_i64(), int(q, 2).to_i64(), id(q, 3).to_u64(), id(q, 4).to_u64(), q.flag(5), q.flag(6)))?.to_f64()
+        16 => good(b[0].scale_picture(id(q, 0), id(q, 1).to_u64(), id(q, 2).to_u64(), id(q, 3)))?.to_f64()
+        17 => { let p = some(b[0].picture_points(id(q, 0), q.flag(1)))?; return points(c, p) }
+        19 => { let f = good(b[0].file(id(q, 0), q.number(1).to_f32()))?; return owl.world.jsc.make_buffer(c, f) }
+        20 => { b[0].free_picture(id(q, 0)); 0.0 }
+        // 1: its points are multiplied, 2: display-p3
+        _ => some(b[0].picture_kind(id(q, 0)))?.to_f64()
+    }
+    // Points lie where the garbage collector does not see them. It is told, so that it looks in time for what nobody has any more.
+    if b[0].grown() is .Some(size) { owl.world.jsc.more(c, size) }
+    owl.world.jsc.Js.number(c, n)
+}
+fn points(c: owl.world.jsc.Ctx, p: Vec<u32>) -> owl.world.jsc.Val needs { owl.world.jsc.Js } {
+    let at = owl.world.jsc.Js.malloc(std.num.max(p.len() * 4, 1u64))
+    if at == 0 { return owl.world.jsc.Js.undefined(c) }
+    let _ = owl.world.jsc.Js.fill_words(at, p, p.len() * 4)
+    owl.world.jsc.give(c, at, p.len() * 4)
+}

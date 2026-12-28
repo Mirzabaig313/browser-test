@@ -49,6 +49,17 @@ web-platform-tests: the same results in `dom`, `encoding`, `custom-elements`, `s
 
 By random input, about 100,000 calls with the same numbers into both: decoding and encoding are the same. Addresses differ where the standard has been changed since (`xn--` names, paths that begin with `//` in `file:`), and `<?a b>` is a processing instruction here.
 
+## Our own JavaScript is compiled ahead (Linux)
+
+- `build.py` writes three texts: the world of a page, what a page has that draws, the world of a worker. `linux/cook.cpp` compiles them to bytecode while
+  building, and both, text and bytecode, become a part of the program that nobody can write to.
+- The bytecode is bound to the checksum of the JavaScriptCore archive (`OWL_ENGINE`, from `linux/build.sh`) and to that of its text. `cook` reads back all it
+  wrote and the build ends with an error when the engine does not take it. If a finished program ever met bytecode that does not fit, it says so and ends;
+  there is no quiet way back to the text.
+- Scripts of pages never take this way: they are always read as text.
+- `show` (`owl_script_show`) is what `expose` in `world/js/base.js` uses on Linux: it makes the members of one of our classes visible to `for in` and
+  `Object.keys`, as the standard asks of web interfaces, in one call and not one for each member.
+
 ## Raw memory
 
 Blood watches its own lists. These places it cannot watch, and this is what holds each inside its bounds:

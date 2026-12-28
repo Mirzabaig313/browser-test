@@ -10,7 +10,7 @@ const loadStage = () => {
   delete WorkerNavigator.prototype.gpu; stage = native.stage(); if (!stage) return null;
   const start = () => { const id = nextRequest(); return parseJson(native.ask(stringify({ do: 'needs3d', id }), id)[0]).card === true; };
   owl.stage = stage('make', {
-    card: true, hold: true, start, collect: native.collect, isLate: () => false, needs3d() {}, picture: () => undefined,
+    card: true, hold: true, start, collect: native.collect, flat: () => native.fGet(), isLate: () => false, needs3d() {}, picture: () => undefined,
     load: async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`the font answered with ${r.status}`); return r.arrayBuffer(); },
     later, report, now, log: (level, text) => log(level, text), over: (text) => log('error', text),
   }, { graphics: 512 * 1048576, seconds: 5 });
