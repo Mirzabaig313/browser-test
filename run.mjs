@@ -50,7 +50,7 @@ function ofFolder(dir) {
 export function versions(all) {
   const out = {};
   for (const n of new Set(Object.values(all).flatMap(b => b.needs).concat('three'))) {
-    if (n === 'owl-engine') { const dir = dirname(where(n)); out[n] = { version: existsSync(join(dir, 'commit')) ? readFileSync(join(dir, 'commit'), 'utf8').trim() : 'commit unknown', files: ['owl-keeper', 'owl-world', 'libowl_stage.dylib'].map(f => ({ url: `engine/ (${f})`, sha256: createHash('sha256').update(readFileSync(join(dir, f))).digest('hex') })) } }
+    if (n === 'owl-engine') { const dir = dirname(where(n)); out[n] = { version: existsSync(join(dir, 'commit')) ? readFileSync(join(dir, 'commit'), 'utf8').trim() : 'commit unknown', files: ['owl-keeper', 'owl-world', 'libowl_stage.dylib'].filter(f => existsSync(join(dir, f))).map(f => ({ url: `engine/ (${f})`, sha256: createHash('sha256').update(readFileSync(join(dir, f))).digest('hex') })) } }
     else if (n === 'owl' && process.env.OWL_DIR) { const dir = where(n); out[n] = { version: JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version, sourceSha256: ofFolder(dir) } }
     else { const p = PROGRAMS[n]; out[n] = { version: p.version, files: (p.any ?? p[PLATFORM]).map(f => ({ url: f.url, sha256: f.sha256 })) } }
   }

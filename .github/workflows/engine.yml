@@ -50,7 +50,8 @@ jobs:
       - uses: ./.github/actions/engine
         with:
           patch: ${{ inputs.patch }}
-      - run: tar czf source.tar.gz engine
+      # Without what was fetched and built for Linux: the libraries of the script engine alone are hundreds of MB.
+      - run: tar czf source.tar.gz --exclude=engine/page/linux/lib --exclude=engine/page/linux/target --exclude=engine/box/target engine
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine
