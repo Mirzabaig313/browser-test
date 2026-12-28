@@ -65,9 +65,11 @@ for sig in (9,15):
     k=K(); [k("open",url=A+"/a",new_tab=True) for _ in range(3)]; kids=[x[1] for x in k.kids()]; k.p.send_signal(sig); k.p.wait(); time.sleep(1.5)
     left=[p for p in kids if subprocess.run(["ps","-o","stat=","-p",p],capture_output=True,text=True).stdout.strip()]; check(f"nothing is left of a keeper that got signal {sig}",len(kids)==3 and not left,left); [os.kill(int(p),9) for p in left]
 # Compiled shaders lie in a folder for each website and user, so nobody learns from how fast one comes what another one has seen.
-k=K(); C=subprocess.run(["getconf","DARWIN_USER_CACHE_DIR"],capture_output=True,text=True).stdout.strip(); folders=lambda: sorted(x for x in os.listdir(C) if x.startswith(f"owl-page-{k.p.pid}-")); had=[]
-for u in ("ann","bob","ann"): t,_,_=k("open",url=A+"/gl",new_tab=True,user=u); had.append((folders(),"gl true" in t))
-check("shaders of two users are apart, those of one together",[len(x[0]) for x in had]==[1,2,2] and (all(x[1] for x in had) or bool(os.environ.get("CI"))) and set(had[0][0])<set(had[1][0]),had); k.end(); check("and gone in the end",not folders(),folders())
+if sys.platform=="linux": print("note no process with the card on Linux yet, so there are no shaders to look at")
+else:
+    k=K(); C=subprocess.run(["getconf","DARWIN_USER_CACHE_DIR"],capture_output=True,text=True).stdout.strip(); folders=lambda: sorted(x for x in os.listdir(C) if x.startswith(f"owl-page-{k.p.pid}-")); had=[]
+    for u in ("ann","bob","ann"): t,_,_=k("open",url=A+"/gl",new_tab=True,user=u); had.append((folders(),"gl true" in t))
+    check("shaders of two users are apart, those of one together",[len(x[0]) for x in had]==[1,2,2] and (all(x[1] for x in had) or bool(os.environ.get("CI"))) and set(had[0][0])<set(had[1][0]),had); k.end(); check("and gone in the end",not folders(),folders())
 # Limits
 k=K("--close-over","150"); [k("open",url=A+f"/big?{i}",new_tab=True) for i in (1,2)]; k("type",item=0,text="mine"); [k("open",url=A+f"/big?{i}",new_tab=True) for i in (3,4)]; l=k("tabs")[0]; st=[x.split()[1] for x in l.splitlines()]
 check("closes the one unused for longest, not the one with text",st==["closed","awake","closed","active"],l); t,e,s=k("tab",tab=2); check("typed text is there",'"mine"' in t and not s,(t,s)); t,e,s=k("tab",tab=1); check("a closed one loads again, and says so",'Big 1' in t and "closed to save memory" in s,(t,s)); k.end()

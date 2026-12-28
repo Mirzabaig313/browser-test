@@ -22,6 +22,8 @@ pub fn main() {
             let open = std.os.target() is .Linux && a.len() > 1 && a[1] == "--open"
             let runs = owl.world.sandbox.runs_written(kind, open)
             let own = owl.world.stage.place()
+            // As a page does, so that what is tried here is tried with the fonts open.
+            if std.os.target() is .Linux { owl.world.frame.Sys.fonts() }
             let why = if open { "" } else { owl.world.sandbox.close(kind) }
             owl.world.page.complain(if why.is_empty() { "${owl.world.sandbox.check(std.sys.Env.var_non_empty("HOME") ?? "/Users", own)}, run memory that was written: ${if runs { "yes" } else { "no" }}" } else { why })
         }

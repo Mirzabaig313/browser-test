@@ -215,15 +215,15 @@ W.HTMLLinkElement.prototype.o$hook = {
 };
 element('HTMLStyleElement', 'style', 'media type blocking:t:render', { get sheet() { return this.o$x?.sheet ?? null; }, get disabled() { return !!this.sheet?.disabled; }, set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
 const STYLE = W.HTMLStyleElement.prototype.o$hook = {
-  in(e) { STYLE.kids(e); loaded(e, e.o$x?.refused === undefined ? 'load' : 'error'); },
+  in(e) { STYLE.kids(e); later(() => fire(e, e.o$x?.refused === undefined ? 'load' : 'error')); },
   out(e) { if (e.o$x) { e.o$x.sheet = null; e.o$x.refused = undefined; } styleChanged(); },
   /** The rules are read when somebody asks for them. */
   kids(e) {
     if (!e.o$c) return; const t = attr(e, 'type'); if (t && lower(t) !== 'text/css') return;
     if (tally.policed) {
-      // The parser comes twice, with the element and with its text. The page hears once of it.
+      // The parser comes twice, with the element and with its text. The page hears once of it, and never of an empty one.
       const text = textOf(e), known = e.o$x?.refused; if (known !== undefined && known === text) return;
-      if (refusesText(e.o$d, 'style-src-elem', text, e)) { const x = more(e); x.refused = text; x.sheet = null; styleChanged(); return; }
+      if (text !== '' && refusesText(e.o$d, 'style-src-elem', text, e)) { const x = more(e); x.refused = text; x.sheet = null; styleChanged(); return; }
     }
     const s = makeSheet('', e, null, attr(e, 'media')); let rules = null;
     define(s, 'o$rules', { get: () => rules ??= readRules(textOf(e), s), set: (v) => { rules = v; }, configurable: true }); s.o$raw = () => rules === null;

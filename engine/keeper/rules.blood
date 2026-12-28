@@ -200,6 +200,12 @@ pub fn missing(a: Allowed, method: str, names: Vec<str>, include: bool) -> Optio
     .None
 }
 
+/// Is something in this list no name?
+pub fn has_no_name(head: Vec<Line>, header: str) -> bool {
+    for line in all(head, header) { for n in line.split(",") { let t = n.trim(); if t.len() > 0 && !is_name(t) { return true } } }
+    false
+}
+
 /// The names in a list of headers. One that is no name makes the whole list void.
 pub fn names(head: Vec<Line>, header: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -265,10 +271,22 @@ priv fn is_guarded(text: [u8]) -> bool {
     false
 }
 
+/// The kind of a file. Of several the last one that is a kind counts.
+priv fn kind_of(head: Vec<Line>) -> str {
+    let out = ""
+    for line in all(head, "content-type") {
+        for part in line.split(",") {
+            let kind = std.text.ascii_lower_str(part[0..part.find(";") ?? part.len()].trim())
+            let at = kind.find("/") ?? 0
+            if kind != "*/*" && is_name(kind[0..at]) && is_name(kind[at + 1..kind.len()]) { out = kind }
+        }
+    }
+    out
+}
+
 /// Is this data of another website that a page only pretends to take for a script? It would lie in the memory of the page. Says what it is.
 pub fn is_no_script(head: Vec<Line>, body: [u8], same: bool) -> Option<str> {
-    let line = first(head, "content-type") ?? ""
-    let kind = std.text.ascii_lower_str(line[0..line.find(";") ?? line.len()].trim())
+    let kind = kind_of(head)
     if kind.contains("javascript") || kind.contains("ecmascript") { return .None }
     let sure = same_word((first(head, "x-content-type-options") ?? "").trim(), "nosniff")
     let word = if kind.len() == 0 { "data" } else { cut(kind, 60) }

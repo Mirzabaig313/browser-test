@@ -68,7 +68,7 @@ const eventClass = (name, Parent, fields, more) => {
       }
     }
   } }[name];
-  for (const [k] of kinds) define(C.prototype, k, { get() { return this.o$f[k]; }, configurable: true, enumerable: true });
+  for (const [k] of kinds) define(C.prototype, k, { get: { get [k]() { return this.o$f[k]; } }.__lookupGetter__(k), configurable: true, enumerable: true });
   if (more) Object.defineProperties(C.prototype, Object.getOwnPropertyDescriptors(more));
   return expose(C, name);
 };

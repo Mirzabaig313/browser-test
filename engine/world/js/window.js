@@ -83,7 +83,7 @@ class Navigator {
   javaEnabled() { return false; }
   // No gamepad is there, and none can come.
   getGamepads() { return []; }
-  sendBeacon(url, data) { need(arguments, 1, 'sendBeacon'); const u = join(usv(url), document.o$base()); if (!u || !/^https?:/.test(u)) throw new TypeError(`"${url}" is no address`); const b = data === undefined || data === null ? null : bodyFrom(data); const id = send({ url: u, method: 'POST', mode: 'no-cors', credentials: 'include', head: b?.type ? [['content-type', b.type]] : [] }, b?.bytes, () => {}); running.get(id).aside = true; return true; }
+  sendBeacon(url, data) { need(arguments, 1, 'sendBeacon'); const u = join(usv(url), document.o$base()); if (!u || !/^https?:/.test(u)) throw new TypeError(`"${url}" is no address`); const b = data === undefined || data === null ? null : bodyFrom(data); const id = send({ url: u, method: 'POST', mode: 'no-cors', keep: true, credentials: 'include', head: b?.type ? [['content-type', b.type]] : [] }, b?.bytes, () => {}); running.get(id).aside = true; return true; }
 }
 let agentName = kin ? kin.agentName : ''; const languages = Object.freeze(['en']), none = Object.freeze([]);
 expose(Navigator);
@@ -165,7 +165,7 @@ loose({
  screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, queueMicrotask, structuredClone, fetch, atob, btoa, reportError(e) { need(arguments, 1, 'reportError'); report(e); },
   // Nobody is asked, and no second window opens.
-  scroll(...a) { rootOfScroll()?.scrollTo(...a); }, scrollTo(...a) { rootOfScroll()?.scrollTo(...a); }, scrollBy(...a) { rootOfScroll()?.scrollBy(...a); }, focus() {}, blur() {}, stop() {}, close() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {}, captureEvents() {}, releaseEvents() {},
+  scroll(...a) { rootOfScroll()?.scrollTo(...a); }, scrollTo(...a) { rootOfScroll()?.scrollTo(...a); }, scrollBy(...a) { rootOfScroll()?.scrollBy(...a); }, focus() {}, blur() {}, stop() { haltAll(); }, close() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {}, captureEvents() {}, releaseEvents() {},
   alert(s) { askAgent('alert', s === undefined ? '' : str(s)); }, confirm(s) { const a = askAgent('confirm', s === undefined ? '' : str(s)); return a !== null && lower(strip(a)) !== 'no'; }, prompt(s) { return askAgent('prompt', s === undefined ? '' : str(s)); }, find() { return false; }, getSelection() { return selection; },
   open(url, name) { const to = numbered > 0 && name !== undefined ? targetOf(document, str(name)) : null; if (url === undefined || str(url) === '') return viewOf(to); const u = join(usv(url), document.o$base()); if (!u) fail('SyntaxError', `"${url}" is no address`); if (to) { goBox(to, u); return viewOf(to); } later(() => leadTo(document, name === undefined ? '_blank' : str(name) || '_blank', u, undefined, undefined, true)); return null; },
   postMessage(x, to, list) { need(arguments, 1, 'postMessage'); const o = isObject(to) ? to : { targetOrigin: to, transfer: list }, where = o.targetOrigin ?? '/'; const m = pack(x, o.transfer); if (where !== '*' && where !== '/') { const u = native.url(str(where)); if (!u) fail('SyntaxError', `"${where}" is no address`); if (u[10] !== location.origin) return; } const source = tally.me ?? (kin ? kin.top : W); later(() => deliver(G, m, { origin: location.origin, source })); },
@@ -183,6 +183,6 @@ const askCookies = (d, set) => {
 };
 Object.defineProperties(Document.prototype, Object.fromEntries(Object.entries({
   cookie: { get() { return this.o$view ? staleCookies || kin ? askCookies(this, '') : cookies : this.o$box === undefined ? '' : askCookies(this, ''); }, set(v) { if (hasWindow(this)) askCookies(this, usv(v)); } },
-  location: { get() { return this.o$view ? location : this.o$box === undefined ? null : winOf(this.o$box).location; }, set(v) { this.location?.assign(v); } }, referrer: { get() { return this.o$referrer ?? ''; } }, domain: { get() { return hasWindow(this) ? location.hostname : ''; }, set() {} },
+  location: { get() { return this.o$view ? location : this.o$box === undefined ? null : winOf(this.o$box).location; }, set(v) { this.location?.assign(v); } }, referrer: { get() { return this.o$referrer ?? ''; } }, domain: { get() { return location.hostname; }, set() {} },
 }).map(([k, d]) => [k, { ...d, enumerable: true, configurable: true }])));
 define(W, Symbol.toStringTag, { value: 'Window', configurable: true });

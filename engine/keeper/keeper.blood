@@ -375,9 +375,9 @@ priv fn Page.unframe(mut p: Page, first: u64) needs { owl.keeper.wire.Flow } {
     }
     if first == 0 { return }
     p.frames.retain({ f => !gone.contains(f.n) })
-    p.queue.retain({ q => !gone.contains(q.who) })
-    for r in mut p.runs { if gone.contains(r.who) && r.wanted { r.load.stop() } }
-    p.runs.retain({ r => !gone.contains(r.who) })
+    p.queue.retain({ q => !gone.contains(q.who) || q.ask.stays })
+    for r in mut p.runs { if gone.contains(r.who) && r.wanted && !r.load.ask.stays { r.load.stop() } }
+    p.runs.retain({ r => !gone.contains(r.who) || r.load.ask.stays })
     for s in p.sockets { if gone.contains(s.who) { owl.keeper.wire.Flow.end(s.job) } }
     p.sockets.retain({ s => !gone.contains(s.who) })
 }
@@ -613,6 +613,15 @@ priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.ke
                 .Failed(e) => {
                     let url = p.runs[i].load.first.clone()
                     let host = p.runs[i].load.blocked.clone()
+                    // The answer had begun: the page gets what has come of it, and then hears that it broke off.
+                    if p.runs[i].pieces && !p.runs[i].flows && p.runs[i].load.got.status > 0 && p.runs[i].load.got.body.len() > 0 {
+                        p.runs[i].flows = true
+                        let c = p.cookies_of(s.jar, p.runs[i].who)
+                        let head = told(p.runs[i].id, p.runs[i].load.got, c, true)
+                        let b: Vec<u8> = []
+                        std.mem.swap(mut b, mut p.runs[i].load.got.body)
+                        p.child.say(head, b, true)
+                    }
                     // The policy is the page's own, so it hears that it was this, as in every browser. Where the address led is not told.
                     p.runs[i].over = .Some(if host.len() > 0 { owl.keeper.load.NOT_TOLD.clone() } else if p.runs[i].load.quiet || e.len() == 0 { let no = hidden(mut s, url, e); if e == owl.keeper.load.POLICY { e.clone() } else { no } } else { if !p.draws { s.wrong("failed request: ${owl.keeper.rules.cut(e, 200)}", url) }; e.clone() })
                     if host.len() > 0 { p.refused(host) }
@@ -702,7 +711,9 @@ priv fn pump(mut p: Page, mut s: owl.keeper.load.Shared, seconds: f64) needs { o
         let who = q.who
         let is_frame = q.framed
         let size = q.size
-        let load = owl.keeper.load.begin(q.ask, after(if pieces { STREAM.to_f64() } else { std.num.min(seconds.to_u64() + 1, LONG).to_f64() }))
+        let end = after(if pieces { STREAM.to_f64() } else { std.num.min(seconds.to_u64() + 1, LONG).to_f64() })
+        if q.ask.limit > 0 { end = std.num.min(end, after(std.num.min(q.ask.limit, 1_800_000).to_f64() / 1000.0)) }
+        let load = owl.keeper.load.begin(q.ask, end)
         p.runs.push(Run { id, load, pieces, parts, who, framed: is_frame, size })
         busy += 1
     }
@@ -733,7 +744,8 @@ priv fn wanted(j: std.json.Cursor, move body: Vec<u8>, p: Page, who: u64) -> owl
     let kind: owl.keeper.load.Kind = match text(j, "mode") { "script" => .Script, "no-cors" => .Blind, _ => .Cors }
     // `worker`: a script that becomes a thread of the page. The page is told where it came from at the end.
     let own = text(j, "mode") == "same-origin" || text(j, "mode") == "worker"
-    if own && at.origin != p.at.origin { fail Failed { text: "another website, which `same-origin` refuses" } }
+    let alone = yes(j, "alone")
+    if own && (alone || at.origin != p.at.origin) { fail Failed { text: "another website, which `same-origin` refuses" } }
     let method = text(j, "method")
     if !owl.keeper.rules.is_name(method) || method.len() > 40 || owl.keeper.rules.is_bad_method(method) { fail Failed { text: "this method is not sent" } }
     let has_body = method != "GET" && method != "HEAD" && (body.len() > 0 || method == "POST" || method == "PUT" || method == "PATCH")
@@ -769,6 +781,7 @@ priv fn wanted(j: std.json.Cursor, move body: Vec<u8>, p: Page, who: u64) -> owl
     owl.keeper.load.Ask {
         at, method, body: if has_body { .Some(body) } else { .None }, head, from: .Some(d.at.clone()), gate, near: p.local, kind, own, include: text(j, "credentials") == "include", omit: text(j, "credentials") == "omit"
         follow: match text(j, "redirect") { "manual" => .Manual, "error" => .Error, _ => .Yes }, policy: if policy.len() == 0 { d.policy.clone() } else { owl.keeper.rules.cut(policy, 60) }, cache: owl.keeper.cache.mode(text(j, "cache")), referrer, special, file: what != .Ask
+        alone, stays: yes(j, "keep"), limit: number(j, "limit") ?? 0, ahead: std.num.min(number(j, "ahead") ?? 0, 3_600_000) * 1_000_000
     }
 }
 

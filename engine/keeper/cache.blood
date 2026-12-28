@@ -13,6 +13,7 @@ pub struct Key { pub from: str, pub url: str, pub kind: str, pub cookies: bool }
 
 pub struct Kept {
     key: Key
+    pub status: u16
     pub head: Vec<owl.keeper.rules.Line>
     pub body: Vec<u8>
     pub local: bool
@@ -80,7 +81,8 @@ pub fn Cache.find(mut c: Cache, key: Key, sent: Vec<owl.keeper.rules.Line>, mode
     let .Some(i) = c.all.find_index({ k => k.key == key }) else { return .Nothing }
     for v in c.all[i].vary { if owl.keeper.rules.joined(sent, v.name) != v.value { return .Nothing } }
     c.all[i].used = c.clock
-    let is_good = now - c.all[i].at < c.all[i].fresh && !c.all[i].ask_first && mode != .NoCache
+    // The clock of a page can be ahead of that of the next one.
+    let is_good = std.num.max(now, c.all[i].at) - c.all[i].at < c.all[i].fresh && !c.all[i].ask_first && mode != .NoCache
     if is_good || mode == .Force || mode == .Only { return .Good(i) }
     let ask: Vec<owl.keeper.rules.Line> = []
     if owl.keeper.rules.first(c.all[i].head, "etag") is .Some(v) { ask.push(owl.keeper.rules.Line { name: "If-None-Match", value: v.clone() }) }
@@ -106,7 +108,8 @@ pub fn Cache.again(mut c: Cache, key: Key, new: Vec<owl.keeper.rules.Line>, now:
     .Some(out)
 }
 
-pub fn Cache.keep(mut c: Cache, key: Key, sent: Vec<owl.keeper.rules.Line>, head: Vec<owl.keeper.rules.Line>, move body: Vec<u8>, local: bool, now: u64) {
+/// `status`: 200, or one that leads on. That has no body.
+pub fn Cache.keep(mut c: Cache, key: Key, status: u16, sent: Vec<owl.keeper.rules.Line>, head: Vec<owl.keeper.rules.Line>, move body: Vec<u8>, local: bool, now: u64) {
     if c.all.find_index({ k => k.key == key }) is .Some(i) { c.forget(i) }
     let .Some(l) = life(head) else { return }
     if body.len() > ONE { return }
@@ -116,7 +119,7 @@ pub fn Cache.keep(mut c: Cache, key: Key, sent: Vec<owl.keeper.rules.Line>, head
     own.retain({ h => h.name != "set-cookie" })
     c.bytes += body.len()
     c.clock += 1
-    c.all.push(Kept { key: key.clone(), head: own, body, local, vary, at: now, fresh: l.fresh, ask_first: l.ask_first, used: c.clock })
+    c.all.push(Kept { key: key.clone(), status, head: own, body, local, vary, at: now, fresh: l.fresh, ask_first: l.ask_first, used: c.clock })
     // What was not used for the longest time goes first.
     while c.bytes > ALL || c.all.len() > MOST {
         let old: u64 = 0

@@ -218,6 +218,27 @@ the first canvas in a frame 1 to 6 MB more. Frames of another website have no sc
 4. 2D: `filter`, layers, `color-mix()` and relative colours, Display P3 and float16, `lang`, `drawFocusIfNeeded`. Not to be added here.
 5. Other systems than macOS on Apple chips.
 
+## A 2D canvas on Linux: what our own painter lacks
+
+On a Mac Core Graphics draws the 2D canvas (`src/flat.rs`). On Linux there is none yet, and `getContext('2d')` gives `null`. The painter in
+Blood (`looks/`) draws pages there already, so it is the natural base. The scripts (`js/flat.js`) can stay as they are: they send lists of
+words, 17 commands in all, which `Flat::run` reads. A new reader in Blood would take the same lists. Read from the code of both, not tried:
+
+| | There in `looks/` | Missing for a canvas |
+| --- | --- | --- |
+| Where it draws | a new picture over one colour, in bands | going on with the points of the last list; saved states with their cuts over several lists |
+| Paths | lines, both kinds of curves, both rules for the inside | asking whether a point lies in a path or on its line |
+| Lines | width, ends, corners, dashes, closed or open | a path of the page tells by a mark which parts are closed; must be passed on |
+| Colours, gradients | along a line, around a middle, from a middle outwards | the gradient between two circles that are not in each other's middle; colours in display-p3 |
+| Pictures, patterns | placed freely, repeated across and down, smooth | no smoothing (`imageSmoothingEnabled = false`); nothing outside of the picture, where now its edge goes on; only a part of a picture |
+| Compositing | the 16 blends, `lighter`, and one like `destination-in` (for masks) | `source-in`, `source-out`, `source-atop`, `destination-over`, `-out`, `-atop`, `xor`, `copy`; five of them also change what lies outside of the shape |
+| Shadows | in the shape of a group, blurred | one for each shape, which costs a group each time |
+| Text | shaping, fonts of the page, fallback, both directions, `letter-spacing` in the layout | one line without a layout: alignment, the baselines, `maxWidth`, `measureText`, the outline of letters for `strokeText`, letters turned or made larger |
+| Points | multiplied with their cover, as a canvas keeps them | `getImageData` and `putImageData` with points that are not multiplied; making pictures larger and smaller for `createImageBitmap` |
+
+The order that brings most first: points and rectangles, paths with colours and gradients, `drawImage`, text, then compositing. three.js uses a
+2D canvas mostly to turn pictures and text into textures.
+
 ## Public pages (`checks/public/`)
 
 40 public 3D pages chosen by a rule, beside Chrome with its graphics card, on an Apple M4, 28 December 2026. First look, before any repair: all 40 open; on 25 the scene is there (three.js 23 of 24, Babylon.js 0 of 6, PlayCanvas 1 of 4,

@@ -72,6 +72,14 @@ pub struct Ask {
     pub special: bool = false
     /// Only a file that the page is made of, with nothing of its own in the request, so it may be asked for twice.
     pub file: bool = false
+    /// A script that belongs to no website, as a worker of a `data:` address. It gets only what everybody may read.
+    pub alone: bool = false
+    /// It may go out after the document that asks is gone.
+    pub stays: bool = false
+    /// How long it may take, in milliseconds. 0: as long as any other.
+    pub limit: u64 = 0
+    /// A page that waits for nothing but its timers does not wait: its clock goes ahead by so many nanoseconds. What is kept here gets old by it.
+    pub ahead: u64 = 0
     /// The policies of who asks.
     pub gate: owl.keeper.policy.Gate = owl.keeper.policy.Gate {}
 }
@@ -92,6 +100,11 @@ pub struct Got {
     pub include: bool = false
 }
 
+/// A name and a password that a website asked for and took. For the same website, asked by its own pages, and only for what lies beside or below
+/// the address where it asked (RFC 7617). Only in memory.
+struct Login { origin: str, home: bool, folder: str, line: owl.keeper.rules.Line }
+const LOGINS: u64 = 50
+
 /// What another website allowed, for whom.
 struct Consent { origin: str, url: str, near: bool, include: bool, what: owl.keeper.rules.Allowed }
 
@@ -110,6 +123,7 @@ pub struct Shared {
     pub blocker: Vec<owl.keeper.blocker.Blocker> = []
     cache: owl.keeper.cache.Cache = owl.keeper.cache.Cache {}
     allowed: Vec<Consent> = []
+    logins: Vec<Login> = []
     /// Where pieces arrive.
     pub room: Vec<u8> = []
     /// Bytes that were taken since the memory of this program was looked at, and whether it has no room for more. Then the page is ended.
@@ -153,6 +167,8 @@ pub struct Load {
     crossed: bool = false
     /// The website wants a name and a password, and the address has them. They are sent only then, only to this address, and once.
     login: bool = false
+    /// Those of an earlier request were sent.
+    known: bool = false
     // Of this hop.
     url: str = ""
     same: bool = false
@@ -177,7 +193,8 @@ pub struct Load {
 pub fn begin(move ask: Ask, end: u64) -> Load {
     let told_page = ask.from.clone()
     if ask.referrer is .Some(r) { told_page = .Some(r.clone()) }
-    let told_origin = if ask.from is .Some(f) { f.origin.clone() } else { "null" }
+    if ask.alone { told_page = .None }
+    let told_origin = if !ask.alone && ask.from is .Some(f) { f.origin.clone() } else { "null" }
     let first = ask.at.whole()
     // Also for a page that such a page leads to: what is typed into its forms stays on its side, too.
     let page_near = ask.near && ask.from is .Some(_)
@@ -318,7 +335,12 @@ pub fn Load.step(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flo
                 if l.turns_home(s, code) { continue }
                 // Told always when there is a log, so that this never hides a fault.
                 if s.log && owl.keeper.wire.Flow.size(l.job, 9) > 0 { s.notes.push("${l.ask.at.href()}: no answer for ${TWICE / 1000} s on an open connection, so it was asked for a second time on a new one") }
-                if code < 0 { let w = l.words(code); return l.fail_with(w) }
+                if code < 0 {
+                    // What was allowed there may not be so any more.
+                    if l.ask.special { let (at, home) = (l.url.clone(), l.home); s.allowed.retain({ a => !(a.url == at && a.near == home) }) }
+                    let w = l.words(code)
+                    return l.fail_with(w)
+                }
                 match l.answer(mut s, code.to_u16()) {
                     .Next => ()
                     .Failed(e) => return l.fail_with(e)
@@ -335,7 +357,7 @@ pub fn Load.step(mut l: Load, mut s: Shared) -> Step needs { owl.keeper.wire.Flo
                 if l.keeps && l.key is .Some(k) {
                     let b = owl.keeper.wire.part(l.job, 1)
                     let shown: Vec<owl.keeper.rules.Line> = l.got.head.clone()
-                    if b.len() > 0 { s.cache.keep(k, l.sent, shown, b, l.local, std.sys.Clock.now()) }
+                    if b.len() > 0 { s.cache.keep(k, l.got.status, l.sent, shown, b, l.local, std.sys.Clock.now() + l.ask.ahead) }
                 }
                 l.stop()
                 return .Done
@@ -373,9 +395,9 @@ priv fn Load.hop(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.w
     if l.ask.kind != .Document && l.ask.from is .Some(f) && f.is_safe() && !l.ask.at.is_safe() { l.ask.at = l.ask.at.as_scheme("https") catch { _ => return .Some("this address is not opened") } }
     if l.ask.gate.refuses(l.ask.at, l.redirected) { return .Some(POLICY) }
     if l.ask.kind != .Document && l.ask.from is .Some(f) && is_blocked(s, f, l.ask.at) { l.blocked = l.ask.at.u.host.clone(); return .Some("refused") }
-    l.same = !l.crossed && (if l.ask.from is .Some(f) { f.origin == l.ask.at.origin } else { false })
+    l.same = !l.crossed && !l.ask.alone && (if l.ask.from is .Some(f) { f.origin == l.ask.at.origin } else { false })
     l.crossed = !l.same
-    l.near = if l.ask.from is .Some(f) { f.is_near(l.ask.at) } else { true }
+    l.near = !l.ask.alone && (if l.ask.from is .Some(f) { f.is_near(l.ask.at) } else { true })
     // A script of a neighbour name comes with its cookies, as everywhere. So do pictures and sheets: they go to a process without scripts, and only
     // the finished picture comes out of it. Pictures behind a login on such a name could not be seen otherwise.
     l.cookies = l.ask.kind == .Document || (!l.ask.omit && (l.ask.include || l.same || (l.ask.kind.is_taken() && l.near)))
@@ -390,7 +412,7 @@ priv fn Load.hop(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.w
         let names = owl.keeper.rules.unusual(l.ask.head)
         let known = false
         if l.ask.cache != .NoStore && l.ask.cache != .Reload {
-            for a in s.allowed { if a.what.until > now && a.near == l.home && a.origin == l.told_origin && a.url == l.url && a.include == l.ask.include && owl.keeper.rules.missing(a.what, l.ask.method, names, l.ask.include) is .None { known = true } }
+            for a in s.allowed { if a.what.until > now + l.ask.ahead && a.near == l.home && a.origin == l.told_origin && a.url == l.url && a.include == l.ask.include && owl.keeper.rules.missing(a.what, l.ask.method, names, l.ask.include) is .None { known = true } }
         }
         if !known {
             let head: Vec<owl.keeper.rules.Line> = [line("User-Agent", s.agent()), line("Accept", "*/*"), line("Origin", l.told_origin), line("Access-Control-Request-Method", l.ask.method)]
@@ -410,7 +432,8 @@ priv fn Load.agreed(mut l: Load, mut s: Shared, code: i32) -> Option<str> needs 
     owl.keeper.wire.Flow.end(l.job)
     l.job = 0
     if code < 200 || code > 299 || !owl.keeper.rules.agrees(head, l.told_origin, l.ask.include) { return .Some("${l.ask.at.origin} does not allow ${l.told_origin} to ask for this (CORS)") }
-    let now = std.sys.Clock.now()
+    for n in ["access-control-allow-methods", "access-control-allow-headers"] { if owl.keeper.rules.has_no_name(head, n) { return .Some("${l.ask.at.origin} answers with a list that has something else than names (CORS)") } }
+    let now = std.sys.Clock.now() + l.ask.ahead
     let age = std.num.parse_i64((owl.keeper.rules.first(head, "access-control-max-age") ?? "5").trim()) ?? 5
     let what = owl.keeper.rules.Allowed { methods: owl.keeper.rules.joined(head, "access-control-allow-methods"), headers: owl.keeper.rules.joined(head, "access-control-allow-headers"), until: now + std.num.min(std.num.max(age, 0), 7200).to_u64() * 1_000_000_000 }
     if owl.keeper.rules.missing(what, l.ask.method, owl.keeper.rules.unusual(l.ask.head), l.ask.include) is .Some(m) { return .Some("${l.ask.at.origin} does not allow $m (CORS)") }
@@ -419,6 +442,9 @@ priv fn Load.agreed(mut l: Load, mut s: Shared, code: i32) -> Option<str> needs 
     s.allowed.push(Consent { origin: l.told_origin.clone(), url: l.url.clone(), near: l.home, include: l.ask.include, what })
     l.go(mut s)
 }
+
+/// Only a script of the website itself, and with its cookies.
+priv fn Load.may_log_in(l: Load) -> bool { l.ask.kind == .Cors && l.same && l.cookies }
 
 /// Sends the request itself, or takes the answer from the cache.
 priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wire.Flow, std.sys.Clock } {
@@ -438,7 +464,12 @@ priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wi
     }
     if !has_language { head.push(line("Accept-Language", "en,*;q=0.5")) }
     if !has_accept { head.push(line("Accept", match l.ask.kind { .Document => "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", .Image => IMAGES, .Style => "text/css,*/*;q=0.1", _ => "*/*" })) }
+    l.known = false
     if l.login { head.push(owl.keeper.rules.basic(l.ask.at)); own = true }
+    else if !own && l.may_log_in() && !l.ask.at.has_name() {
+        let path = l.ask.at.path()
+        for x in s.logins { if x.origin == l.ask.at.origin && x.home == l.home && path.starts_with(x.folder) { head.push(x.line.clone()); l.known = true; own = true; break } }
+    }
     head.append_cloned(l.ask.head)
     let changes = l.ask.method != "GET" && l.ask.method != "HEAD"
     if l.ask.from is .Some(_) {
@@ -458,9 +489,10 @@ priv fn Load.go(mut l: Load, mut s: Shared) -> Option<str> needs { owl.keeper.wi
     let more: Vec<owl.keeper.rules.Line> = []
     if l.ask.method == "GET" && l.ask.kind != .Document && !own {
         let key = owl.keeper.cache.Key { from: if l.ask.from is .Some(f) { owner(f, l.page_near) } else { "" }, url: l.url.clone(), kind: "${l.ask.kind}", cookies: l.cookies }
-        match s.cache.find(key, head, l.ask.cache, now) {
+        match s.cache.find(key, head, l.ask.cache, now + l.ask.ahead) {
             .Good(i) => if s.cache.at(i) is .Some(k) && !(k.local && (s.no_local || !l.ask.near)) {
                 l.got.head = k.head.clone()
+                l.got.status = k.status
                 l.job = owl.keeper.wire.Flow.unpack(std.text.join(owl.keeper.rules.all(k.head, "content-encoding"), ","), k.body, l.most_plain())
                 if l.job == 0 { return .Some("this request cannot be sent") }
                 l.local = k.local
@@ -488,17 +520,17 @@ enum Turn { Next, Headers, Hidden, Failed(str) }
 priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.keeper.wire.Flow, std.sys.Clock } {
     let status = code
     let head: Vec<owl.keeper.rules.Line> = []
-    if l.from_cache { head = l.got.head.clone() } else {
+    if l.from_cache { head = l.got.head.clone(); status = l.got.status } else {
         head = owl.keeper.rules.read_head(owl.keeper.wire.part(l.job, 0))
         l.local = owl.keeper.wire.Flow.size(l.job, 3) > 0
         if l.cookies { for h in head { if h.name == "set-cookie" { keep_cookie(mut s.jar, l.ask.at, l.local, h.value, seconds()) } } }
         if status == 304 && l.asked_again && l.key is .Some(k) {
-            if s.cache.again(k, head, std.sys.Clock.now()) is .Some(old) {
+            if s.cache.again(k, head, std.sys.Clock.now() + l.ask.ahead) is .Some(old) {
                 owl.keeper.wire.Flow.end(l.job)
                 l.job = owl.keeper.wire.Flow.unpack(std.text.join(owl.keeper.rules.all(old.head, "content-encoding"), ","), old.body, l.most_plain())
                 if l.job == 0 { return .Failed("this request cannot be sent") }
                 head = old.head.clone()
-                status = 200
+                status = old.status
                 l.from_cache = true
             }
         }
@@ -513,7 +545,16 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
         let who = (owl.keeper.rules.first(head, "cross-origin-resource-policy") ?? "").trim()
         if who == "same-origin" || (who == "same-site" && !l.near) { return .Failed("$origin keeps this to itself") }
     }
-    if status == 401 && kind == .Cors && l.same && l.cookies && !l.login && !l.from_cache && l.ask.at.has_name() && owl.keeper.rules.wants_basic(head) && owl.keeper.rules.first(l.ask.head, "authorization") is .None {
+    if l.login && status != 401 {
+        let path = l.ask.at.path()
+        let folder = path[0..(path.rfind("/") ?? 0) + 1].clone()
+        let new = Login { origin: origin.clone(), home: l.home, folder, line: owl.keeper.rules.basic(l.ask.at) }
+        s.logins.retain({ x => !(x.origin == new.origin && x.home == new.home && x.folder == new.folder) })
+        if s.logins.len() >= LOGINS { let _ = s.logins.try_remove(0) }
+        s.logins.push(new)
+    }
+    if status == 401 && l.known { let (at, home, path) = (origin.clone(), l.home, l.ask.at.path()); s.logins.retain({ x => !(x.origin == at && x.home == home && path.starts_with(x.folder)) }) }
+    if status == 401 && l.may_log_in() && !l.login && !l.from_cache && l.ask.at.has_name() && owl.keeper.rules.wants_basic(head) && owl.keeper.rules.first(l.ask.head, "authorization") is .None {
         l.login = true
         owl.keeper.wire.Flow.end(l.job)
         l.job = 0
@@ -524,6 +565,12 @@ priv fn Load.answer(mut l: Load, mut s: Shared, code: u16) -> Turn needs { owl.k
     if leads && l.ask.follow == .Error { return .Failed("the address leads elsewhere, which was not wanted") }
     if leads && l.ask.follow == .Manual { l.got = Got { url: l.ask.at.href(), hidden: "opaqueredirect", local: l.local }; return .Hidden }
     if leads && owl.keeper.rules.first(head, "location") is .Some(to) {
+        // Only when the website says how long it is good.
+        if !l.from_cache && l.key is .Some(k) && (owl.keeper.rules.first(head, "cache-control") is .Some(_) || owl.keeper.rules.first(head, "expires") is .Some(_)) && owl.keeper.cache.wants(head, l.ask.cache) {
+            let kept = head.clone()
+            kept.retain({ h => h.name != "content-encoding" && h.name != "content-length" })
+            s.cache.keep(k, status, l.sent, kept, [], l.local, std.sys.Clock.now() + l.ask.ahead)
+        }
         let next = l.ask.at.join(to) catch { _ => return .Failed("the website leads on to something that is not an address") }
         next = next.marked_as(l.ask.at)
         let elsewhere = origin != next.origin

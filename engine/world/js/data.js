@@ -40,7 +40,7 @@ const pairs = (C, list) => {
   define(proto, Symbol.toStringTag, { value: kind, configurable: true });
   ['keys', 'values', 'entries'].forEach((k, how) => define(C.prototype, k, { value: { [k]() { const i = Object.create(proto); i.o$on = this; i.o$i = 0; i.o$how = how; return i; } }[k], writable: true, enumerable: true, configurable: true }));
   define(C.prototype, Symbol.iterator, { value: C.prototype.entries, writable: true, configurable: true });
-  define(C.prototype, 'forEach', { value: function forEach(f, that) { callable(f, 'the argument of forEach'); for (let i = 0; i < list(this).length; i++) { const e = list(this)[i]; f.call(that, e[1], e[0], this); } }, writable: true, enumerable: true, configurable: true });
+  define(C.prototype, 'forEach', { value: function forEach(f, that = undefined) { callable(f, 'the argument of forEach'); for (let i = 0; i < list(this).length; i++) { const e = list(this)[i]; f.call(that, e[1], e[0], this); } }, writable: true, enumerable: true, configurable: true });
 };
 /** `key` and `value` make of each what the interface takes, one after the other as the standard says: a Proxy can see the order. */
 const pairsFrom = (init, what, key = usv, value = usv) => {
@@ -228,7 +228,7 @@ const readMultipart = (b, mark) => {
     i += sep.length; if (s.startsWith('--', i)) return i + 2 === s.length || s.startsWith('\r\n', i + 2) ? d : null; while (s[i] === ' ' || s[i] === '\t') i++; if (!s.startsWith('\r\n', i)) return null; i += 2;
     const e = s.indexOf('\r\n\r\n', i); if (e < 0) return null; const head = textFrom(b.subarray(i, e)); const to = s.indexOf('\r\n' + sep, e + 2); if (to < 0) return null;
     const un = (x) => x.replace(/%0A/g, '\n').replace(/%0D/g, '\r').replace(/%22/g, '"'), name = /content-disposition:[^\r\n]*[; ]name="([^"]*)"/i.exec(head); if (!name) return null; const file = /filename="([^"]*)"/i.exec(head), body = b.subarray(e + 4, Math.max(e + 4, to));
-    d.o$list.push([un(name[1]), file ? new File([body], un(file[1]), { type: strip(/content-type:([^\r\n]*)/i.exec(head)?.[1] ?? 'text/plain') }) : textFrom(body)]);
+    d.o$list.push([un(name[1]), file ? new File([body], un(file[1]), { type: strip(/content-type:([^\r\n]*)/i.exec(head)?.[1] ?? 'text/plain') }) : body.byteLength ? native.decode(body, 'utf-8', false, true, 0, false) : '']);
     i = to + 2;
   }
 };

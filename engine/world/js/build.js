@@ -200,7 +200,8 @@ const xmlOf = (n, ns, known) => {
 const XMLNAME = /[A-Za-z_:\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ufffd][\w:.\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ufffd]*/y, XMLWHOLE = new RegExp(`^${XMLNAME.source}$`);
 const parseXml = (s, to, context) => {
   const doc = to.o$t === 9 ? to : to.o$d;
-  let i = 0; const top = to;
+  // Which elements are open. What is in a template goes to its content.
+  let i = 0; const top = to, open = [];
   const wrong = (why) => { const e = new Error(`${why} at letter ${i}`); e.xml = true; throw e; };
   const name = () => { XMLNAME.lastIndex = i; const m = XMLNAME.exec(s); if (!m) wrong('a name is missing'); i += m[0].length; return m[0]; };
   const space = () => { const from = i; while (i < s.length && ' \t\n\r'.includes(s[i])) i++; return i > from; };
@@ -229,8 +230,8 @@ const parseXml = (s, to, context) => {
     }
     if (s[i + 1] === '/') {
       i += 2; const n = name(); space(); if (s[i] !== '>') wrong('unfinished'); i++;
-      if (to === top || (to.o$r ? to.o$r + ':' + to.o$q : to.o$q) !== n) wrong(`</${n}> closes nothing`);
-      const e = to; to = to.o$p; names.pop(); childrenChanged(e); continue;
+      const e = open[open.length - 1]; if (!e || (e.o$r ? e.o$r + ':' + e.o$q : e.o$q) !== n) wrong(`</${n}> closes nothing`);
+      open.pop(); const up = open[open.length - 1]; to = up ? up.o$content ?? up : top; names.pop(); childrenChanged(e); continue;
     }
     i++; const q = name(), list = [], here = new Map(names[names.length - 1]);
     if (to === top && top.o$t === 9 && top.documentElement) wrong('a second root');
@@ -255,9 +256,9 @@ const parseXml = (s, to, context) => {
     add(e);
     if (s[i] === '/') { i++; if (s[i] !== '>') wrong('unfinished'); i++; childrenChanged(e); continue; }
     if (s[i] !== '>') wrong('unfinished'); i++;
-    names.push(here); to = e;
+    names.push(here); open.push(e); to = e.o$content ?? e;
   }
-  if (to !== top) wrong(`<${to.o$q}> is not closed`);
+  if (open.length) wrong(`<${open[open.length - 1].o$q}> is not closed`);
   if (top.o$t === 9 && !top.documentElement) wrong('there is no root');
   reshape();
 };
@@ -304,6 +305,7 @@ class Document extends Node {
   get forms() { return collection(this, 'forms', (e) => is(e, 'form'), 'form'); }
   get images() { return collection(this, 'images', (e) => is(e, 'img'), 'img'); }
   get links() { return collection(this, 'links', isLink, withTags('a', 'area')); }
+  get rootElement() { const e = this.documentElement; return e?.o$q === 'svg' && e.o$u === SVG ? e : null; }
   get scripts() { return collection(this, 'scripts', (e) => is(e, 'script'), 'script'); }
   get embeds() { return collection(this, 'embeds', (e) => is(e, 'embed'), 'embed'); }
   get plugins() { return this.embeds; }

@@ -10,15 +10,16 @@ const running = host ? { get: host.running.get, delete: host.running.delete, set
 /** Bytes from another world, as a buffer of this one. */
 const takeOver = (b) => moveBuffer.call(b), moveBuffer = ArrayBuffer.prototype.transfer;
 let requests = 0;
+/** What the keeper has to know of who asks: a worker of a `data:` address belongs to no website, and this clock may be ahead. */
+const marked = (o) => { if (host?.alone) o.alone = true; const n = Math.round(ahead_of()); if (n > 0) o.ahead = n; return o; };
 /** Sends a request. `done(head, buffer)`: the head has `error` when nothing came. With `stream: true` the keeper may give the answer in pieces, each with `more`; the last call has none. */
 const send = (o, body, done) => {
   const id = nextRequest();
   // Nobody can read the answer to `no-cors`, `keepalive` is for what may go out after the page, and some requests say that they only fetch ahead.
-  running.set(id, { done, begun: native.now(), url: o.url, brief: o.mode === 'no-cors' || o.keep === true || o.low === true, got: 0, stream: o.stream === true }); delete o.keep; delete o.low;
+  running.set(id, { done, begun: native.now(), url: o.url, brief: o.mode === 'no-cors' || o.keep === true || o.low === true, got: 0, stream: o.stream === true }); if (!o.keep) delete o.keep; delete o.low;
   if (tally.policed && o.mode !== 'worker') running.set(id, { ...running.get(id), done: ledAway(o.mode === 'script' || o.for === 'script' ? 'script-src-elem' : 'connect-src', o.url, done) });
   // The keeper ends a page that says so much at once.
-  // A worker from a `data:` address belongs to no website. The keeper does not know workers yet and would take it for the page.
-  if (host?.alone && o.mode !== 'no-cors' && /^https?:/.test(o.url) && native.url(o.url)?.[10] === host.home) { later(() => arrived({ id, error: 'nothing came that this page may have' })); return id; }
+  marked(o);
   if (body?.byteLength > 33554432) { later(() => arrived({ id, error: 'more than 32 MB to send at once' })); return id; }
   // A worker is not where the page is, and a page may name another address of its own.
   const from = o.from ?? ((host || kin) && document.o$url); delete o.from; if (from && /^https?:/.test(from)) o.referrer = /@/.test(from) ? native.urlSet(native.urlSet(from, 'password', '')[0], 'username', '')[0] : from;
@@ -41,6 +42,8 @@ const arrived = (j, buffer) => {
 };
 /** Ends a request that nobody waits for any more. */
 const letGo = (id) => { if (running.delete(id)) say({ do: 'stop', id }); };
+/** `window.stop()`: what scripts have asked for ends. */
+const haltAll = () => { for (const [id, r] of [...running]) if (r.halts) { letGo(id); later(() => r.done({ error: 'the page was stopped', halted: true })); } };
 let cookies = '';
 /** `data:` and `blob:` are answered here. */
 /** Kinds of addresses without a network that the policy of the page refuses, such as `worker blob:`. All others are held against it by the keeper. */
@@ -70,6 +73,17 @@ const mimeOf = (s) => {
   for (const p of (m[2] ?? '').matchAll(/[\t\n\r ]*([^;=]*)(?:=(?:"((?:[^"\\]|\\[^])*)"?[^;]*|([^;]*)))?(?:;|$)/g)) { if (!p[0]) break; const v = p[2] !== undefined ? p[2].replace(/\\([^])/g, '$1') : p[3]?.replace(/[\t\n\r ]+$/, ''); if (lower(p[1]) === 'charset' && v && (p[2] !== undefined || /^[\t -~\x80-\xff]*$/.test(v))) return { type: lower(m[1]), charset: v }; }
   return { type: lower(m[1]), charset: null };
 };
+/** The same as the standard writes it: small letters where they do not count, no gaps, each name once. `set`: with this charset instead of its own. */
+const mimeText = (s, set) => {
+  const m = /^[\t\n\r ]*([!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+)[\t\n\r ]*(?:;([^]*))?$/.exec(s ?? ''); if (!m) return ''; const all = new Map();
+  for (const p of (m[2] ?? '').matchAll(/[\t\n\r ]*([^;=]*)(?:=(?:"((?:[^"\\]|\\[^])*)"?[^;]*|([^;]*)))?(?:;|$)/g)) {
+    if (!p[0]) break; const k = lower(p[1]), v = p[2] !== undefined ? p[2].replace(/\\([^])/g, '$1') : p[3]?.replace(/[\t\n\r ]+$/, '');
+    if (TOKEN.test(k) && v !== undefined && (v || p[2] !== undefined) && /^[\t -~\x80-\xff]*$/.test(v) && !all.has(k)) all.set(k, v);
+  }
+  if (set) all.set('charset', set); let out = lower(m[1]); for (const [k, v] of all) out += `;${k}=${TOKEN.test(v) ? v : `"${v.replace(/["\\]/g, '\\$&')}"`}`; return out;
+};
+/** Of several `Content-Type` the last one that is a kind. */
+const lastMime = (s) => { let out = ''; for (const p of s?.match(/(?:"(?:[^"\\]|\\[^])*"?|[^,"])+/g) ?? []) { const m = mimeOf(p); if (m && m.type !== '*/*') out = mimeText(p, m.charset === null && out && mimeOf(out).type === m.type ? mimeOf(out).charset : undefined); } return out; };
 /** The kind that several `Content-Type` say together. */
 const mimeOfAll = (s) => { let out = null; for (const p of s?.match(/(?:"(?:[^"\\]|\\[^])*"?|[^,"])+/g) ?? []) { const m = mimeOf(p); if (!m || m.type === '*/*') continue; if (out && out.type === m.type) m.charset ??= out.charset; out = m; } return out; };
 const SAFE = new Set(['accept', 'accept-language', 'content-language', 'content-type', 'range']);
@@ -114,7 +128,7 @@ const body = {
   get bodyUsed() { const b = this.o$b; return !!b && (b.used || !!b.stream?.o$used); },
   async arrayBuffer() { going(this); return (await readBody(this)).b.slice().buffer; }, async bytes() { going(this); return (await readBody(this)).b.slice(); }, async text() { going(this); return textFrom((await readBody(this)).b); }, async json() { going(this); return parseJson(textFrom((await readBody(this)).b)); },
   textStream() { const b = this.o$b; if (!b) return textOfStream(streamOf(new Uint8Array(0))); if (this.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); return textOfStream(this.body); },
-  async blob() { going(this); const b = new Blob([(await readBody(this)).b]); b.o$t = lower(this.headers.get('content-type') ?? ''); return b; },
+  async blob() { going(this); const b = new Blob([(await readBody(this)).b]); b.o$t = lastMime(this.headers.get('content-type')); return b; },
   async formData() { going(this); const t = this.headers.get('content-type') ?? '', { b } = await readBody(this); if (/^application\/x-www-form-urlencoded/i.test(t)) { const d = new FormData(); d.o$list = parseQuery(b.byteLength ? native.decode(b, 'utf-8', false, true, 0, false) : ''); return d; } const m = /^multipart\/form-data.*boundary="?([^";]+)/i.exec(t), d = m && readMultipart(b, m[1]); if (!d) throw new TypeError('this is no form'); return d; },
 };
 const readBody = async (x) => { const b = x.o$b, box = (b) => ({ __proto__: null, b }); if (!b) return box(new Uint8Array(0)); if (x.bodyUsed || b.stream?.locked) throw new TypeError('this body was read already'); b.used = true; if (b.stream) { if (b.bytes) { b.stream.getReader(); b.stream.o$used = true; return box(b.bytes); } return gather(b.stream); } return box(b.bytes); };
@@ -179,7 +193,7 @@ const fetch = function fetch(x, o = undefined) {
   const near = nearby(r.o$url, 'connect', r.o$blob); if (near) { const a = r.o$blob ? partOf(near, r.o$h.get('range')) : near; later(() => done({ type: 'basic', ...a }, a.body)); return p.promise; }
   if (r.o$mode === 'no-cors' && r.o$redirect !== 'follow' && native.url(r.o$url)?.[10] !== location.origin) return Promise.reject(new TypeError('Failed to fetch: without CORS redirects have to be followed'));
   if (r.o$keep && r.o$b?.bytes) { const n = r.o$b.bytes.byteLength; if (keeping + n > 65536) return Promise.reject(new TypeError('Failed to fetch: more than 64 KB with keepalive')); keeping += n; const end = () => { keeping -= n; }; then.call(p.promise, end, end); }
-  const go = (bytes) => { if (!over) id = send({ url: r.o$url, keep: r.o$keep, low: r.o$priority === 'low' || onlyAhead(r.o$h), method: r.o$method, head: r.o$h.o$out(), from: r.o$referrer && r.o$referrer !== 'about:client' ? r.o$referrer : undefined, mode: r.o$mode, credentials: r.o$credentials, redirect: r.o$redirect, cache: r.o$cache, policy: r.o$referrer === '' ? 'no-referrer' : r.o$referrerPolicy, stream: !r.o$integrity && r.o$method !== 'HEAD' }, bytes, done); };
+  const go = (bytes) => { if (!over) { id = send({ url: r.o$url, keep: r.o$keep, low: r.o$priority === 'low' || onlyAhead(r.o$h), method: r.o$method, head: r.o$h.o$out(), from: r.o$referrer && r.o$referrer !== 'about:client' ? r.o$referrer : undefined, mode: r.o$mode, credentials: r.o$credentials, redirect: r.o$redirect, cache: r.o$cache, policy: r.o$referrer === '' ? 'no-referrer' : r.o$referrerPolicy, stream: !r.o$integrity && r.o$method !== 'HEAD' }, bytes, done); running.get(id).halts = true; } };
   if (r.o$b?.stream && !r.o$b.bytes) { if (r.o$keep) return Promise.reject(new TypeError('Failed to fetch: a stream cannot outlive the page')); then.call(gather(r.o$b.stream), (x) => go(x.b), (e) => { over = true; p.no(e); }); } else go(r.o$b?.bytes);
   return p.promise;
 };
@@ -191,8 +205,9 @@ const partOf = (a, range) => {
   let from = m[1] === '' ? size - +m[2] : +m[1], to = m[1] === '' || m[2] === '' ? size - 1 : +m[2]; if (m[1] === '' && from < 0) from = 0; if (from > to || from >= size) return { error: 'there is nothing in this range' }; to = Math.min(to, size - 1);
   return { ...a, status: 206, head: [a.head[0], ['content-length', String(to - from + 1)], ['content-range', `bytes ${from}-${to}/${size}`]], body: a.body.slice(from, to + 1) };
 };
+const bare_ = (s) => s.replace(/=+$/, '');
 /** Is this the file that `integrity` names? Without a hash that is known, yes, as the standard says. */
-const isWhole = (meta, buffer) => { const all = [...meta.matchAll(/(sha256|sha384|sha512)-([A-Za-z0-9+/=_-]+)/g)]; if (!all.length) return true; const best = all.map((m) => m[1]).sort().at(-1); const b = toBase64(new Uint8Array(native.digest(best.replace('sha', 'SHA-'), new Uint8Array(buffer)))); return all.some((m) => m[1] === best && m[2].replace(/-/g, '+').replace(/_/g, '/') === b); };
+const isWhole = (meta, buffer) => { const all = [...meta.matchAll(/(sha256|sha384|sha512)-([A-Za-z0-9+/=_-]+)/g)]; if (!all.length) return true; const best = all.map((m) => m[1]).sort().at(-1); const b = toBase64(new Uint8Array(native.digest(best.replace('sha', 'SHA-'), new Uint8Array(buffer)))); return all.some((m) => m[1] === best && bare_(m[2].replace(/-/g, '+').replace(/_/g, '/')) === bare_(b)); };
 
 // ---- XMLHttpRequest
 
@@ -212,60 +227,81 @@ const metaSet = (b) => {
 const isXml = (t) => /^(text|application)\/xml$|\+xml$/.test(t);
 class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
 class XMLHttpRequest extends XMLHttpRequestEventTarget {
-  constructor() { const x = Object.create(new.target.prototype); Object.assign(x, { o$e: null, o$s: 0, o$n: 0, o$kind: '', o$time: 0, o$with: false, o$j: null, o$b: null, o$out: undefined, o$failed: false, o$mime: null, o$h: null }); x.o$up = bare(XMLHttpRequestUpload); x.o$up.o$e = null; return x; }
+  constructor() { const x = Object.create(new.target.prototype); Object.assign(x, { o$e: null, o$s: 0, o$n: 0, o$kind: '', o$time: 0, o$with: false, o$j: null, o$b: null, o$out: undefined, o$failed: false, o$mime: null, o$h: null, o$list: null }); x.o$up = bare(XMLHttpRequestUpload); x.o$up.o$e = null; return x; }
   get readyState() { return this.o$s; } get upload() { return this.o$up; }
   get timeout() { return this.o$time; } set timeout(v) { if (!host && this.o$s > 0 && this.o$async === false) fail('InvalidAccessError', 'a request that is waited for has no timeout'); this.o$time = u32(v); this.o$clock(); }
   /** The time counts from the sending, also when it is set later. */
-  o$clock() { clearTimeout(this.o$timer); if (!this.o$sent || !this.o$async || !this.o$time) return; const n = this.o$n; this.o$timer = setTimeout(() => { if (n === this.o$n && this.o$sent) this.o$end('timeout'); }, Math.max(0, this.o$time - (now() - this.o$begun))); }
+  o$clock() { clearTimeout(this.o$timer); if (!this.o$sent || !this.o$async || !this.o$time) return; const n = this.o$n; const late = () => { if (n === this.o$n && this.o$sent) this.o$end('timeout'); };
+    // The page itself may have been busy: what has come by then is looked at first.
+    this.o$timer = setTimeout(() => { this.o$timer = setTimeout(late, 0); }, Math.max(0, this.o$time - (now() - this.o$begun))); }
   get withCredentials() { return this.o$with; } set withCredentials(v) { if (this.o$s > 1 || this.o$sent) fail('InvalidStateError', 'the request was sent'); this.o$with = !!v; }
   get responseType() { return this.o$kind; } set responseType(v) { v = str(v); if (!['', 'text', 'json', 'blob', 'arraybuffer', 'document'].includes(v) || (host && v === 'document')) return; if (this.o$s >= 3) fail('InvalidStateError', 'the answer is here already'); if (!host && this.o$s > 0 && this.o$async === false) fail('InvalidAccessError', 'a request that is waited for has no responseType'); this.o$kind = v; }
   open(method, url, async = true, user = null, password = null) {
     need(arguments, 2, 'open'); method = str(method); url = usv(url); if (user !== null) user = usv(user); if (password !== null) password = usv(password); if (!TOKEN.test(method)) fail('SyntaxError', `"${method}" is no method`); if (/^(connect|trace|track)$/i.test(method)) fail('SecurityError', `the method ${method} is not allowed`); if (/^(delete|get|head|options|post|put)$/i.test(method)) method = upper(method);
     let u = join(host ? url : inPage(url, document.o$set), document.o$base()); if (!u) fail('SyntaxError', `"${url}" is no address`); if (arguments.length < 3) async = true; if (!async && !host && (this.o$time || this.o$kind)) fail('InvalidAccessError', 'a request that is waited for has no timeout and no responseType');
     if (user !== null || password !== null) { if (user !== null) u = native.urlSet(u, 'username', user)[0]; if (password !== null) u = native.urlSet(u, 'password', password)[0]; }
-    if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$n++; this.o$blob = /^blob:/i.test(u) ? blobs.get(u.replace(/#.*$/, '')) : undefined; Object.assign(this, { o$upDone: true, o$method: method, o$url: u, o$async: !!async, o$h: new Headers(), o$j: null, o$b: null, o$out: undefined, o$failed: false, o$sent: false }); this.o$h.o$g = 'request'; if (this.o$s !== 1) { this.o$s = 1; fire(this, 'readystatechange'); }
+    if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$n++; this.o$blob = /^blob:/i.test(u) ? blobs.get(u.replace(/#.*$/, '')) : undefined; Object.assign(this, { o$upDone: true, o$method: method, o$url: u, o$async: !!async, o$h: new Headers(), o$j: null, o$b: null, o$out: undefined, o$list: null, o$failed: false, o$sent: false }); this.o$h.o$g = 'request'; if (this.o$s !== 1) { this.o$s = 1; fire(this, 'readystatechange'); }
   }
-  setRequestHeader(k, v) { need(arguments, 2, 'setRequestHeader'); k = str(k); if (/[^\0-\xff]/.test(k)) throw new TypeError('a header has only letters up to 255'); v = valueOf_(v); if (this.o$s !== 1 || this.o$sent) fail('InvalidStateError', 'the request is not open'); if (!TOKEN.test(k) || /[\0\r\n]/.test(v)) fail('SyntaxError', 'this is no header'); if (isForbidden(k, v)) return; const old = this.o$h.get(k); this.o$h.set(k, old === null ? v : `${old}, ${v}`); }
+  setRequestHeader(k, v) { need(arguments, 2, 'setRequestHeader'); k = str(k); if (/[^\0-\xff]/.test(k)) throw new TypeError('a header has only letters up to 255'); v = valueOf_(v); if (this.o$s !== 1 || this.o$sent) fail('InvalidStateError', 'the request is not open'); if (!TOKEN.test(k) || /[\0\r\n]/.test(v)) fail('SyntaxError', 'this is no header'); if (isForbidden(k, v)) return; const old = this.o$h.get(k); if (old === null) this.o$h.set(k, v); else this.o$h.o$l.find((e) => e[0] === lower(k))[1] += `, ${v}`; }
   overrideMimeType(m) { need(arguments, 1, 'overrideMimeType'); if (this.o$s >= 3) fail('InvalidStateError', 'the answer is here already'); m = str(m); this.o$mime = mimeOf(m) ? m : 'application/octet-stream'; }
   send(x = null) {
     // What is given becomes text before anything else is looked at.
     if (x !== null && x !== undefined && !(x instanceof Document) && !(x instanceof Blob) && !(isObject(x) && (bytesOf(x) || x[Symbol.toStringTag] === 'SharedArrayBuffer')) && !(x instanceof FormData) && !(x instanceof URLSearchParams)) x = usv(x);
     if (this.o$s !== 1 || this.o$sent) fail('InvalidStateError', 'the request is not open'); let b = null; if (isObject(x) && !(x instanceof Document)) bodyFrom(x); if (this.o$method === 'GET' || this.o$method === 'HEAD') x = null;
-    if (x !== null && x !== undefined) { b = x instanceof Document ? { bytes: utf8(x.o$html ? inside(x) : xmlOf(x, null, new Map([['xml', XML]]))), type: `${x.o$html ? 'text/html' : 'application/xml'};charset=UTF-8` } : bodyFrom(x); const t = this.o$h.get('content-type'); if (t === null) { if (b.type) this.o$h.set('Content-Type', b.type); } else if (typeof x === 'string' || x instanceof Document || x instanceof URLSearchParams) { const m = mimeOf(t); if (m?.charset && lower(m.charset) !== 'utf-8') this.o$h.set('Content-Type', t.replace(/(;\s*charset=)("[^"]*"?|[^;]*)/i, '$1UTF-8')); } }
+    if (x !== null && x !== undefined) { b = x instanceof Document ? { bytes: utf8(x.o$html ? inside(x) : xmlOf(x, null, new Map([['xml', XML]]))), type: `${x.o$html ? 'text/html' : 'application/xml'};charset=UTF-8` } : bodyFrom(x); const t = this.o$h.get('content-type'); if (t === null) { if (b.type) this.o$h.set('Content-Type', b.type); } else if (typeof x === 'string' || x instanceof Document || x instanceof URLSearchParams) { const m = mimeOf(t); if (m?.charset && lower(m.charset) !== 'utf-8') this.o$h.set('Content-Type', mimeText(t, 'UTF-8')); } }
     this.o$sent = true; const n = this.o$n, o = { url: this.o$url, method: this.o$method, head: this.o$h.o$out(), mode: 'cors', credentials: this.o$with ? 'include' : 'same-origin', listens: !!(b && this.o$async && this.o$up.o$e?.size) || undefined }, near = this.o$blob === undefined ? nearby(this.o$url) : this.o$method !== 'GET' ? { error: 'this can only be read' } : partOf(nearby(this.o$url, 'connect', this.o$blob), this.o$h.get('range')), size = b?.bytes?.byteLength ?? 0;
     if (!this.o$async) {
-      const [j, body_] = near ? [near, near.body] : (() => { const id = nextRequest(); const [h, bytes] = askNow({ do: 'fetch', id, redirect: 'follow', ...o }, id, b?.bytes); const j = parseJson(h); if (j.cookies !== undefined) { if (host) host.cookies(j.cookies); else cookies = j.cookies; } return [j, bytes]; })();
-      if (j.error !== undefined) { this.o$s = 4; this.o$failed = true; this.o$sent = false; fail('NetworkError', j.error); } this.o$j = j; this.o$b = new Uint8Array(body_ ?? 0); this.o$s = 4; this.o$sent = false; const e = { lengthComputable: true, loaded: this.o$b.length, total: this.o$b.length }; fire(this, 'readystatechange'); fire(this, 'load', e, ProgressEvent); fire(this, 'loadend', e, ProgressEvent); return;
+      const begun = now();
+      const [j, body_] = near ? [near, near.body] : (() => { const id = nextRequest(); const [h, bytes] = askNow(marked({ do: 'fetch', id, redirect: 'follow', limit: this.o$time || undefined, ...o }), id, b?.bytes); const j = parseJson(h); if (j.cookies !== undefined) { if (host) host.cookies(j.cookies); else cookies = j.cookies; } return [j, bytes]; })();
+      if (j.error !== undefined) { this.o$s = 4; this.o$failed = true; this.o$sent = false; if (this.o$time && now() - begun >= this.o$time) fail('TimeoutError', 'the answer did not come in time'); fail('NetworkError', j.error); } this.o$j = j; this.o$b = new Uint8Array(body_ ?? 0); this.o$s = 4; this.o$sent = false; const e = { lengthComputable: true, loaded: this.o$b.length, total: this.o$b.length }; fire(this, 'readystatechange'); fire(this, 'load', e, ProgressEvent); fire(this, 'loadend', e, ProgressEvent); return;
     }
     const wants = b && this.o$up.o$e?.size; this.o$upDone = !b; this.o$listens = !!wants; this.o$begun = now(); this.o$clock(); fire(this, 'loadstart', {}, ProgressEvent); if (wants) fire(this.o$up, 'loadstart', { lengthComputable: true, total: size }, ProgressEvent); if (n !== this.o$n || !this.o$sent) return;
+    // An answer that takes long comes in pieces. What is there is told not more often than every 50 ms.
+    let e = null, all = 0, told = -1, toldAt = 0;
+    const tell = (last) => {
+      if (all === told || (!last && told >= 0 && now() - toldAt < 50)) return true; told = all; toldAt = now(); e.loaded = all; const s = all ? 3 : 2;
+      if (all) { this.o$s = 3; this.o$out = undefined; fire(this, 'readystatechange'); if (n !== this.o$n || this.o$s !== 3) return false; }
+      fire(this, 'progress', e, ProgressEvent); return n === this.o$n && this.o$s === s;
+    };
     const done = (j, bytes) => {
-      if (n !== this.o$n || !this.o$sent) return; if (j.error !== undefined) { log('network', `${this.o$url}: ${j.error}`); this.o$end('error'); return; }
-      this.o$upDone = true; if (wants) { const e = { lengthComputable: true, loaded: size, total: size }; for (const k of ['progress', 'load', 'loadend']) fire(this.o$up, k, e, ProgressEvent); }
-      this.o$j = j; this.o$s = 2; fire(this, 'readystatechange'); if (n !== this.o$n || this.o$s !== 2) return; this.o$b = new Uint8Array(this.o$method === 'HEAD' ? 0 : bytes ?? 0); const e = { lengthComputable: j.head.some((h) => h[0] === 'content-length') && !j.head.some((h) => h[0] === 'content-encoding'), loaded: this.o$b.length, total: this.o$b.length };
-      if (!e.lengthComputable) e.total = 0; if (this.o$b.length) { this.o$s = 3; fire(this, 'readystatechange'); if (n !== this.o$n || this.o$s !== 3) return; fire(this, 'progress', e, ProgressEvent); if (n !== this.o$n || this.o$s !== 3) return; }
+      if (n !== this.o$n || !this.o$sent) return; if (j.error !== undefined) { log('network', `${this.o$url}: ${j.error}`); this.o$end(j.halted ? 'abort' : 'error'); return; }
+      if (!e) {
+        this.o$upDone = true; if (wants) { const e = { lengthComputable: true, loaded: size, total: size }; for (const k of ['progress', 'load', 'loadend']) fire(this.o$up, k, e, ProgressEvent); }
+        const long = j.head.find((h) => h[0] === 'content-length'), known = !!long && !j.head.some((h) => h[0] === 'content-encoding'); e = { lengthComputable: known, loaded: 0, total: known ? +long[1] || 0 : 0 };
+        this.o$j = j; this.o$list = []; this.o$s = 2; fire(this, 'readystatechange'); if (n !== this.o$n || this.o$s !== 2) return;
+      }
+      if (bytes?.byteLength && this.o$method !== 'HEAD') { this.o$list.push(bytes); all += bytes.byteLength; }
+      if (j.more) { if (all) tell(false); return; }
+      if (e.lengthComputable) e.total = all; if (!tell(true)) return;
+      const l = this.o$list; this.o$b = new Uint8Array(l.length > 1 ? joined(l) : l[0] ?? 0); this.o$list = null; this.o$out = undefined;
       this.o$s = 4; this.o$sent = false; fire(this, 'readystatechange'); if (n !== this.o$n) return; fire(this, 'load', e, ProgressEvent); if (n === this.o$n) fire(this, 'loadend', e, ProgressEvent);
     };
-    if (near) later(() => done({ ...near }, near.body)); else this.o$id = send(o, b?.bytes, done);
+    if (near) later(() => done({ ...near }, near.body)); else { this.o$id = send({ ...o, stream: true }, b?.bytes, done); running.get(this.o$id).halts = true; }
   }
-  o$end(how) { if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$s = 4; this.o$sent = false; this.o$failed = true; this.o$j = this.o$b = null; this.o$out = undefined; const n = this.o$n; fire(this, 'readystatechange'); if (n !== this.o$n) return; if (!this.o$upDone) { this.o$upDone = true; if (this.o$listens) { fire(this.o$up, how, {}, ProgressEvent); fire(this.o$up, 'loadend', {}, ProgressEvent); } } const m = this.o$n; fire(this, how, {}, ProgressEvent); if (m === this.o$n) fire(this, 'loadend', {}, ProgressEvent); }
+  /** These go on also when one of them opens it anew, as the standard says. */
+  o$end(how) { if (this.o$id) { letGo(this.o$id); this.o$id = 0; } this.o$s = 4; this.o$sent = false; this.o$failed = true; this.o$j = this.o$b = this.o$list = null; this.o$out = undefined; fire(this, 'readystatechange'); if (!this.o$upDone) { this.o$upDone = true; if (this.o$listens) { fire(this.o$up, how, {}, ProgressEvent); fire(this.o$up, 'loadend', {}, ProgressEvent); } } fire(this, how, {}, ProgressEvent); fire(this, 'loadend', {}, ProgressEvent); }
   abort() { if ((this.o$s === 1 && this.o$sent) || this.o$s === 2 || this.o$s === 3) this.o$end('abort'); if (this.o$s === 4) { this.o$s = 0; this.o$j = this.o$b = null; } }
   get status() { return this.o$j?.status ?? 0; } get statusText() { return this.o$j ? this.o$j.reason ?? REASONS[this.status] ?? '' : ''; } get responseURL() { return (this.o$j?.url ?? '').replace(/#.*$/, ''); }
   getResponseHeader(k) { need(arguments, 1, 'getResponseHeader'); k = lower(str(k)); const l = (this.o$j?.head ?? []).filter((h) => lower(h[0]) === k); return l.length ? l.map((h) => h[1]).join(', ') : null; }
-  getAllResponseHeaders() { const h = new Headers(); h.o$l = (this.o$j?.head ?? []).map(([k, v]) => [lower(k), v]); return h.o$sorted().map(([k, v]) => `${k}: ${v}\r\n`).join(''); }
-  o$type() { return this.o$mime ?? this.getResponseHeader('content-type') ?? ''; }
+  getAllResponseHeaders() { const h = new Headers(); h.o$l = (this.o$j?.head ?? []).map(([k, v]) => [lower(k), v]); return h.o$sorted().map((e) => [upper(e[0]), e]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map((e) => e[1]).map(([k, v]) => `${k}: ${v}\r\n`).join(''); }
   /** The kind of the answer. One that cannot be read counts as XML. */
   o$kindOf() { return (this.o$mime !== null ? mimeOf(this.o$mime) : mimeOfAll(this.getResponseHeader('content-type'))) ?? { type: 'text/xml', charset: null }; }
   o$text() {
-    const b = this.o$b; if (!b) return ''; const m = this.o$kindOf(); let set = native.encoding(m.charset ?? (this.o$mime !== null ? mimeOfAll(this.getResponseHeader('content-type'))?.charset : null) ?? '');
+    const b = this.o$s === 3 ? this.o$some() : this.o$b; if (!b) return ''; const m = this.o$kindOf(); let set = native.encoding(m.charset ?? (this.o$mime !== null ? mimeOfAll(this.getResponseHeader('content-type'))?.charset : null) ?? '');
     if (!set && this.o$kind !== 'text' && isXml(m.type)) set = native.encoding(/^\s*<\?xml[^>]*?\sencoding\s*=\s*["']([\w.:-]+)/.exec(binary(b.subarray(0, 1024)))?.[1] ?? '');
     if (!set && this.o$kind === 'document' && m.type === 'text/html') set = metaSet(b);
     this.o$set = set || 'utf-8'; return textBy(b, set || 'utf-8');
+  }
+  /** What is there while more comes, without the beginning of a letter at its end. */
+  o$some() {
+    const l = this.o$list; if (!l?.length) return null; if (l.length > 1) l.splice(0, l.length, joined(l)); const b = new Uint8Array(l[0]); let n = b.length;
+    while (n > 0 && b.length - n < 3 && (b[n - 1] & 0xc0) === 0x80) n--; const need = n > 0 ? b[n - 1] >= 0xf0 ? 4 : b[n - 1] >= 0xe0 ? 3 : b[n - 1] >= 0xc0 ? 2 : 1 : 1; return need > b.length - n + 1 ? b.subarray(0, n - 1) : b;
   }
   get responseText() { if (this.o$kind !== '' && this.o$kind !== 'text') fail('InvalidStateError', 'the answer is no text'); if (this.o$s < 3) return ''; return this.o$out ??= this.o$text(); }
   get responseXML() { if (this.o$kind !== '' && this.o$kind !== 'document') fail('InvalidStateError', 'the answer is no document'); if (this.o$s !== 4 || !this.o$b) return null; if (this.o$xml && this.o$xml[0] === this.o$b) return this.o$xml[1]; const t = this.o$kindOf().type, isHtml = t === 'text/html'; let d = null; if (isHtml ? this.o$kind === 'document' : isXml(t)) { d = parseDocument(this.o$text(), isHtml ? t : 'application/xml'); d.o$set = setName(this.o$set); if (!isHtml && d.documentElement?.o$q === 'parsererror') d = null; else { d.o$url = this.responseURL; const t = RealDate.parse(this.getResponseHeader('last-modified') ?? ''); if (t === t) d.o$since = t; } } this.o$xml = [this.o$b, d]; return d; }
   get response() {
     if (this.o$kind === '' || this.o$kind === 'text') return this.responseText; if (this.o$s !== 4 || !this.o$b) return null; if (this.o$kind === 'document') return this.responseXML; if (this.o$out !== undefined) return this.o$out;
-    switch (this.o$kind) { case 'arraybuffer': return this.o$out = this.o$b.slice().buffer; case 'blob': return this.o$out = new Blob([this.o$b], { type: this.o$mime === null && !mimeOfAll(this.getResponseHeader('content-type')) ? 'text/xml' : this.o$type() }); case 'json': try { return this.o$out = parseJson(textFrom(this.o$b)); } catch { return this.o$out = null; } }
+    switch (this.o$kind) { case 'arraybuffer': return this.o$out = this.o$b.slice().buffer; case 'blob': { const b = new Blob([this.o$b]); b.o$t = (this.o$mime !== null ? mimeText(this.o$mime) : lastMime(this.getResponseHeader('content-type'))) || 'text/xml'; return this.o$out = b; } case 'json': try { return this.o$out = parseJson(textFrom(this.o$b)); } catch { return this.o$out = null; } }
     return null;
   }
 }

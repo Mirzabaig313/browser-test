@@ -34,6 +34,12 @@ priv fn runs(kind: str, body: str, sure: bool) -> bool {
     owl.keeper.rules.is_no_script(l, body, false) is .None
 }
 
+test "lists of names, and several kinds" {
+    let l = h([("a", "x-b, , X-C"), ("b", "x-b"), ("b", "bad value")])
+    assert !owl.keeper.rules.has_no_name(l, "a") && owl.keeper.rules.has_no_name(l, "b") && !owl.keeper.rules.has_no_name(l, "c")
+    assert !runs("text/javascript, image/jpeg", "a()", false) && runs("image/jpeg, text/javascript;charset=x", "a()", false) && runs("text/javascript, nonsense", "a()", true)
+}
+
 test "what is no script" {
     assert runs("text/javascript; charset=x", "{\"a\":1}", true) && runs("", "a()", false) && runs("text/plain", "a()", false) && runs("application/octet-stream", "{a: 1}", false) && runs("", " [1].map(f)", false)
     assert !runs("application/json", "a()", false) && !runs("text/plain", " {\"secret\": 1}", false) && !runs("", "<!doctype html>", false) && !runs("text/plain", "a()", true) && !runs("", ")]}'\n[1]", false)
@@ -82,7 +88,7 @@ priv fn good(all: Vec<(str, str)>) -> u64 { if owl.keeper.cache.life(h(all)) is 
 test "what is kept and for whom" {
     let c = owl.keeper.cache.Cache {}
     let u = "https://a.example/x.js"
-    c.keep(key("a", u), [], h([("cache-control", "max-age=60"), ("set-cookie", "a=1")]), [1], false, 0)
+    c.keep(key("a", u), 200, [], h([("cache-control", "max-age=60"), ("set-cookie", "a=1")]), [1], false, 0)
     assert c.find(key("a", u), [], .Default, S) is .Good(_)
     assert c.at(0) is .Some(k) && k.head.len() == 1 && k.body.len() == 1
     assert c.find(key("a", u), [], .Default, 61 * S) is .Nothing
@@ -103,7 +109,7 @@ test "how long it is good" {
 
 test "asks again and varies" {
     let c = owl.keeper.cache.Cache {}
-    c.keep(key("a", "u"), h([("Origin", "https://a")]), h([("cache-control", "no-cache"), ("etag", "\"1\""), ("vary", "Origin")]), [7], false, 0)
+    c.keep(key("a", "u"), 200, h([("Origin", "https://a")]), h([("cache-control", "no-cache"), ("etag", "\"1\""), ("vary", "Origin")]), [7], false, 0)
     assert c.find(key("a", "u"), h([("Origin", "https://b")]), .Default, S) is .Nothing
     assert c.find(key("a", "u"), h([("origin", "https://a")]), .Default, S) is .Old(ask) && ask.len() == 1 && ask[0].name == "If-None-Match"
     assert c.again(key("a", "u"), h([("cache-control", "max-age=60"), ("content-length", "0")]), S) is .Some(k) && k.body.len() == 1 && owl.keeper.rules.first(k.head, "content-length") is .None
@@ -112,7 +118,7 @@ test "asks again and varies" {
 
 test "the cache has an end" {
     let c = owl.keeper.cache.Cache {}
-    for i in 0u64..40 { c.keep(key("a", "$i"), [], h([("cache-control", "max-age=60")]), Vec.filled(900_000, 0), false, 0) }
+    for i in 0u64..40 { c.keep(key("a", "$i"), 200, [], h([("cache-control", "max-age=60")]), Vec.filled(900_000, 0), false, 0) }
     assert c.all.len() == 9 && c.bytes == 8_100_000
     assert c.find(key("a", "39"), [], .Default, 1) is .Good(_)
 }
