@@ -616,9 +616,12 @@ priv fn drive(mut p: Page, mut s: owl.keeper.load.Shared) -> bool needs { owl.ke
                     }
                     if !p.runs[i].pieces && !p.runs[i].flows { continue }
                     if !p.runs[i].flows {
-                        if !owl.keeper.rules.is_slow(p.runs[i].load.got.head) && std.sys.Clock.now() - p.runs[i].since < PATIENCE { continue }
+                        let stays = owl.keeper.rules.is_slow(p.runs[i].load.got.head)
+                        if !stays && std.sys.Clock.now() - p.runs[i].since < PATIENCE { continue }
                         let flowing: u64 = 0
                         for r in p.runs { if r.flows && !r.big { flowing += 1 } }
+                        // A file that only comes slowly is given whole, at its end: a scene asks for 70 pictures at once.
+                        if flowing >= STREAMS && !stays { continue }
                         if flowing >= STREAMS { p.runs[i].load.stop(); p.runs[i].over = .Some("too many answers that stay open"); break }
                         p.runs[i].flows = true
                         let c = p.cookies_of(s.jar, p.runs[i].who)

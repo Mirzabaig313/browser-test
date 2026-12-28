@@ -37,6 +37,9 @@ FILES = {
     "/cookie2": (HTML, "<p id=out><script>out.textContent=document.cookie+' '+localStorage.getItem('k')</script>"),
     "/reach": (HTML, """<p id=out><script>Promise.all(['http://127.0.0.1:1/','ftp://127.0.0.1/','file:///etc/hosts','data:x'].map((u)=>fetch(u,{mode:'no-cors'}).then(()=>'OPEN',(e)=>e.name))).then(a=>{out.textContent=a.join(' ')})</script>"""),
     "/scopes": (HTML, "<p id=out><script>out.textContent=[typeof native,typeof owl,typeof __owl,typeof process,typeof require,typeof Worker,typeof SharedWorker].join(' ')</script>"),
+    # More slow files at once than answers may stay open, as when a scene fetches its pictures.
+    # From two names, as only a few at once come from one.
+    "/drops": (HTML, "<p id=out><script>Promise.all([...Array(12).keys()].map((i) => fetch((i % 2 ? 'http://localhost:' + location.port : '') + '/drop?' + i).then((r) => r.text()))).then((l) => { out.textContent = 'whole ' + l.filter((t) => t.length === 2001).length; }, (e) => { out.textContent = 'failed ' + e; });</script>"),
     "/bytes": (HTML, """<p id=out><script>const b=new ArrayBuffer(4096),all=new Uint8Array(b).fill(65),end=new Uint8Array(b,4093,3);end.set([120,121,122]);
 (async()=>{const d=new TextDecoder(),x=[d.decode(end),d.decode(new DataView(b,4094)),d.decode(new Uint8Array(b,4096)).length,await new Response(new Blob([end,end])).text()];const h=async(v)=>new Uint8Array(await crypto.subtle.digest('SHA-256',v)).join('');
 x.push(await h(end)===await h(new TextEncoder().encode('xyz')));x.push((await(await fetch('/sent',{method:'POST',body:end})).text()).slice(-3));try{b.transfer?.();d.decode(end);x.push('alive')}catch(e){x.push(e.name)}out.textContent=x.join(' ')})()</script>"""),
@@ -93,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]; body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(); seen.append((self.command, self.path, body))
         if p == "/slow.js": time.sleep(.3)
         if p == "/ahead.txt": time.sleep(1.5)
+        if p == "/drop":   # a file that needs longer than the second after which an answer may come in parts
+            self.send_response(200); self.send_header("Content-Length", "2001"); self.send_header("Access-Control-Allow-Origin", "*"); self.end_headers(); self.wfile.write(b"a" * 1000); self.wfile.flush(); time.sleep(1.2); self.wfile.write(b"b" * 1000); self.wfile.flush(); time.sleep(.6); self.wfile.write(b"c"); return
         if p == "/nothing": self.send_response(204); self.end_headers(); return
         kind, text = (HTML, f"<h1>Sent</h1><p>{body}") if p == "/sent" else FILES.get(p, (HTML, "nothing here")); b = text.encode("cp1252" if "1252" in kind else "utf-8")
         if p == "/from": b = (self.headers.get("referer") or "none").replace(BASE, "").encode()
@@ -150,7 +155,7 @@ TESTS = {
     "promises": lambda a, t: [] if a.ask("open", url=BASE + "/later").count("Get") else ["another page after it"], "greedy": lambda a, t: has("more than it may")(a, t) + has("Get")(a, a.ask("open", url=BASE + "/later")),
     "deep": has("made true"), "recursion": has("RangeError"), "timers": has("2 s later"), "animated": animated, "later": button, "cookie": link, "reach": has("TypeError TypeError TypeError"),
     "scopes": has("undefined undefined undefined undefined undefined function function"), "crowd": has("the timer came"), "typed": has("json true 32 2 TypeError TypeError TypeError true"), "streams": has("abcd|ef|true|in parts|one two|TypeError"), "old": has("?a=%E4&b=%80 ?a=%C3%A4"),
-    "referrer": lambda a, t: has("/referrer | /own | none | / | /referrer")(a, t) + ["another website as the referrer"] * ("other.example" in t), "whole": has("fine refused"), "time": has("12.345,6", "janvier"), "bytes": has("xyz yz 0 xyzxyz true xyz alive"),
+    "referrer": lambda a, t: has("/referrer | /own | none | / | /referrer")(a, t) + ["another website as the referrer"] * ("other.example" in t), "drops": has("whole 12"), "whole": has("fine refused"), "time": has("12.345,6", "janvier"), "bytes": has("xyz yz 0 xyzxyz true xyz alive"),
 }
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); BASE = f"http://127.0.0.1:{s.server_address[1]}"; bad = 0
 for name, test in TESTS.items():
