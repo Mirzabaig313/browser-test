@@ -1,5 +1,6 @@
 /// The module loader of JavaScriptCore. `JSScript`, `moduleLoaderDelegate` and `evaluateJSScript:` are in the framework, but not in its
-/// headers, and only Objective-C reaches them.
+/// headers, and only Objective-C reaches them. On Linux the same is done by `linux/script.cpp`: a context is a number of it, and who waits for a
+/// module is kept there.
 namespace owl.world.modules
 
 /// The text of a module, or why there is none.
@@ -26,6 +27,19 @@ pub extern service Objc {
     fn send_letters(o: u64, sel: u64) -> Option<std.ffi.CStr> = "objc_msgSend"
     fn send_context(o: u64, sel: u64) -> owl.world.jsc.Ctx = "objc_msgSend"
     fn send_value(o: u64, sel: u64) -> owl.world.jsc.Val = "objc_msgSend"
+
+    // On Linux, see `linux/script.cpp`. A context is a number of it.
+    fn start() = "owl_script_start"
+    fn make(beside: u64) -> u64 = "owl_script_context"
+    fn ref_of(world: u64) -> owl.world.jsc.Ctx = "owl_script_context_of"
+    fn listen(world: u64, state: u64) = "owl_script_listen"
+    fn let_go(world: u64) = "owl_script_release"
+    fn read(source: [u8], name: [u8], module: u32) -> u64 = "owl_script_read"
+    fn drop(source: u64) = "owl_script_drop"
+    fn evaluate(world: u64, source: u64) -> Option<owl.world.jsc.Val> = "owl_script_evaluate"
+    fn run(world: u64, name: [u8]) -> Option<owl.world.jsc.Val> = "owl_script_run"
+    fn give(world: u64, name: [u8], source: u64, why: [u8]) -> u64 = "owl_script_give"
+
     @c_symbol("owl_world_fetch") fn fetch_code() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64) -> ()>
 }
 
@@ -39,14 +53,32 @@ fn letters(s: u64) -> str needs { Objc } {
 }
 
 /// Makes a context of JavaScriptCore whose modules come from us. Gives the JSContext, which nobody lets go.
-pub fn context() -> u64 needs { Objc } { Objc.send(Objc.class(c"JSContext"), Objc.sel(c"new")) }
+pub fn context() -> u64 needs { Objc } {
+    if std.os.target() is .Linux { Objc.make(0) } else { Objc.send(Objc.class(c"JSContext"), Objc.sel(c"new")) }
+}
 /// Another one in the same machine, or 0.
-pub fn beside(context: u64) -> u64 needs { Objc } { Objc.send1(Objc.send(Objc.class(c"JSContext"), Objc.sel(c"alloc")), Objc.sel(c"initWithVirtualMachine:"), Objc.send(context, Objc.sel(c"virtualMachine"))) }
-pub fn context_of(context: u64) -> owl.world.jsc.Ctx needs { Objc } { Objc.send_context(context, Objc.sel(c"JSGlobalContextRef")) }
-/// An array of Foundation.
-pub fn list() -> u64 needs { Objc } { Objc.send(Objc.class(c"NSMutableArray"), Objc.sel(c"new")) }
+pub fn beside(context: u64) -> u64 needs { Objc } {
+    if std.os.target() is .Linux { Objc.make(context) } else {
+        Objc.send1(Objc.send(Objc.class(c"JSContext"), Objc.sel(c"alloc")), Objc.sel(c"initWithVirtualMachine:"), Objc.send(context, Objc.sel(c"virtualMachine")))
+    }
+}
+pub fn context_of(context: u64) -> owl.world.jsc.Ctx needs { Objc } {
+    if std.os.target() is .Linux { Objc.ref_of(context) } else { Objc.send_context(context, Objc.sel(c"JSGlobalContextRef")) }
+}
+/// Lets a context go, or a list, or a loader.
+pub fn release(o: u64) needs { Objc } {
+    if std.os.target() is .Linux { Objc.let_go(o) } else { Objc.release(o) }
+}
+/// What Foundation makes on the way is let go at the end of a pool. Linux has none of that.
+pub fn pool() -> u64 needs { Objc } { if std.os.target() is .Linux { 0 } else { Objc.pool() } }
+pub fn pool_end(p: u64) needs { Objc } { if std.os.target() is .Linux { } else { Objc.pool_end(p) } }
+/// An array of Foundation. On Linux 0.
+pub fn list() -> u64 needs { Objc } { if std.os.target() is .Linux { 0 } else { Objc.send(Objc.class(c"NSMutableArray"), Objc.sel(c"new")) } }
 /// Gives the loader, which the context does not hold.
 pub fn listen(context: u64, state: u64) -> u64 needs { Objc, std.Unsafe } {
+    if std.os.target() is .Linux { Objc.listen(context, state); 0 } else { listen_mac(context, state) }
+}
+fn listen_mac(context: u64, state: u64) -> u64 needs { Objc, std.Unsafe } {
     let class = Objc.class(c"OwlLoader")
     if class == 0 {
         class = Objc.class_new(Objc.class(c"NSObject"), c"OwlLoader", 0)
@@ -61,21 +93,33 @@ pub fn listen(context: u64, state: u64) -> u64 needs { Objc, std.Unsafe } {
     o
 }
 
+/// The same on Linux.
+@c_fn("owl_world_wanted")
+pub fn on_wanted(state: u64, text: owl.world.jsc.Str) {
+    if std.os.target() is .Linux {
+        provide { Objc, owl.world.jsc.Js, std.Unsafe } {
+            let h = owl.world.state.Home { at: state }
+            let name = text.utf8().into_str() catch { _ => "" }
+            if take(h, name) is .Some(x) { deliver(h, name, x) } else { want(h, name) }
+        }
+    }
+}
 /// JavaScriptCore needs a module.
 @c_fn("owl_world_fetch")
 pub fn on_fetch(this: u64, cmd: u64, context: u64, name: u64, resolve: u64, reject: u64) {
-    provide { Objc, owl.world.jsc.Js, std.Unsafe } {
-        let h = owl.world.state.Home { at: std.ffi.Ptr.from_raw<u64>(Objc.room(this)).read() }
-        let n = letters(Objc.send(name, Objc.sel(c"toString")))
-        if take(h, n) is .Some(x) {
-            hand_over(context, x, n, resolve, reject)
-            return
-        }
-        // An array retains what is in it. First this, then the question: the answer may come at once.
-        let s = h.get().waiting
-        for x in [name, resolve, reject] { Objc.send_add(s, Objc.sel(c"addObject:"), x) }
-        want(h, n)
+    provide { Objc, owl.world.jsc.Js, std.Unsafe } { if std.os.target() is .Linux { } else { on_fetch_mac(this, context, name, resolve, reject) } }
+}
+fn on_fetch_mac(this: u64, context: u64, name: u64, resolve: u64, reject: u64) needs { Objc, owl.world.jsc.Js, std.Unsafe } {
+    let h = owl.world.state.Home { at: std.ffi.Ptr.from_raw<u64>(Objc.room(this)).read() }
+    let n = letters(Objc.send(name, Objc.sel(c"toString")))
+    if take(h, n) is .Some(x) {
+        hand_over(context, x, n, resolve, reject)
+        return
     }
+    // An array retains what is in it. First this, then the question: the answer may come at once.
+    let s = h.get().waiting
+    for x in [name, resolve, reject] { Objc.send_add(s, Objc.sel(c"addObject:"), x) }
+    want(h, n)
 }
 /// The module, if it is here. It is given away once.
 fn take(h: owl.world.state.Home, name: str) -> Option<Source> needs { owl.world.jsc.Js, std.Unsafe } {
@@ -102,6 +146,9 @@ pub fn want(h: owl.world.state.Home, name: str) needs { owl.world.jsc.Js, std.Un
 
 /// Runs a JSScript that is no module, and gives what it gives.
 pub fn evaluate(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Objc, owl.world.jsc.Js } {
+    if std.os.target() is .Linux { if code == 0 { .None } else { Objc.evaluate(context, code) } } else { evaluate_mac(context, code) }
+}
+fn evaluate_mac(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Objc, owl.world.jsc.Js } {
     let v = if code == 0 { 0u64 } else { Objc.send1(context, Objc.sel(c"evaluateJSScript:"), code) }
     if v == 0 { return .None }
     let f = Objc.send_value(v, Objc.sel(c"JSValueRef"))
@@ -110,6 +157,12 @@ pub fn evaluate(context: u64, code: u64) -> Option<owl.world.jsc.Val> needs { Ob
 }
 /// A JSScript, or 0 and why there is none. `kind`: 0 a script, 1 a module.
 pub fn script(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) needs { Objc } {
+    if std.os.target() is .Linux {
+        let s = Objc.read(source, url, if kind == 1 { 1u32 } else { 0u32 })
+        (s, if s == 0 { "bad address" } else { "" })
+    } else { script_mac(context, source, url, kind) }
+}
+fn script_mac(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) needs { Objc } {
     let u = text(url)
     let address = Objc.send1(Objc.class(c"NSURL"), Objc.sel(c"URLWithString:"), u)
     Objc.release(u)
@@ -122,13 +175,16 @@ pub fn script(context: u64, source: [u8], url: str, kind: i64) -> (u64, str) nee
     if x != 0 { return (x, "") }
     (0, if e[0] == 0 { "the module could not be read" } else { letters(Objc.send(e[0], Objc.sel(c"localizedDescription"))) })
 }
-fn hand_over(context: u64, x: Source, name: str, resolve: u64, reject: u64) needs { Objc } {
-    let value = Objc.class(c"JSValue")
-    // The first letter says what kind of error it is, see `lostWhy` in `net.js`.
-    let (s, why) = match x {
+/// A module that came, or 0 and why there is none. The first letter says what kind of error it is, see `lostWhy` in `net.js`.
+fn read_in(context: u64, x: Source, name: str) -> (u64, str) needs { Objc } {
+    match x {
         .Text(b) => { let (s, w) = script(context, b, name, 1); (s, "\u{1}$w") }
         .Lost(w) => { let b: [u8] = w; (0u64, if b.len > 0 && b[0] < 4 { w.clone() } else { "\u{3}$w" }) }
     }
+}
+fn hand_over(context: u64, x: Source, name: str, resolve: u64, reject: u64) needs { Objc } {
+    let value = Objc.class(c"JSValue")
+    let (s, why) = read_in(context, x, name)
     let v = if s != 0 { Objc.send2(value, Objc.sel(c"valueWithObject:inContext:"), s, context) } else {
         let t = text(why)
         let v = Objc.send2(value, Objc.sel(c"valueWithNewErrorFromMessage:inContext:"), t, context)
@@ -140,6 +196,15 @@ fn hand_over(context: u64, x: Source, name: str, resolve: u64, reject: u64) need
 
 /// Gives a module to all who wait for it, or keeps it until somebody does.
 pub fn deliver(h: owl.world.state.Home, name: str, x: Source) needs { Objc, owl.world.jsc.Js, std.Unsafe } {
+    if std.os.target() is .Linux {
+        let context = h.get().context
+        let (s, why) = read_in(context, x, name)
+        let n = Objc.give(context, name, s, why)
+        Objc.drop(s)
+        if n == 0 { keep(h, name, x) }
+    } else { deliver_mac(h, name, x) }
+}
+fn deliver_mac(h: owl.world.state.Home, name: str, x: Source) needs { Objc, owl.world.jsc.Js, std.Unsafe } {
     let s = h.get()
     let count = Objc.sel(c"count")
     let at = Objc.sel(c"objectAtIndex:")
@@ -161,7 +226,10 @@ pub fn run(h: owl.world.state.Home, source: [u8], url: str) -> owl.world.jsc.Val
     let context = h.get().context
     let (s, why) = script(context, source, url, 1)
     if s == 0 { fail owl.world.jsc.Refused { why: "\u{1}$why" } }
+    let r: Option<owl.world.jsc.Val> = if std.os.target() is .Linux { Objc.drop(s); Objc.run(context, url) } else { run_mac(context, s) }
+    if r is .Some(v) { v } else { fail owl.world.jsc.Refused { why: "the module gave nothing" } }
+}
+fn run_mac(context: u64, s: u64) -> Option<owl.world.jsc.Val> needs { Objc } {
     let v = Objc.send1(context, Objc.sel(c"evaluateJSScript:"), s)
-    if v == 0 { fail owl.world.jsc.Refused { why: "the module gave nothing" } }
-    Objc.send_value(v, Objc.sel(c"JSValueRef"))
+    if v == 0 { .None } else { .Some(Objc.send_value(v, Objc.sel(c"JSValueRef"))) }
 }

@@ -183,7 +183,7 @@ const withFrames = () => {
     for (const k of ['window', 'self', 'frames']) put(k, () => viewOf(box));
     put('document', () => box.doc); put('location', () => at, (v) => { at.assign(v); }); put('parent', () => box.gone ? null : box.up ? viewOf(box.up) : W); put('top', () => box.gone ? null : W);
     put('frameElement', () => box.gone ? null : box.e); put('closed', () => box.gone); put('length', () => box.gone ? 0 : framesIn(box.doc).length); put('origin', () => location.origin);
-    put('name', () => box.name, (v) => { box.name = str(v); }); put('postMessage', () => (x, to, list) => { sendTo(box, x, to, list); });
+    put('name', () => box.name, (v) => { box.name = str(v); }); put('status', () => box.status ?? '', (v) => { box.status = str(v); }); put('postMessage', () => (x, to, list) => { sendTo(box, x, to, list); });
     ['innerWidth', 'innerHeight'].forEach((k, i) => put(k, () => isMeasured(box.doc) ? windowSize(box.doc)[i] : i ? win.h : win.w));
     for (const [k, i] of [['scrollX', 0], ['pageXOffset', 0], ['scrollY', 1], ['pageYOffset', 1]]) put(k, () => { const e = rootOfScroll(box.doc); return e ? scrollOf(e)[i] : 0; });
     for (const k of ['scroll', 'scrollTo', 'scrollBy']) put(k, () => (...a) => { rootOfScroll(box.doc)?.[k](...a); });

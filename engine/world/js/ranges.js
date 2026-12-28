@@ -85,7 +85,7 @@ class Range extends AbstractRange {
     const f = parseInside(str(s), e);
     // Unlike those in `innerHTML`, these scripts run.
     for (let n = after(f, f); n; n = after(n, f)) if (n.o$q === 'script' && n.o$x) n.o$x.started = false;
-    return f;
+    flush(); return f;
   }
   /** One frame around all that have a size; without any the first one. */
   getBoundingClientRect() {

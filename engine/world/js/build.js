@@ -8,7 +8,9 @@ class Builder {
   /** `inside`: the element whose inside this is, as `h:div`, or null for a whole page. `live`: the document of the page. Its scripts run in between, and what they do is seen. */
   constructor(text, inside, quirks, scripts, root, live, roots) {
     const r = native.tParse(text, inside, quirks, scripts, numberOf(root));
-    this.k = r >> 1; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null; this.written = false;
+    this.k = r >> 2; this.quirks = (r & 1) === 1; this.doc = docOf(root); this.live = live; this.roots = roots; this.to = 0; this.form = this.table = null; this.written = false;
+    // Has any element another registry than its document? Then we have to hear of each.
+    this.regs = (tally.registries && (this.doc.o$x?.reg || root.o$x?.reg !== undefined)) || (r & 2) !== 0;
   }
   /** Where the next node goes. */
   place(kind, name) {
@@ -31,11 +33,11 @@ class Builder {
     reshape();
     for (;;) {
       // Which nodes to hear of: all of them, or those that can be custom elements. In a new fragment there is nobody yet who looks.
-      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.form || (live && (this.written || endedHead !== null)) ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
-      seeNew();
+      const r = native.tRun(this.k, this.to, (live && !nobodyLooks()) || this.form || this.regs || (live && (this.written || endedHead !== null)) ? 2 : (tally.someCustom ? 1 : 0) + (live ? 4 : 0)), n = r >>> 3;
+      seeNew(); if (live) reshape();
       if (r & 4) for (const id of native.tNewIds(this.k)) if (native.tId(numberOf(this.doc), id) !== 0) nameThe(id);
       switch (r & 3) {
-        case 0: return null;
+        case 0: if (tally.policed) styledIn(this.doc); return null;
         case 1: this.made(n); break;
         case 2: {
           const e = nodeAt(n);
@@ -54,16 +56,24 @@ class Builder {
     if (i === 0) { const [kind, name, a, b] = native.tRare(this.k); if (kind === 10) this.put(makeDoctype(this.doc, name, a, b)); else { const p = makeData(ProcessingInstruction, 7, this.doc, a); p.o$q = name; this.put(p); } return; }
     const w = Tw[i], kind = w & 15;
     if (kind === 3) { const to = this.place(strip(native.tText(i)) ? 3 : 0), l = to.o$l; if (l !== null && l.o$t === 3 && to.o$t !== 9) { replaceData(l, l.o$s.length, 0, native.tText(i)); native.tFree(i); return; } }
-    let e = makeObject(i, this.doc, false);
+    let e = makeObject(i, docOf(nodeAt(Tw[0])), false);
     if (kind !== 1) { this.put(e); return; }
     // The body is there already: this one only says more about it.
     if (endedHead !== null && this.live && !this.written && e.o$q === 'body' && e.o$u === HTML && document.body && nodeAt(Tw[0]) === document.documentElement) {
       const b = document.body; for (const k of e.getAttributeNames()) if (!hasAttr(b, k)) b.setAttribute(k, e.getAttribute(k)); this.to = numberOf(b); return;
     }
+    // What is in a template belongs to its own document, which has no custom elements.
+    let reg, keep = false; const doc = e.o$d, live = this.live && !!doc.o$view;
+    if (this.regs) { const up = nodeAt(Tw[0]).o$x; keep = e.o$u === HTML && hasAttr(e, 'customelementregistry'); reg = keep ? null : up?.reg; if (reg !== undefined) setReg(e, reg, keep); }
     if (tally.someCustom && e.o$u === HTML) {
-      const is = attr(e, 'is'), def = is !== null || e.o$q.includes('-') ? findDefinition(e.o$q, is, e.o$d) : null;
-      if (def) { const a = e.o$a; objects[i] = undefined; native.tFree(i, true); e = makeCustom(def, this.doc, e.o$q, null, is, this.live); if (a) for (let k = 0; k < a.length; k += 2) { putAttr(e, a[k], a[k + 1]); if (typeof a[k] === 'string' && a[k].startsWith('on')) attrHandler(e, a[k], a[k + 1]); } }
-      if (tally.waiting.length) flush();
+      const is = attr(e, 'is'), def = is !== null || e.o$q.includes('-') ? definitionIn(reg === undefined ? registryAt(doc) : reg, e.o$q, is) : null;
+      if (def) {
+        const a = e.o$a; objects[i] = undefined; native.tFree(i, true);
+        e = whileClosed(live ? doc : null, () => makeCustom(def, doc, e.o$q, null, is, live, reg));
+        if (a) for (let k = 0; k < a.length; k += 2) { if (live && (tally.watchers || e.o$a !== null) && typeof a[k] === 'string') { setAttr(e, a[k], a[k + 1]); continue; } putAttr(e, a[k], a[k + 1]); if (typeof a[k] === 'string' && a[k].startsWith('on')) attrHandler(e, a[k], a[k + 1]); }
+        if (keep) setReg(e, null, true);
+      }
+      if (tally.waiting.length && live) whileClosed(doc, flush);
     }
     const hook = e.o$hook?.attr; if (hook && e.o$a && e.o$i === i) for (let k = 0; k < e.o$a.length; k += 2) if (typeof e.o$a[k] === 'string') hook.call(e.o$hook, e, e.o$a[k], null, e.o$a[k + 1]);
     if (e.o$q === 'script') { more(e).parser = this.live; e.o$x.started = !this.live; }
@@ -78,8 +88,8 @@ class Builder {
     if (mode !== 'open' && mode !== 'closed') return false;
     if (to.o$x?.shadow) return false;
     try {
-      const r = attachShadow(to, { mode, clonable: hasAttr(e, 'shadowrootclonable'), serializable: hasAttr(e, 'shadowrootserializable'), delegatesFocus: hasAttr(e, 'shadowrootdelegatesfocus') });
-      r.o$declared = true; e.o$content = r;
+      const r = attachShadow(to, { mode, clonable: hasAttr(e, 'shadowrootclonable'), serializable: hasAttr(e, 'shadowrootserializable'), delegatesFocus: hasAttr(e, 'shadowrootdelegatesfocus') }, hasAttr(e, 'shadowrootcustomelementregistry') ? null : undefined, true);
+      r.o$declared = r.o$known = true; e.o$content = r;
       return true;
     } catch { return false; }
   }
@@ -88,14 +98,17 @@ class Builder {
 const tellLoud = () => { for (const [tag, M] of [...htmlMakers, ...svgMakers]) { const h = M.prototype.o$hook; if (h && (h.make || h.attr || (h.in && !h.quiet) || h.kids || h.out || h.adopt)) native.tLoud(tag); } };
 
 /** What HTML text is inside of an element: the parsing of a cell is not that of a list. */
-const parseInside = (s, e, roots = false) => {
+/** `at`: whose registry of custom elements it gets, when that is not the element. */
+const parseInside = (s, e, roots = false, at = e) => {
   const doc = e.o$content ? e.o$content.o$d : e.o$d, f = makeFragment(doc);
   if (!e.o$d.o$html) { parseXml(s, f, e); return f; }
   // Text without a sign of HTML is common, and needs no parser.
   if (!/[<&\0\r]/.test(s) && !FUSSY.has(e.o$q)) { if (s !== '') link(makeText(doc, s), f, null); return f; }
   const key = (e.o$u === HTML ? 'h:' : e.o$u === SVG ? 's:' : e.o$u === MATH ? 'm:' : 'x:') + e.o$q;
+  // Custom elements in it are upgraded when it is where it belongs: whoever asked for it does that.
+  const reg = tally.registries ? at.o$x?.reg : undefined; if (reg !== undefined) more(f).reg = reg;
   new Builder(s, key, e.o$d.o$quirks, !!e.o$d.o$view, f, false, roots).run();
-  flush();
+  if (reg !== undefined) f.o$x.reg = undefined;
   return f;
 };
 const FUSSY = new Set('table tbody thead tfoot tr colgroup select html head frameset'.split(' '));
@@ -106,11 +119,13 @@ const VOID = new Set('area base basefont bgsound br col embed frame hr img input
 const RAW = new Set('style script xmp iframe noembed noframes plaintext'.split(' '));
 const quoteText = (s) => /[&\u00a0<>]/.test(s) ? s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : s;
 const quoteValue = (s) => /[&\u00a0"<>]/.test(s) ? s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : s;
+/** Has an element another registry than what is around it, so that its text has to say so? */
+const marksReg = (e) => { if (e.o$u !== HTML) return false; const r = regOf(e), p = e.o$p; return !hasAttr(e, 'customelementregistry') && r !== (p && (p.o$t === 1 || p.o$host) ? regOf(p) : registryAt(docOf(e))); };
 const inside = (top, isHtml = true, o) => {
   if (!isHtml) { let out = ''; for (let c = top.o$f; c; c = c.o$n) out += xmlOf(c, top.o$u ?? null, new Map([['xml', XML]])); return out; }
   if (top.o$t === 1 && VOID.has(top.o$q) && top.o$u === HTML) return '';
   const out = [];
-  const root = (e) => { const s = e.o$x?.shadow; if (!s || !((o?.serializableShadowRoots && s.o$serial) || o?.shadowRoots?.includes(s))) return; out.push(`<template shadowrootmode="${s.o$mode}"${s.o$delegates ? ' shadowrootdelegatesfocus=""' : ''}${s.o$serial ? ' shadowrootserializable=""' : ''}${s.o$clonable ? ' shadowrootclonable=""' : ''}>`, inside(s, true, o), '</template>'); };
+  const root = (e) => { const s = e.o$x?.shadow; if (!s || !((o?.serializableShadowRoots && s.o$serial) || o?.shadowRoots?.includes(s))) return; out.push(`<template shadowrootmode="${s.o$mode}"${s.o$delegates ? ' shadowrootdelegatesfocus=""' : ''}${s.o$serial ? ' shadowrootserializable=""' : ''}${s.o$clonable ? ' shadowrootclonable=""' : ''}${tally.registries && (() => { const r = regOf(s); return r === null ? registryAt(e.o$d) !== null : !!r.o$docs; })() ? ' shadowrootcustomelementregistry=""' : ''}>`, inside(s, true, o), '</template>'); };
   if (o && top.o$t === 1) root(top);
   const t = numberOf(top); if (Tf[t] !== 0) writeHtml(Tf[t], 0, docOf(top), o, out, root);
   return out.join('');
@@ -124,6 +139,7 @@ const writeHtml = (i, only, doc, o, out, root) => {
     if (k === 1) {
       const name = nameAt(i), a = n === undefined ? native.tTake(i, true) : n.o$a;
       let s = '<' + name;
+      if (n !== undefined && n.o$x?.reg !== undefined && marksReg(n)) s += ' customelementregistry=""';
       if (n !== undefined && n.o$x?.is && !hasAttr(n, 'is')) s += ` is="${quoteValue(n.o$x.is)}"`;
       if (a) for (let j = 0; j < a.length; j += 2) { const k = a[j]; s += ' ' + (typeof k === 'number' ? nameOf(k) : typeof k === 'string' ? k : k.u === XML ? 'xml:' + k.l : k.u === XLINK ? 'xlink:' + k.l : k.u === XMLNS ? (k.l === 'xmlns' ? 'xmlns' : 'xmlns:' + k.l) : k.q) + '="' + quoteValue(a[j + 1]) + '"'; }
       out.push(s, '>');
@@ -156,6 +172,7 @@ const xmlOf = (n, ns, known) => {
       else if (n.o$u === XML) name = 'xml:' + name;
       else if (n.o$r && n.o$u !== null) { name = n.o$r + ':' + name; if (known.get(n.o$r) !== n.o$u) { known.set(n.o$r, n.o$u); s += ` xmlns:${n.o$r}="${xmlValue(n.o$u)}"`; } inner = ns; }
       else if (written === null || written !== (n.o$u ?? '')) s += ` xmlns="${xmlValue(n.o$u ?? '')}"`;
+      if (n.o$x?.reg !== undefined && marksReg(n)) s += ' customelementregistry=""';
       for (let i = 0; i < list.length; i += 2) {
         const k = list[i], v = list[i + 1];
         if (typeof k === 'string') { s += ` ${k}="${xmlValue(v)}"`; continue; }
@@ -229,9 +246,12 @@ const parseXml = (s, to, context) => {
     }
     const split = (n) => { const j = n.indexOf(':'); return j < 0 ? [null, n] : [n.slice(0, j), n.slice(j + 1)]; };
     const [p, l] = split(q); if (p !== null && !here.has(p)) wrong(`the prefix ${p} is not known`);
-    const e = makeElement(doc, l, here.get(p ?? '') || null, p, null, false);
+    const space_ = here.get(p ?? '') || null, live = top === doc && !!doc.o$view, make = () => makeElement(doc, l, space_, p, space_ === HTML ? list.find((x) => x[0] === 'is')?.[1] ?? null : null, live, reg);
+    let reg, keep = false; if (tally.registries || s.includes('customelementregistry')) { keep = space_ === HTML && list.some((x) => x[0] === 'customelementregistry'); reg = keep ? null : to.o$x?.reg; }
+    const e = live && tally.someCustom ? whileClosed(doc, make) : make(); if (keep) more(e).keep = true;
     for (const [k, v] of list) { const [ap, al] = split(k); if (ap !== null && !here.has(ap)) wrong(`the prefix ${ap} is not known`); putAttr(e, k === 'xmlns' ? { q: k, l: k, u: XMLNS, p: null } : ap === null ? k : { q: k, l: al, u: here.get(ap), p: ap }, v); }
     if (l === 'script') more(e).started = true;
+    if (live && tally.waiting.length) whileClosed(doc, flush);
     add(e);
     if (s[i] === '/') { i++; if (s[i] !== '>') wrong('unfinished'); i++; childrenChanged(e); continue; }
     if (s[i] !== '>') wrong('unfinished'); i++;
@@ -245,6 +265,12 @@ const XMLCHARS = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: '\u00
 
 // ---- Documents
 
+const isOf = (o) => { if (!isObject(o) || o.is === undefined) return null; if (o.customElementRegistry !== undefined) fail('NotSupportedError', '"is" and "customElementRegistry" do not go together'); return str(o.is); };
+/** Runs what a custom element does while the parser makes it. */
+const whileClosed = (doc, f) => { if (doc === null) return f(); const x = more(doc); x.closed = (x.closed ?? 0) + 1; try { return f(); } finally { x.closed--; } };
+/** While the parser makes a custom element, its constructor must not write into the page. */
+const notClosed = (doc) => { if (doc.o$x?.closed) fail('InvalidStateError', 'the parser is making a custom element'); };
+const importReg = (o, doc) => { const r = givenReg(o, doc); if (r === null) throw new TypeError('customElementRegistry is no registry'); return tally.registries ? r ?? registryAt(doc) : undefined; };
 class Document extends Node {
   constructor() { const d = makeDocument(false, 'application/xml', undefined, docMaker); return d; }
   get nodeName() { return '#document'; }
@@ -293,11 +319,11 @@ class Document extends Node {
     need(arguments, 1, 'createElement'); name = str(name);
     if (badName(name, false)) fail('InvalidCharacterError', `"${name}" is no name of an element`);
     if (this.o$html) name = lower(name);
-    const e = makeElement(this, name, this.o$html || this.o$kind === 'application/xhtml+xml' ? HTML : null, null, isObject(o) && o.is !== undefined ? str(o.is) : null, true);
+    const e = makeElement(this, name, this.o$html || this.o$kind === 'application/xhtml+xml' ? HTML : null, null, isOf(o), true, givenReg(o, this));
     if (tally.waiting.length) flush();
     return e;
   }
-  createElementNS(ns, name, o) { need(arguments, 2, 'createElementNS'); const [u, p, l] = checkName(ns, name, false); const e = makeElement(this, l, u, p, isObject(o) && o.is !== undefined ? str(o.is) : null, true); if (tally.waiting.length) flush(); return e; }
+  createElementNS(ns, name, o) { need(arguments, 2, 'createElementNS'); const [u, p, l] = checkName(ns, name, false); const e = makeElement(this, l, u, p, isOf(o), true, givenReg(o, this)); if (tally.waiting.length) flush(); return e; }
   createDocumentFragment() { return makeFragment(this); }
   createTextNode(s) { need(arguments, 1, 'createTextNode'); return makeText(this, str(s)); }
   createComment(s) { need(arguments, 1, 'createComment'); return makeData(Comment, 8, this, str(s)); }
@@ -314,7 +340,8 @@ class Document extends Node {
   createRange() { return makeRange(this, 0, this, 0); }
   createNodeIterator(root, show, filter) { return walker(NodeIterator, root, show, filter ?? null); }
   createTreeWalker(root, show, filter) { return walker(TreeWalker, root, show, filter ?? null); }
-  importNode(n, deep = false) { asNode(n, 'the argument of importNode'); if (n.o$t === 9 || n.o$host) fail('NotSupportedError', 'this node cannot be taken over'); const c = copy(n, this, isObject(deep) ? !deep.selfOnly : !!deep); flush(); return c; }
+  get customElementRegistry() { return regFor(this); }
+  importNode(n, deep = false) { asNode(n, 'the argument of importNode'); if (n.o$t === 9 || n.o$host) fail('NotSupportedError', 'this node cannot be taken over'); const c = copy(n, this, isObject(deep) ? !deep.selfOnly : !!deep, importReg(deep, this)); flush(); return c; }
   adoptNode(n) { asNode(n, 'the argument of adoptNode'); if (n.o$t === 9) fail('NotSupportedError', 'a document cannot be taken over'); if (n.o$host) fail('HierarchyRequestError', 'a shadow root cannot be taken over'); if (n.o$t === 2) { if (n.o$el) n.o$el.removeAttributeNode(n); n.o$d = this; return n; } if (n.o$t === 11 && n.o$owner) return n; adopt(n, this); flush(); return n; }
   get styleSheets() { return sheetsOf(this); }
   get adoptedStyleSheets() { return this.o$adopted ??= []; }
@@ -345,10 +372,10 @@ class Document extends Node {
   getAnimations() { return []; }
   createExpression(s, r) { return xpath(s, r); }
   evaluate(s, n, resolver, type, result) { return xpath(s, resolver).evaluate(n, type); }
-  write(...a) { writeInto(this, a.map(str).join('')); }
-  writeln(...a) { writeInto(this, a.map(str).join('') + '\n'); }
-  open() { if (arguments.length > 2) return W.open(...arguments); return openAgain(this); }
-  close() { closeAgain(this); }
+  write(...a) { notClosed(this); writeInto(this, a.map(str).join('')); }
+  writeln(...a) { notClosed(this); writeInto(this, a.map(str).join('') + '\n'); }
+  open() { if (arguments.length > 2) return W.open(...arguments); notClosed(this); return openAgain(this); }
+  close() { notClosed(this); closeAgain(this); }
   clear() {}
   captureEvents() {}
   releaseEvents() {}

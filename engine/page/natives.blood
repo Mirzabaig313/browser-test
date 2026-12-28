@@ -47,7 +47,7 @@ fn answer(q: owl.world.jsc.Asked, h: owl.world.state.Home, which: u64) -> owl.wo
     match which {
         0 => return owl.world.jsc.Js.number(c, (std.perf.now_ns() - h.get().begun).to_f64() / 1e6)
         1 => return owl.world.jsc.Js.number(c, owl.world.frame.memory())
-        2 => owl.world.jsc.Js.collect(c)
+        2 => owl.world.jsc.collect(c)
         // The page itself as text, for what is no HTML.
         3 => return owl.world.jsc.make_text(c, take_page(h))
         4 => return if owl.world.url.read(q.str(0), if q.has(1) { q.str(1) } else { "" }) is .Some(u) { parts(c, u) } else { owl.world.jsc.Js.null(c) }
@@ -267,6 +267,19 @@ fn digest(q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { Hash, owl.world.j
     let kind = q.str(0)
     let r = q.room(1)?
     if r.len > 0xFFFF_FFFF { fail owl.world.jsc.Refused { why: "too long" } }
+    if std.os.target() is .Linux { digest_linux(q.c, kind, r.part(0, r.len))? } else { digest_mac(q.c, kind, r)? }
+}
+/// macOS has these in its library, Linux takes those of Blood.
+fn digest_linux(c: owl.world.jsc.Ctx, kind: str, b: [u8]) -> owl.world.jsc.Val needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
+    match kind {
+        "SHA-1" => owl.world.jsc.make_buffer(c, std.crypto.sha1(b))
+        "SHA-256" => owl.world.jsc.make_buffer(c, std.crypto.sha256(b))
+        "SHA-384" => owl.world.jsc.make_buffer(c, std.crypto.sha384(b))
+        "SHA-512" => owl.world.jsc.make_buffer(c, std.crypto.sha512(b))
+        _ => fail owl.world.jsc.Refused { why: "this hash is not known" }
+    }
+}
+fn digest_mac(c: owl.world.jsc.Ctx, kind: str, r: owl.world.jsc.Room) -> owl.world.jsc.Val needs { Hash, owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
     let out: [u8; 64] = [0; 64]
     let n: u64 = match kind {
         "SHA-1" => { let _ = Hash.sha1(r.at, r.len.to_u32(), mut out); 20 }
@@ -275,7 +288,7 @@ fn digest(q: owl.world.jsc.Asked) -> owl.world.jsc.Val needs { Hash, owl.world.j
         "SHA-512" => { let _ = Hash.sha512(r.at, r.len.to_u32(), mut out); 64 }
         _ => fail owl.world.jsc.Refused { why: "this hash is not known" }
     }
-    owl.world.jsc.make_buffer(q.c, out[0..n])
+    owl.world.jsc.make_buffer(c, out[0..n])
 }
 
 /// Asks and waits, for `document.cookie` and requests that a script waits for. What else comes meanwhile is kept for later.

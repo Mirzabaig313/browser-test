@@ -42,8 +42,11 @@ with open(here + "/code.blood", "w") as f:
     f.write(f"/// What the process has that draws pictures.\npub fn drawer() -> str {{ r{marks}\"{joined(drawer)}\"{marks} }}\n")
     f.write(f"/// The world of a worker.\npub fn worker() -> str {{ r{marks}\"{joined(worker)}\"{marks} }}\n")
 blood = os.environ.get("BLOOD", "blood")
+mac = sys.platform == "darwin"
+if not mac:
+    subprocess.run(["bash", here + "/linux/build.sh", os.environ.get("TARGET", here + "/linux/target")], check=True)
 subprocess.run([blood, "build", "owl.world.main", "-o", out], cwd=here, check=True)
 # Notes for debuggers have paths of this computer. A Mac runs no changed program without a new signature; this one names nobody.
 subprocess.run(["strip", "-S", "-x", out], check=True, stderr=subprocess.DEVNULL)
 # Hardened runtime: macOS ends a process that runs memory which it wrote itself. `page.plist` has the one exception.
-subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", "--entitlements", here + "/page.plist", out], check=True, stderr=subprocess.DEVNULL)
+if mac: subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", "--entitlements", here + "/page.plist", out], check=True, stderr=subprocess.DEVNULL)

@@ -6,6 +6,7 @@ namespace owl.world.page
 /// How the clock of JavaScriptCore finds the code that looks at it.
 pub extern service Watch {
     fn limit(group: u64, seconds: f64, f: std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>, data: u64) = "JSContextGroupSetExecutionTimeLimit"
+    fn limit_ours(group: u64, seconds: f64, f: std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>, data: u64) = "owl_script_limit"
     @c_symbol("owl_world_too_much") fn code() -> std.ffi.CFn<fn(owl.world.jsc.Ctx, u64) -> bool>
 }
 
@@ -94,7 +95,7 @@ fn limit(kind: str) needs { owl.world.frame.Sys } { owl.world.frame.send("{\"do\
 pub fn full(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
     let most = h.get().memory.to_f64()
     if owl.world.frame.memory() <= most { return false }
-    owl.world.jsc.Js.collect(h.get().c)
+    owl.world.jsc.collect(h.get().c)
     owl.world.frame.memory() > most
 }
 /// Too much is taken: may the page go on, because its workers go now? Not for long, and not when it takes ever more itself: while its own scripts
@@ -123,7 +124,8 @@ fn watch(h: owl.world.state.Home) needs { Watch, owl.world.jsc.Js, owl.world.fra
     // 16 workers that fill memory together take 3 GB in 50 ms.
     let every = if h.get().top != 0 { 0.005 } else { 0.05 }
     if owl.world.code.FOR_TESTS && owl.world.frame.Sys.getenv(c"OWL_WORLD_SAMPLE") is .Some(t) { every = std.num.max(std.num.parse_f64(t.to_str() catch { _ => "" }) ?? 50.0, 1.0) / 1000.0 }
-    Watch.limit(owl.world.jsc.Js.group(h.get().c), every, Watch.code(), h.at)
+    let group = owl.world.jsc.Js.group(h.get().c)
+    if std.os.target() is .Linux { Watch.limit_ours(group, every, Watch.code(), h.at) } else { Watch.limit(group, every, Watch.code(), h.at) }
 }
 /// Where we ourselves write what went wrong, when the usual place is closed for others.
 const OURS: i32 = 9
@@ -143,13 +145,13 @@ fn heal(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.mod
     let other = owl.world.modules.beside(s.context)
     if other == 0 { return false }
     let r = owl.world.natives.owl(h, "heal", [owl.world.jsc.Js.global(owl.world.modules.context_of(other))])
-    owl.world.modules.Objc.release(other)
+    owl.world.modules.release(other)
     r is .Ok(_)
 }
 /// One call into JavaScript, with its limits. When it ends, JavaScriptCore runs what promises have to do.
 pub fn enter(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> f64 needs { Watch, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
     // What Foundation makes on the way, such as the texts of modules, is let go at the end.
-    let pool = owl.world.modules.Objc.pool()
+    let pool = owl.world.modules.pool()
     let s = h.get()
     s.running = owl.world.state.ms()
     s.stopped = 0
@@ -174,12 +176,16 @@ pub fn enter(h: owl.world.state.Home, name: str, a: [owl.world.jsc.Val]) -> f64 
         }
     }
     if s.stopped == 1 && s.top == 0 { let _ = owl.world.natives.owl(h, "stopped", []) }
-    owl.world.modules.Objc.pool_end(pool)
+    owl.world.modules.pool_end(pool)
     out
 }
 
 /// Settings of JavaScriptCore for pages that live a few seconds. What is set outside stays, for tests.
 fn tune() needs { owl.world.frame.Sys } {
+    // No compiler for scripts, also where macOS would let it run: with its own protection off (SIP, as on many rented Macs) the signature is not
+    // enforced, and memory that was written could be run. A script in compiled code also hears nothing of its time limit in this sandbox.
+    // Nobody can switch it on from outside, only a build for tests lets a value stay.
+    let _ = owl.world.frame.Sys.setenv(c"JSC_useJIT", c"0", if owl.world.code.FOR_TESTS { 0 } else { 1 })
     // What was read of a function that does not run is let go at each collection: it can be read again. A third of the memory of big pages.
     let _ = owl.world.frame.Sys.setenv(c"JSC_forceCodeBlockToJettisonDueToOldAge", c"1", 0)
     // Without its compiler it starts seven threads for each collection, which wait for each other more than they help.
@@ -210,14 +216,20 @@ pub fn serve(move code: str, kind: owl.world.sandbox.Kind) needs { looks.letters
     let with_card = kind is .Card(_)
     let draws = kind is .Draw
     // ImageIO, which macOS draws emoji with, asks for the folder of the program and crashes when there is no answer. Asked once, it stays known.
-    let _ = owl.world.frame.Sys.bundle()
+    if std.os.target() is .Linux {
+        // On Linux a process that is closed in opens nothing at all, so JavaScriptCore reads what it needs before.
+        owl.world.frame.Sys.begin()
+        owl.world.frame.Sys.fonts()
+        tune()
+        owl.world.modules.Objc.start()
+    } else { let _ = owl.world.frame.Sys.bundle() }
     // Metal writes there on its own that the sandbox refused it something it can do without, with the path of this program.
     if with_card && !owl.world.code.FOR_TESTS && owl.world.frame.Sys.same(2, OURS) == OURS { let _ = owl.world.frame.Sys.same(owl.world.frame.Sys.open(c"/dev/null", 1), 2) }
     let why = owl.world.sandbox.close(kind)
     if !why.is_empty() { leave("the page process is not closed in, so it does not start: $why") }
-    tune()
+    if std.os.target() is .Linux { } else { tune() }
     // The world is made before the page is here: whoever starts this process early does not have to wait for it.
-    let pool = owl.world.modules.Objc.pool()
+    let pool = owl.world.modules.pool()
     let context = owl.world.modules.context()
     let c = owl.world.modules.context_of(context)
     let none = owl.world.jsc.Room { at: 0, len: 0 }
@@ -228,7 +240,7 @@ pub fn serve(move code: str, kind: owl.world.sandbox.Kind) needs { looks.letters
         c, owl: o, desk: owl.world.jsc.table(c), context, waiting: owl.world.modules.list(), begun: std.perf.now_ns(), decoders: 0, early: 0, heard: 0,
         page: none, encoding: 0, code: 0, map: put_by(move code), running: 0, longest: 5000, memory: 500, stopped: 0, failed: 0, far: 0, far_own: 0, main: 0, dead: 0, draws: if draws { 1 } else { 0 }, alive: if with_card { 1 } else { 0 }, box: 0, top: 0,
     })
-    owl.world.modules.Objc.pool_end(pool)
+    owl.world.modules.pool_end(pool)
     owl.world.far.hold(h)
 }
 /// All that comes after: `f` and `own` are the closure of `far.hold`.
@@ -246,7 +258,7 @@ pub fn live(at: u64, f: u64, own: u64) {
 /// Out of the hands of Blood, so that it is there only until it was read.
 fn put_by(move code: str) -> owl.world.jsc.Room needs { owl.world.jsc.Js, std.Unsafe } { owl.world.state.keep(code) }
 fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.Load, Watch, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
-    let pool = owl.world.modules.Objc.pool()
+    let pool = owl.world.modules.pool()
     let s = h.get()
     let (c, o, context) = (s.c, s.owl, s.context)
     let _ = owl.world.modules.listen(context, h.at)
@@ -261,8 +273,8 @@ fn go(h: owl.world.state.Home) needs { owl.world.crew.Threads, owl.world.stage.L
     owl.world.jsc.set(c, o, "withCard", owl.world.jsc.Js.flag(c, s.alive != 0))
     let made = if owl.world.modules.evaluate(context, code) is .Some(f) { owl.world.jsc.call(c, f, [n, o]) } else { owl.world.jsc.Ran.Bad(owl.world.jsc.error(c, "our code has a fault")) }
     if made is .Bad(x) { leave("the world does not start: ${owl.world.jsc.describe(c, x)}") }
-    owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0)
-    owl.world.modules.Objc.pool_end(pool)
+    owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected"))
+    owl.world.modules.pool_end(pool)
 
     open(h, owl.world.frame.receive())
     let steps: u64 = 0

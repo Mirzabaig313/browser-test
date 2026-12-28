@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(words(raw, 1e9).unwrap().len(), 3);
         assert!(words(&raw[1..], 1.0).is_err());
         assert!(words(raw, -1.0).is_err());
-        assert_eq!(words(&raw[1..1], 0.0).unwrap(), &[]);
+        assert_eq!(words(&raw[1..1], 0.0).unwrap().len(), 0);
     }
     #[test]
     fn budgets() {

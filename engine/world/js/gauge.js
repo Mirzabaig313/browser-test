@@ -96,11 +96,12 @@ const measureSheets = (p) => {
 const lendNode = (i, all) => {
   const n = objects[i]; if (!n) return;
   if (n.o$t === 3) { native.gLend(i, '', n.o$s); return; } if (n.o$t !== 1) return;
-  const a = n.o$a; let names = ''; if (a !== null) for (let k = 0; k < a.length; k += 2) { const name = a[k].q ?? a[k]; names += name + ' '; native.gLend(i, name, a[k + 1]); }
+  const a = n.o$a; let names = ''; if (a !== null) for (let k = 0; k < a.length; k += 2) { const name = a[k].q ?? a[k]; names += name + ' '; native.gLend(i, name, name === 'style' && tally.policed && isShut(n) ? '' : a[k + 1]); }
+  const states = n.o$ce === 2 ? statesOf(n) : ''; if (states) { names += ':state '; native.gLend(i, ':state', states); }
   if (!all) native.gKeep(i, names);
 };
 const lendTree = (p, top) => {
-  p.roots.push(top);
+  p.roots.push(top); if (tally.policed) shutIn(nodeAt(top));
   for (let i = top; i > 0; i = afterAt(i, top)) { const n = objects[i]; if (n === undefined) continue; lendNode(i, true); const s = n.o$x?.shadow; if (s) joinTree(p, n, s); }
 };
 const joinTree = (p, host, s) => { if (p.roots.includes(s.o$i)) return; native.gJoin(host.o$i, s.o$i, s.o$manual); lendTree(p, s.o$i); };
@@ -133,7 +134,7 @@ const layPage = (p) => {
 const layNow = (d) => {
   if (noGauge || (d !== document && !d.o$box)) return false;
   if (gauge !== null && gauge.at === tally.version && gauge.styles === tally.style && gauge.pages.has(d)) return true;
-  const begun = native.now(), waited = sheetWait;
+  const begun = native.now(), waited = sheetWait; if (tally.policed) shutStyles();
   if (gauge === null) {
     if (!document.o$view || !document.documentElement || native.tCount() > GAUGE_NODES) return false;
     native.gBegin(!!document.o$quirks, LOW.test(document.doctype?.publicId ?? ''), ...win.size());
@@ -183,9 +184,11 @@ const resized = (e) => {
   })();
   return { target: e, get contentRect() { return all().rect; }, get borderBoxSize() { return all().outer; }, get contentBoxSize() { return all().inner; }, get devicePixelContentBoxSize() { return all().inner; } };
 };
-/** A property for `getComputedStyle`. A size starts the work; all others come from there when it runs already. */
+/** Are there sheets in files? What they say is only known when they are fetched. */
+const hasFiles = (d) => sheetsOf(d).o$list().some((s) => s.o$owner && is(s.o$owner, 'link') && !s.o$off && s.o$file === undefined && (!s.o$media?.o$t || matchesMedia(s.o$media.o$t)));
+/** A property for `getComputedStyle`. A size starts the work, and so does any other when the page has sheets in files; else they come from there only when it runs already. */
 const styleNow = (e, k) => {
-  if (isLaid(e) && (k === 'width' || k === 'height' || gauge !== null) && isMeasured(e.o$d)) { const s = native.gStyle(numberOf(e), 0, k); if (s !== undefined) return s; }
+  if (isLaid(e) && (k === 'width' || k === 'height' || gauge !== null || hasFiles(e.o$d)) && isMeasured(e.o$d)) { const s = native.gStyle(numberOf(e), 0, k); if (s !== undefined) return s; }
   return computed(e, k);
 };
 /** The element at a point, as `root` may see it: of a shadow tree inside only the host. */

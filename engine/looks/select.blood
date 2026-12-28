@@ -510,6 +510,15 @@ fn Selectors.pseudo_class(mut s: Selectors, mut r: Reader, mut a: looks.atoms.At
         }
         return one
     }
+    if r.is_func("state") {
+        // The page gives the states of a custom element as an attribute with this name.
+        r.next()
+        if r.tok.kind != .Ident { fail Wrong {} }
+        out.push(Part { kind: .Word, name: a.add_small(":state"), value: a.add(r.text()) })
+        r.next()
+        if !r.close() { fail Wrong {} }
+        return one
+    }
     let n = looks.atoms.pick("is where matches -webkit-any -moz-any not has nth-child nth-last-child nth-of-type nth-last-of-type lang dir host host-context", r.text())
     let .Some(n) = n else {
         if looks.atoms.pick(NEVER_NOW, r.text()).is_none() { fail Wrong {} }

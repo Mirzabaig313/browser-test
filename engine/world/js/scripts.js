@@ -134,7 +134,7 @@ const writeInto = (doc, s) => {
   if (doc.o$text === undefined) openAgain(doc);
   doc.o$text += s; if (closedUntil(doc.o$text) === doc.o$text.length && doc.o$text) { writeOut(doc); return; } if (!doc.o$due) { doc.o$due = true; if (doc.o$view) later(() => writeOut(doc)); else writeOut(doc); }
 };
-const openAgain = (doc) => { if (!doc.o$html) fail('InvalidStateError', 'this is no HTML'); if (doc === document && !parsed) return doc; if (doc.o$box) { stopBox(doc.o$box); if (/^about:/.test(doc.o$url)) doc.o$url = document.o$url; } doc.o$text = ''; doc.o$due = doc.o$begun = false; for (const c of childrenOf(doc)) remove(c); doc.o$e = null; return doc; };
+const openAgain = (doc) => { if (!doc.o$html) fail('InvalidStateError', 'this is no HTML'); if (doc === document && !parsed) return doc; if (doc.o$box) { stopBox(doc.o$box); if (/^about:/.test(doc.o$url)) doc.o$url = document.o$url; } doc.o$text = ''; doc.o$due = doc.o$begun = false; for (const c of childrenOf(doc)) remove(c); doc.o$e = null; flush(); return doc; };
 /** How much of a written text can be built now: up to where every element in it has its end. The rest waits for what follows. */
 const UNREAD = new Set('script style textarea title xmp iframe noembed noframes'.split(' '));
 const closedUntil = (s) => {
@@ -389,7 +389,7 @@ owl.stopped = () => { if (tasks.length > 10000) tasks.length = 0; faults.push('a
 owl.open = (head, start, encoding, type) => {
   atBegin = Object.getOwnPropertyNames(W).length;
   origin0 = realNow() - native.now(); let text = null; const j = parseJson(head); agentName = j.agent; win.set(j.view); if (win.touch) haveTouch(); owl.no3d = j.no_3d === true; firstCode = j.first ?? ''; if (firstCode) later(() => runFirst(firstCode)); for (const x of j.refused ?? []) refused.add(x); jumps = j.jump !== false; document.o$since = sinceOf(j.head); if (j.meta) native.tLoud('meta'); for (const [t, r] of rulesIn(j.head)) addRules(document, t, r, true); cookies = j.cookies ?? ''; loadStores(j.store);
-  document.o$url = places[0].url = j.url; document.o$set = encoding; document.o$referrer = j.referrer ?? ''; document.o$ready = 'loading'; W.origin = location.origin; W.isSecureContext = /^https:/.test(j.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  document.o$url = places[0].url = j.url; document.o$set = encoding; document.o$referrer = j.referrer ?? ''; document.o$ready = 'loading'; W.origin = location.origin; const secure = /^https:/.test(j.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname); define(W, 'isSecureContext', { get: () => secure, set: undefined, enumerable: true, configurable: true });
   const kind = lower(type).split(';')[0].trim(); wake(); acted = false;
   if (/^(text|application)\/xml$|\+xml$/.test(kind)) { document.o$html = false; document.o$kind = kind; try { parseXml(native.pageText(), document); } catch (e) { if (!e.xml) throw e; log('error', e.message); } for (const e of allElements(document, (e) => e.o$q === 'script' && (e.o$u === HTML || e.o$u === SVG))) { const x = more(e); x.started = false; x.parser = true; xmlScripts.push(e); } later(runXml); return; }
   if (kind && kind !== 'text/html' && !/^\s*<(!doctype|html)/i.test(start)) { document.o$kind = kind; text = `<html><head></head><body><pre>${quoteText(native.pageText())}</pre></body></html>`; }

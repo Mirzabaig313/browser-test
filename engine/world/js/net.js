@@ -14,7 +14,7 @@ let requests = 0;
 const send = (o, body, done) => {
   const id = nextRequest();
   // Nobody can read the answer to `no-cors`, `keepalive` is for what may go out after the page, and some requests say that they only fetch ahead.
-  running.set(id, { done, begun: native.now(), url: o.url, brief: o.mode === 'no-cors' || o.keep === true || o.low === true, got: 0 }); delete o.keep; delete o.low;
+  running.set(id, { done, begun: native.now(), url: o.url, brief: o.mode === 'no-cors' || o.keep === true || o.low === true, got: 0, stream: o.stream === true }); delete o.keep; delete o.low;
   if (tally.policed && o.mode !== 'worker') running.set(id, { ...running.get(id), done: ledAway(o.mode === 'script' || o.for === 'script' ? 'script-src-elem' : 'connect-src', o.url, done) });
   // The keeper ends a page that says so much at once.
   // A worker from a `data:` address belongs to no website. The keeper does not know workers yet and would take it for the page.
@@ -23,12 +23,21 @@ const send = (o, body, done) => {
   // A worker is not where the page is, and a page may name another address of its own.
   const from = o.from ?? ((host || kin) && document.o$url); delete o.from; if (from && /^https?:/.test(from)) o.referrer = /@/.test(from) ? native.urlSet(native.urlSet(from, 'password', '')[0], 'username', '')[0] : from;
   if (host && !o.policy && document.o$policy) o.policy = document.o$policy;
+  // Large files come in pieces, so that the keeper does not hold them.
+  if (o.for === undefined || o.for === 'script') o.parts = true;
   say({ do: 'fetch', id, method: 'GET', head: [], mode: 'cors', credentials: 'same-origin', redirect: 'follow', ...o }, body ?? undefined);
   return id;
 };
+/** All pieces in one buffer. Each is given back as soon as it is copied. */
+const joined = (pieces) => { let size = 0; for (const p of pieces) size += p.byteLength; const all = new Uint8Array(size); let at = 0; for (const p of pieces) { all.set(new Uint8Array(p), at); at += p.byteLength; moveBuffer.call(p, 0); } return all.buffer; };
 const arrived = (j, buffer) => {
   if (j.cookies !== undefined) cookies = j.cookies;
-  const r = running.get(j.id); if (!r) return; r.got += buffer?.byteLength ?? 0; if (!j.more) { running.delete(j.id); if (r.url) cameFrom(r, j); } r.done(j, buffer);
+  const r = running.get(j.id); if (!r) return; r.got += buffer?.byteLength ?? 0;
+  if (r.stream === false && (j.more || r.pieces)) {
+    if (!r.pieces) { r.head = j; r.pieces = []; } if (buffer?.byteLength) r.pieces.push(buffer); if (j.more) return;
+    if (j.error === undefined) { buffer = joined(r.pieces); j = { ...r.head, more: undefined }; } else buffer = undefined; r.pieces = undefined;
+  }
+  if (!j.more) { running.delete(j.id); if (r.url) cameFrom(r, j); } r.done(j, buffer);
 };
 /** Ends a request that nobody waits for any more. */
 const letGo = (id) => { if (running.delete(id)) say({ do: 'stop', id }); };

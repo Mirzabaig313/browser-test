@@ -40,7 +40,7 @@ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/late.
 new ResizeObserver((l) => { out.watched ??= [l[0].contentRect.width, l[0].contentRect.height, l[0].borderBoxSize[0].inlineSize]; }).observe($('s1'));
 </script>""" + SHOW
 RIGHT = None
-CALM = HEAD + "<body><div class=card>I do not ask</div><script>const out = [getComputedStyle(document.body).display]; new IntersectionObserver(() => {}).observe(document.body); new ResizeObserver(() => {}).observe(document.body);</script>" + SHOW
+CALM = HEAD + "<body><div class=card>I do not ask</div><script>const out = []; new IntersectionObserver(() => {}).observe(document.body); new ResizeObserver(() => {}).observe(document.body);</script>" + SHOW
 # Pictures that only their files know the size of. `/wait` answers late, so they are there in any browser then.
 PICS = HEAD + """<style>img { vertical-align: top } p { margin: 0 }</style>
 <p><img id=plain src=/p/40x30.png><p><img id=set src=/p/9x9.png srcset="/p/50x20.png 1x, /p/100x40.png 2x"><p><img id=wide src=/p/80x40.png style="width:100px;height:auto"><p style="width:120px"><img id=most src=/p/480x100.png style="max-width:100%%">

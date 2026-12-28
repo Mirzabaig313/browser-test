@@ -7,6 +7,8 @@ const W = globalThis, own = Object.prototype.hasOwnProperty, define = Object.def
 /** `kin`: in the world of a frame what its page shares with it, see `kin.js`. All worlds of a page have one tree, and these are its numbers. */
 const tally = kin ? kin.tally : {
   policed: false,
+  // The object in `style` writes the attribute now.
+  ours: false,
   /** The element with the focus, in any of the documents, and the document that keys go to when there is none; null: the page. */
   focus: null, focusIn: null,
   /** Counts every change of the document. What is made from it, such as lists, is made anew when this is another number. */
@@ -27,6 +29,8 @@ const tally = kin ? kin.tally : {
   inserted: [],
   /** Is there any definition of a custom element? Before that no element has to be looked at. */
   someCustom: false,
+  /** Has any node a registry that is not that of its window? Is one of the custom elements a field? Is a node on its way to another place? */
+  registries: false, someForms: false, moving: false,
   /** Places where a `MutationObserver` listens. */
   watchers: 0,
   /** Shadow roots in this process. Without any, the way of an event is only a walk up. */

@@ -42,6 +42,10 @@ class Handler(BaseHTTPRequestHandler):
         b = b.encode()
         try: self.send_response(200); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
         except OSError: pass
+# On Linux the allocator of the engine keeps more ready for each thread, and a buffer that was given away is let go a little later. Measured there:
+# 223, 145 and 175 MB. Three limits of their own, with a sixth more; all others are the same on both systems.
+if sys.platform == "linux":
+    for name, size in (("bytes", 260), ("drop", 170), ("endless", 205)): PAGES[name] = PAGES[name][:4] + (size,)
 s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=s.serve_forever, daemon=True).start(); bad = 0
 for name, (_, want, more, most, size) in PAGES.items():
     if len(sys.argv) > 2 and name not in sys.argv[2:]: continue

@@ -27,7 +27,9 @@ const addRules = (doc, text, report, header) => {
     let count = 0; for (const [, w] of rules) count += w.length; if (!rules.size) continue;
     all.push({ text: strip(one), report, header, rules, count }); policies.set(doc, all); tally.policed = true; if (full()) all.push({ text: "default-src 'none'", report: false, header, rules: new Map([['default-src', []]]), count: 0 });
   }
-  if (doc === document) stopEval();
+  if (doc === document) { stopEval(); tellEval(); }
+  // What stood there before the policy came is not touched by it.
+  if (!header) for (const e of allElements(doc, () => true, withAttr('style'))) more(e).shut ??= false;
 };
 /** A document that did not come by the network has those of the one that made it. */
 const inheritRules = (doc, from) => { const all = policiesOf(from); if (all) policies.set(doc, [...all]); };
@@ -81,6 +83,23 @@ const refusesText = (doc, kind, text, e, far = false) => {
   }
   return no;
 };
+/** Is the `style` attribute of an element refused? What scripts write into `style` is never refused, only what comes as text. Said once for each text, in `shut` of the element. */
+const isShut = (e) => {
+  const v = attr(e, 'style'); if (v === null || policiesOf(e.o$d) === undefined) return false; const x = more(e); if (x.shut !== undefined) return x.shut;
+  // It may have counted in the document that it comes from.
+  if (x.shut = refusesText(e.o$d, 'style-src-attr', v, e)) { soiled(numberOf(e)); if (x.style) x.style.o$read = null; }
+  return x.shut;
+};
+/** `ours`: the text comes from the object in `style`. */
+const styleGiven = (e, v) => { const ours = tally.ours; tally.ours = false; if (v === null && !e.o$x) return; more(e).shut = ours ? false : undefined; isShut(e); };
+/** Documents where something with such an attribute may have come in, by the parser or as a copy. They are looked through once for all of it. */
+let styled = null;
+const styledIn = (d) => {
+  if (styled?.has(d) || !policiesOf(d)?.some((p) => { const l = listOf(p, 'style-src-attr'); return l !== null && !(says(l, "'unsafe-inline'") && !l.some((s) => /^'nonce-/i.test(s) || HASH.test(s))); })) return;
+  if (styled === null) { styled = new Set(); later(shutStyles); } styled.add(d);
+};
+const shutStyles = () => { const all = styled; styled = null; if (all !== null) for (const d of all) shutIn(d); };
+const shutIn = (root) => { for (const e of allElements(root, () => true, withAttr('style'))) isShut(e); };
 const nonceOf = (e) => e.o$x?.nonce ?? attr(e, 'nonce') ?? '';
 /** A nonce does not count when the element may have swallowed another one that stood behind it. */
 const isMarked = (e) => { if (e.o$q !== 'script') return true; const a = e.o$a; if (a !== null) for (let i = 0; i < a.length; i++) if (typeof a[i] === 'string' && /<(script|style)/i.test(a[i])) return false; return true; };
@@ -102,6 +121,17 @@ const stopEval = () => {
   define(W, 'eval', { value: { eval(x) { if (typeof x !== 'string') return x; return no('eval', x); } }.eval, writable: true, configurable: true });
   for (const f of [function () {}, function* () {}, async () => {}, async function* () {}]) {
     const p = Object.getPrototypeOf(f), C = p.constructor, { name } = C, F = { [name]: function (...a) { const b = a.length ? str(a.pop()) : ''; return no(name, `${/^Async/.test(name) ? 'async ' : ''}function${/Gen/.test(name) ? '*' : ''} anonymous(${a.map(str).join(',')}\n) {\n${b}\n}`); } }[name];
+    define(F, 'prototype', { value: p, writable: false }); define(F, 'length', { value: 1, configurable: true }); define(p, 'constructor', { value: F, writable: name === 'Function', configurable: true });
+    if (name === 'Function') define(W, 'Function', { value: F, writable: true, configurable: true });
+  }
+};
+
+/** A policy that only reports hears of `Function` and its kin. `eval` itself cannot be watched: in its place another function would no longer see what is around it. */
+let evalTold = false;
+const tellEval = () => {
+  if (evalTold || evalStopped || !policiesOf(document)?.some((p) => { const l = p.report ? listOf(p, 'script-src') : null; return l !== null && !says(l, "'unsafe-eval'"); })) return; evalTold = true;
+  for (const f of [function () {}, function* () {}, async () => {}, async function* () {}]) {
+    const p = Object.getPrototypeOf(f), C = p.constructor, { name } = C, F = { [name]: function (...a) { refusesEval(a.length ? str(a.at(-1)) : ''); return Reflect.construct(C, a, new.target === undefined || new.target === F ? C : new.target); } }[name];
     define(F, 'prototype', { value: p, writable: false }); define(F, 'length', { value: 1, configurable: true }); define(p, 'constructor', { value: F, writable: name === 'Function', configurable: true });
     if (name === 'Function') define(W, 'Function', { value: F, writable: true, configurable: true });
   }

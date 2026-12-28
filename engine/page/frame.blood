@@ -20,6 +20,14 @@ pub extern service Sys {
     fn open(name: std.ffi.CStr, how: i32) -> i32 = "open"
     fn same(from: i32, to: i32) -> i32 = "dup2"
     fn bundle() -> u64 = "CFBundleGetMainBundle"
+    // Linux, see `../box`. What comes before the first line of JavaScriptCore; closing in, with the length of the text that says why it did
+    // not work; the bytes that this process has for itself; where this program is.
+    fn begin() = "owl_box_begin"
+    /// Linux: opens the fonts of this computer. Afterwards nothing can be opened any more.
+    fn fonts() = "owl_letters_ready"
+    fn shut(mut why: [u8]) -> u64 = "owl_box_close"
+    fn used() -> u64 = "owl_box_memory"
+    fn itself(mut to: [u8]) -> u64 = "owl_box_program"
     fn sandbox(profile: std.ffi.CStr, flags: u64, @ptr mut e: [u64]) -> i32 = "sandbox_init"
 }
 
@@ -89,9 +97,13 @@ pub fn wait(ms: i32) -> bool needs { Sys } {
     Sys.poll(mut p, 1, ms) > 0
 }
 
-/// Memory of this process as macOS counts it, in MB with one digit.
+/// Memory of this process as the system counts it, in MB with one digit: on Linux what it has for itself, on a Mac also what is packed.
 pub fn memory() -> f64 needs { Sys } {
+    let bytes = if std.os.target() is .Linux { Sys.used() } else { memory_mac() }
+    ((bytes.to_f64() / 104_857.6) + 0.5).floor() / 10.0
+}
+fn memory_mac() -> u64 needs { Sys } {
     let room: [u64; 64] = [0; 64]
     let _ = Sys.usage(Sys.pid(), 4, mut room)
-    ((room[9].to_f64() / 104_857.6) + 0.5).floor() / 10.0
+    room[9]
 }

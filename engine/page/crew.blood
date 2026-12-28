@@ -329,7 +329,7 @@ pub fn live(b: u64) -> u64 {
     0
 }
 fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.stage.Load, owl.world.natives.Hash, owl.world.jsc.Js, owl.world.modules.Objc, owl.world.frame.Sys, std.Unsafe } {
-    let pool = owl.world.modules.Objc.pool()
+    let pool = owl.world.modules.pool()
     let context = owl.world.modules.context()
     let c = owl.world.modules.context_of(context)
     let none = owl.world.jsc.Room { at: 0, len: 0 }
@@ -349,16 +349,16 @@ fn work(b: u64, x: Box) -> str needs { Threads, owl.world.page.Watch, owl.world.
     owl.world.jsc.Js.text_free(code)
     let made = match f { .Good(f) => owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.object(c, .None, 0)]), .Bad(e) => owl.world.jsc.Ran.Bad(e) }
     let why = if made is .Bad(e) { owl.world.jsc.describe(c, e) } else { "" }
-    if why.is_empty() { owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0) }
-    owl.world.modules.Objc.pool_end(pool)
+    if why.is_empty() { owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected")) }
+    owl.world.modules.pool_end(pool)
     if why.is_empty() {
         turns(h, b)
         why = match h.get().stopped { 1 => "long", 2 => "memory", _ => "" }
     }
-    let last = owl.world.modules.Objc.pool()
+    let last = owl.world.modules.pool()
     owl.world.world.over(h)
-    owl.world.modules.Objc.release(loader)
-    owl.world.modules.Objc.pool_end(last)
+    owl.world.modules.release(loader)
+    owl.world.modules.pool_end(last)
     owl.world.jsc.Js.free(h.at)
     why
 }

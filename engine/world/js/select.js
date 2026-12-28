@@ -174,7 +174,7 @@ class Selector {
       case 'nth-child': case 'nth-last-child': case 'nth-of-type': case 'nth-last-of-type': return this.nth(name);
       case 'lang': { const all = []; do { this.space(); const q = this.s[this.i]; if (q === '"' || q === "'") { const j = this.s.indexOf(q, this.i + 1); all.push(lower(this.s.slice(this.i + 1, j))); this.i = j + 1; } else all.push(lower(this.name())); this.space(); } while (this.has(',')); this.close(); return (e) => { const l = langOf(e); return l !== null && all.some((a) => a === '' ? l === '' : a === '*' ? l !== '' : l === a || l.startsWith(a + '-')); }; }
       case 'dir': { this.space(); const d = lower(this.name()); this.close(); return (e) => dirOf(e) === d; }
-      case 'state': { this.space(); const k = this.name(); this.close(); return (e) => !!e.o$x?.internals?.o$states?.has(k); }
+      case 'state': { this.space(); const k = this.name(); this.close(); return (e) => !!e.o$x?.internals?.o$states?.o$s.has(k); }
       case 'active-view-transition-type': case 'heading': this.bad();
     }
     this.bad(`there is no :${name}()`);
@@ -261,7 +261,7 @@ const SIMPLE = {
   'placeholder-shown': (e) => is(e, 'input', 'textarea') && hasAttr(e, 'placeholder') && e.value === '',
   valid: (e) => is(e, 'form', 'fieldset') ? controlsIn(e).every((c) => !willCheck(c) || isFine(c)) : willCheck(e) && isFine(e), invalid: (e) => is(e, 'form', 'fieldset') ? !SIMPLE.valid(e) : willCheck(e) && !isFine(e),
   'user-valid': never, 'user-invalid': never, 'in-range': (e) => is(e, 'input') && (hasAttr(e, 'min') || hasAttr(e, 'max')) && !e.validity.rangeUnderflow && !e.validity.rangeOverflow, 'out-of-range': (e) => is(e, 'input') && (e.validity.rangeUnderflow || e.validity.rangeOverflow),
-  defined: (e) => e.o$u !== HTML || e.o$ce === 2 || (e.o$ce !== 3 && !isCustom(e)),
+  defined: (e) => e.o$u !== HTML || e.o$ce === 2 || (e.o$ce === 0 && !isCustomName(e.o$q) && (e.o$x?.is ?? null) === null),
   host: (e, s) => !!e.o$x?.shadow && e === s,
   open: (e) => is(e, 'details', 'dialog') && hasAttr(e, 'open'), 'popover-open': (e) => !!e.o$x?.popover, modal: (e) => !!e.o$x?.modal, fullscreen: never, 'picture-in-picture': never,
   autofill: never, '-webkit-autofill': never, playing: never, paused: (e) => is(e, 'video', 'audio'), muted: never, buffering: never, stalled: never, seeking: never, 'volume-locked': never,

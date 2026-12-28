@@ -60,7 +60,7 @@ fn handle(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, op: u64, q: owl.
         0 => {
             let len = std.num.min(num(q, 1).to_u64(), looks.tree.ROOM)
             let p = match num(q, 0) { 0 => Inside.at(d.t.parent, 0), 1 => Inside.at(d.t.first, 0), 2 => Inside.at(d.t.last, 0), 3 => Inside.at(d.t.prev, 0), 4 => Inside.at(d.t.next, 0), _ => Inside.at(d.what, 0) }
-            let .Some(v) = owl.world.jsc.Js.typed(c, 2, p, len * 4, Inside.stays(), 0, 0) else { fail full() }
+            let .Some(v) = (if std.os.target() is .Linux { owl.world.jsc.Js.view_locked(c, 2, p, len * 4) } else { owl.world.jsc.Js.typed(c, 2, p, len * 4, Inside.stays(), 0, 0) }) else { fail full() }
             owl.world.jsc.Js.no_parent(c, v, owl.world.jsc.Js.null(c))
             return v
         }
@@ -169,18 +169,19 @@ fn take(mut d: owl.world.nodes.Desk, c: owl.world.jsc.Ctx, n: u32, look: bool) -
     v
 }
 
-/// tParse(text or null for the page itself, inside of what, quirks, with scripts, the node that it goes into): a number for `tRun`, twice that and
-/// one more when the page wants the old rules.
+/// tParse(text or null for the page itself, inside of what, quirks, with scripts, the node that it goes into): a number for `tRun`, four times that, and
+/// one more when the page wants the old rules, and two when it speaks of registries of custom elements.
 fn parse(mut d: owl.world.nodes.Desk, h: owl.world.state.Home, q: owl.world.jsc.Asked) -> u32 needs { owl.world.jsc.Js, std.Unsafe } fails { owl.world.jsc.Refused } {
     let html = if q.has(0) { q.text(0) } else { owl.world.natives.take_page(h) }
     let scripts = q.flag(3)
+    let marked = if std.bytes.find(html.view_of(), 0, html.len(), "customelementregistry") < html.len() { 2u32 } else { 0u32 }
     let (doc, top) = if q.has(1) { marrow.inside_of(html, q.str(1), scripts, q.flag(2)) } else { marrow.whole(move html, scripts) }
     if doc.node_count() > marrow.MOST_NODES { fail owl.world.jsc.Refused { why: "more than ${marrow.MOST_NODES} nodes" } }
     let g = owl.world.grow.begin(move doc, top, room_in(d, num(q, 4))?)
     let old = if g.quirks { 1u32 } else { 0u32 }
-    for i in 0u64..d.growers.len() { if d.growers[i].is_none() { d.growers[i] = .Some(g); return i.to_u32() * 2 + old } }
+    for i in 0u64..d.growers.len() { if d.growers[i].is_none() { d.growers[i] = .Some(g); return i.to_u32() * 4 + marked + old } }
     d.growers.push(.Some(g))
-    (d.growers.len() - 1).to_u32() * 2 + old
+    (d.growers.len() - 1).to_u32() * 4 + marked + old
 }
 /// A node that others can go into. One that is gone would have children already when its number is used again, and could come to stand below itself.
 fn room_in(d: owl.world.nodes.Desk, n: u32) -> u32 fails { owl.world.jsc.Refused } {

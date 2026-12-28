@@ -18,19 +18,21 @@ const viewSheets = (root) => {
   const out = [], base = docOf(root).o$base();
   for (const s of [...sheetsOf(root).o$list(), ...(root.o$adopted ?? [])]) {
     if (s.o$off || (s.o$media?.o$t && !matchesMedia(s.o$media.o$t))) continue; const e = s.o$owner;
-    if (e && is(e, 'link')) { if (hasAttr(e, 'disabled') || words(lower(attr(e, 'rel') ?? '')).includes('alternate')) continue; const cors = attr(e, 'crossorigin'); out.push({ url: e.href, cors: cors === null ? null : lower(cors) || 'anonymous', nonce: more(e).nonce ?? attr(e, 'nonce') ?? '' }); if (s.o$rules.length) out.push({ text: textOfRules(s.o$rules), base }); }
+    if (e && is(e, 'link')) { if (hasAttr(e, 'disabled') || words(lower(attr(e, 'rel') ?? '')).includes('alternate')) continue; if (s.o$file === null) { out.push({ text: textOfRules(s.o$rules), base: s.o$base ?? base }); continue; }
+      const cors = attr(e, 'crossorigin'); out.push({ url: e.href, cors: cors === null ? null : lower(cors) || 'anonymous', nonce: more(e).nonce ?? attr(e, 'nonce') ?? '' }); }
     else out.push({ text: s.o$raw?.() ? textOf(e) : textOfRules(s.o$rules), base });
   }
   return out;
 };
 /** Gives attributes and texts that scripts have back to Blood for this picture, with what a person sees in place of what is written. All roots that are shown. */
 const lendTo = (top, roots) => {
-  roots.push(top);
+  roots.push(top); if (tally.policed) shutIn(nodeAt(top));
   for (let i = top; i > 0; i = afterAt(i, top)) {
     const n = objects[i]; if (n === undefined) continue;
     if (n.o$t === 3 || n.o$t === 4) { native.kLend(i, '', n.o$s); continue; } if (n.o$t !== 1) continue;
     const field = n.o$u === HTML && (n.o$q === 'input' || n.o$q === 'option' || n.o$q === 'select'), a = n.o$a;
-    if (a !== null) for (let k = 0; k < a.length; k += 2) { const name = a[k].q ?? a[k]; if (!field || (name !== 'value' && name !== 'checked' && name !== 'selected')) native.kLend(i, name, a[k + 1]); }
+    if (a !== null) for (let k = 0; k < a.length; k += 2) { const name = a[k].q ?? a[k]; if (!field || (name !== 'value' && name !== 'checked' && name !== 'selected')) native.kLend(i, name, name === 'style' && tally.policed && isShut(n) ? '' : a[k + 1]); }
+    if (n.o$ce === 2) { const l = statesOf(n); if (l) native.kLend(i, ':state', l); }
     if (field) {
       if (n.o$q === 'input') { const v = valueAt(n); if (v !== null) native.kLend(i, 'value', v); if (isOn(n)) native.kLend(i, 'checked', ''); }
       else if (n.o$q === 'option') { if (hasAttr(n, 'value')) native.kLend(i, 'value', attr(n, 'value')); if (isChosen(n)) native.kLend(i, 'selected', ''); }

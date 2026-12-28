@@ -25,6 +25,8 @@ const win = kin ? kin.win : (() => {
 const PROPERTIES = 'accent-color align-content align-items align-self alignment-baseline all anchor-name animation animation-composition animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-range animation-timeline animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size baseline-shift block-size border border-block border-block-color border-block-end border-block-end-color border-block-end-style border-block-end-width border-block-start border-block-start-color border-block-start-style border-block-start-width border-block-style border-block-width border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-end-end-radius border-end-start-radius border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-inline-color border-inline-end border-inline-end-color border-inline-end-style border-inline-end-width border-inline-start border-inline-start-color border-inline-start-style border-inline-start-width border-inline-style border-inline-width border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-start-end-radius border-start-start-radius border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-interpolation color-interpolation-filters color-scheme column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width column-span column-width columns contain contain-intrinsic-height contain-intrinsic-size contain-intrinsic-width container container-name container-type content content-visibility counter-increment counter-reset counter-set cursor cx cy d direction display dominant-baseline empty-cells field-sizing fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float flood-color flood-opacity font font-family font-feature-settings font-kerning font-optical-sizing font-palette font-size font-size-adjust font-stretch font-style font-synthesis font-variant font-variant-caps font-variant-ligatures font-variant-numeric font-variation-settings font-weight forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphenate-character hyphens image-orientation image-rendering inline-size inset inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items justify-self left letter-spacing lighting-color line-break line-clamp line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top marker marker-end marker-mid marker-start mask mask-clip mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset offset-anchor offset-distance offset-path offset-position offset-rotate opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position position-anchor position-area print-color-adjust quotes r resize right rotate row-gap ruby-align ruby-position rx ry scale scroll-behavior scroll-margin scroll-margin-block scroll-margin-block-end scroll-margin-block-start scroll-margin-bottom scroll-margin-inline scroll-margin-left scroll-margin-right scroll-margin-top scroll-padding scroll-padding-bottom scroll-padding-left scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop scroll-snap-type scroll-timeline scrollbar-color scrollbar-gutter scrollbar-width tally.shape-image-threshold tally.shape-margin tally.shape-outside tally.shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-combine-upright text-decoration text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-justify text-orientation text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-underline-position text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-behavior transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-timeline view-transition-class view-transition-name visibility white-space white-space-collapse widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom';
 let known = null;
 const isProperty = (k) => (known ??= new Set(PROPERTIES.split(' '))).has(k) || (k.startsWith('-webkit-') && (known.has(k.slice(8)) || /^-webkit-(box|line-clamp|tap|text-fill|text-stroke|font-smoothing|overflow-scrolling|touch-callout|user|mask|margin|padding|perspective|transform|app)/.test(k)));
+/** `-webkit-filter` is another name for `filter`. */
+const plainName = (k) => { if (!k.startsWith('-webkit-') || !isProperty(k)) return k; const p = k.slice(8); return known.has(p) ? p : k; };
 const dashed = new Map();
 /** `backgroundColor` and `cssFloat` as they are called in CSS, or null. */
 const cssName = (k) => {
@@ -32,7 +34,7 @@ const cssName = (k) => {
   if (n === undefined) {
     n = k === 'cssFloat' ? 'float' : k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
     if (/^(webkit|moz|ms)-/.test(n)) n = '-' + n;
-    if (!isProperty(n)) n = null;
+    n = isProperty(n) ? plainName(n) : null;
     if (dashed.size < 3000) dashed.set(k, n);
   }
   return n;
@@ -57,7 +59,7 @@ const readDeclarations = (s) => {
     if (colon > 0) {
       let k = strip(s.slice(from, colon)), v = strip(s.slice(colon + 1, i)), important = false;
       const m = /\s*!\s*important$/i.exec(v); if (m) { important = true; v = v.slice(0, m.index); }
-      if (!k.startsWith('--')) k = lower(k);
+      if (!k.startsWith('--')) k = plainName(lower(k));
       if (k && !/\s/.test(k) && (v !== '' || k.startsWith('--')) && (k.startsWith('--') || isProperty(k))) { if (!(out.get(k)?.[1] && !important)) { out.delete(k); out.set(k, [v, important]); } }
     }
     i++;
@@ -69,21 +71,21 @@ class CSSStyleDeclaration {
   o$map() {
     const e = this.o$el;
     if (!e) return this.o$read;
-    if (this.o$read === null) this.o$read = readDeclarations(attr(e, 'style') ?? '');
+    if (this.o$read === null) this.o$read = readDeclarations(tally.policed && isShut(e) ? '' : attr(e, 'style') ?? '');
     return this.o$read;
   }
-  o$write() { const m = this.o$read, e = this.o$el; if (this.o$changed) this.o$changed(); if (!e) return; const t = this.o$text(m); setAttr(e, 'style', t); this.o$read = m; }
+  o$write() { const m = this.o$read, e = this.o$el; if (this.o$changed) this.o$changed(); if (!e) return; const t = this.o$text(m); tally.ours = true; try { setAttr(e, 'style', t); } finally { tally.ours = false; } this.o$read = m; }
   o$text(m) { let out = ''; for (const [k, [v, i]] of m) out += `${out ? ' ' : ''}${k}: ${v}${i ? ' !important' : ''};`; return out; }
   get cssText() { return this.o$fixed ? '' : this.o$text(this.o$map()); }
   set cssText(s) { if (this.o$fixed) this.o$no(); this.o$read = readDeclarations(str(s)); this.o$write(); }
   get length() { return this.o$map().size; }
   get parentRule() { return this.o$rule ?? null; }
   item(i) { return [...this.o$map().keys()][u32(i)] ?? ''; }
-  getPropertyValue(k) { need(arguments, 1, 'getPropertyValue'); k = str(k); if (!k.startsWith('--')) k = lower(k); return this.o$fixed ? styleNow(this.o$fixed, k) : this.o$map().get(k)?.[0] ?? ''; }
-  getPropertyPriority(k) { k = lower(str(k)); return this.o$map().get(k)?.[1] ? 'important' : ''; }
+  getPropertyValue(k) { need(arguments, 1, 'getPropertyValue'); k = str(k); if (!k.startsWith('--')) k = plainName(lower(k)); return this.o$fixed ? styleNow(this.o$fixed, k) : this.o$map().get(k)?.[0] ?? ''; }
+  getPropertyPriority(k) { k = plainName(lower(str(k))); return this.o$map().get(k)?.[1] ? 'important' : ''; }
   setProperty(k, v, p = '') {
     need(arguments, 2, 'setProperty'); if (this.o$fixed) this.o$no();
-    k = str(k); if (!k.startsWith('--')) k = lower(k); v = v === null ? '' : strip(str(v)); p = p === null ? '' : str(p);
+    k = str(k); if (!k.startsWith('--')) k = plainName(lower(k)); v = v === null ? '' : strip(str(v)); p = p === null ? '' : str(p);
     if (!k.startsWith('--') && !isProperty(k)) return;
     if (v === '') { this.removeProperty(k); return; }
     if (p !== '' && lower(p) !== 'important') return;
@@ -130,16 +132,23 @@ class StyleSheet {
 }
 class CSSStyleSheet extends StyleSheet {
   constructor(o) { return makeSheet('', null, null, o?.media); }
-  get cssRules() { return ruleList(this); }
+  get cssRules() { readFile(this); return ruleList(this); }
   get rules() { return this.cssRules; }
   get ownerRule() { return null; }
-  insertRule(s, i = 0) { need(arguments, 1, 'insertRule'); const list = readRules(str(s), this); i = u32(i); if (list.length !== 1) fail('SyntaxError', 'this is not one rule'); if (i > this.o$rules.length) fail('IndexSizeError', 'behind the last rule'); this.o$rules.splice(i, 0, list[0]); styleChanged(); return i; }
-  deleteRule(i) { need(arguments, 1, 'deleteRule'); i = u32(i); if (i >= this.o$rules.length) fail('IndexSizeError', 'there is no such rule'); this.o$rules.splice(i, 1); styleChanged(); }
+  insertRule(s, i = 0) { need(arguments, 1, 'insertRule'); readFile(this); const list = readRules(str(s), this); i = u32(i); if (list.length !== 1) fail('SyntaxError', 'this is not one rule'); if (i > this.o$rules.length) fail('IndexSizeError', 'behind the last rule'); this.o$rules.splice(i, 0, list[0]); this.o$file = null; styleChanged(); return i; }
+  deleteRule(i) { need(arguments, 1, 'deleteRule'); readFile(this); i = u32(i); if (i >= this.o$rules.length) fail('IndexSizeError', 'there is no such rule'); this.o$rules.splice(i, 1); this.o$file = null; styleChanged(); }
   addRule(sel = 'undefined', s = 'undefined', i = this.o$rules.length) { this.insertRule(`${sel}{${s}}`, i); return -1; }
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(s) { this.o$rules = readRules(str(s), this); styleChanged(); }
   replace(s) { try { this.replaceSync(s); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
 }
+/** The rules of a `<link>`. Its file is fetched when a script asks for them, and the script waits. `o$file`: its address while the rules are those of the file. */
+const readFile = (s) => {
+  const e = s.o$owner; if (s.o$file !== undefined || !e || !is(e, 'link')) return;
+  const url = e.href, cors = attr(e, 'crossorigin'); if (cors === null && /^https?:/.test(url) && native.url(url)?.[10] !== native.url(e.o$d.o$base())?.[10]) fail('SecurityError', 'the rules of a style sheet of another website cannot be read');
+  s.o$file = url; const f = filesNow([{ url, cors: cors === null ? null : lower(cors) || 'anonymous', nonce: more(e).nonce ?? attr(e, 'nonce') ?? '' }], e.o$d)[0]; if (!f) return;
+  const [text, set] = sheetText(f, e.o$d.o$set || 'utf-8'); s.o$base = f.url; s.o$rules = readRules(typeof text === 'string' ? text : textFrom(new Uint8Array(text), set), s);
+};
 class CSSRuleList { constructor() { illegal(); } get length() { return this.o$list().length; } item(i) { return this.o$list()[u32(i)] ?? null; } }
 define(CSSRuleList.prototype, Symbol.iterator, { value: Array.prototype.values, configurable: true, writable: true });
 const ruleList = (o) => o.o$list ??= (() => { const t = bare(CSSRuleList); t.o$list = () => o.o$rules; return new Proxy(t, listTraps); })();
@@ -161,8 +170,8 @@ class CSSStyleRule extends CSSGroupingRule {
   /** Most rules are never asked for what they say, so that is read late. */
   get o$body() { return this.o$said ??= readDeclarations(this.o$source.includes('{') ? this.o$source.replace(/[^;{}]*\{[^{}]*\}/g, '') : this.o$source); }
   get selectorText() { return this.o$sel; }
-  set selectorText(v) { this.o$sel = str(v); styleChanged(); }
-  get style() { return this.o$style ??= (() => { const s = makeStyle(null, this.o$body, null); s.o$changed = styleChanged; return s; })(); }
+  set selectorText(v) { this.o$sel = str(v); ruleChanged(this); }
+  get style() { return this.o$style ??= (() => { const s = makeStyle(null, this.o$body, null); s.o$changed = () => ruleChanged(this); return s; })(); }
   o$text() { let s = ''; for (const [k, [v, i]] of this.o$body) s += ` ${k}: ${v}${i ? ' !important' : ''};`; return `${this.o$sel} {${s} }`; }
 }
 class CSSConditionRule extends CSSGroupingRule { get conditionText() { return this.o$sel; } o$text() { return `@${this.o$at} ${this.o$sel} {\n${this.o$rules.map((r) => '  ' + r.cssText).join('\n')}\n}`; } }
@@ -194,6 +203,7 @@ const readRules = (s, sheet, parent = null) => {
 };
 const makeSheet = (s, owner, href, media) => { const t = bare(CSSStyleSheet); t.o$owner = owner; t.o$href = href; t.o$media = mediaList(media === undefined || media === null ? '' : str(media.mediaText ?? media)); t.o$rules = s ? readRules(s, t) : []; return t; };
 const styleChanged = () => { tally.style++; };
+const ruleChanged = (r) => { if (r.o$sheet) r.o$sheet.o$file &&= null; styleChanged(); };
 const sheetsOf = (root) => {
   const x = more(root);
   return x.sheets ??= (() => { const t = bare(StyleSheetList); let list, at = -1; t.o$list = () => { if (at !== tally.style) { list = allElements(root, (e) => is(e, 'style', 'link') && !!e.sheet, withTags('style', 'link')).map((e) => e.sheet); at = tally.style; } return list; }; return new Proxy(t, listTraps); })();

@@ -30,7 +30,7 @@ pub fn frame(h: owl.world.state.Home, kin: owl.world.jsc.Val) -> owl.world.jsc.V
     if owl.world.modules.evaluate(context, s.code) is .Some(f) {
         let made = owl.world.jsc.call(c, f, [n, o, owl.world.jsc.Js.undefined(c), kin])
         if made is .Bad(x) { why = owl.world.jsc.describe(c, x) } else {
-            owl.world.jsc.Js.on_rejection(c, owl.world.jsc.get(c, o, "rejected"), 0)
+            owl.world.jsc.on_rejection(c, owl.world.jsc.get(c, o, "rejected"))
             return o
         }
     }
@@ -52,6 +52,6 @@ pub fn over(h: owl.world.state.Home) needs { owl.world.jsc.Js, owl.world.modules
     h.put(s)
     owl.world.jsc.Js.unprotect(s.c, s.owl)
     owl.world.jsc.Js.unprotect(s.c, s.desk)
-    owl.world.modules.Objc.release(s.waiting)
-    owl.world.modules.Objc.release(s.context)
+    owl.world.modules.release(s.waiting)
+    owl.world.modules.release(s.context)
 }

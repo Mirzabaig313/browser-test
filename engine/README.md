@@ -143,7 +143,7 @@ It adds about 145 KB to the program, and is searched where it lies, without a co
 
 ## Build and test
 
-Needs a Mac with macOS 15 or later and the Command Line Tools of Xcode (`xcode-select --install`), Rust, and Blood 0.0.23:
+Needs a Mac with macOS 15 or later and the Command Line Tools of Xcode (`xcode-select --install`), Rust, and Blood 0.0.23. The parts of the page process (`keeper`, `wire`, `page`, `world`, `looks`, `box`) are also built on Linux (x86-64, tried on Ubuntu 24.04), with clang 19 beside it:
 
 - Rust: [rustup.rs](https://rustup.rs)
 - Blood: [the installer of the project](https://github.com/anomalyco/blood#readme). `package.blood` names the version, and Blood gets that one when another is installed. Put `~/.blood/bin` in your `PATH`.
@@ -173,5 +173,17 @@ What it uses keeps its own licences: the crates in the table above, and these pa
 | --- | --- | --- | --- |
 | [marrow](https://github.com/keonik/marrow) | 0.1.1 with [changes](page/marrow/README.md), in `page/marrow` | MIT, tables of the WHATWG BSD-3-Clause | Reads HTML |
 | brotli, mcp, jsonrpc | those of Blood 0.0.23 | MIT | Unpacking; the protocol for agents |
+
+On Linux the page process has these in it, see `page/linux/build.sh`. On a Mac it takes the JavaScriptCore of the system.
+
+| Library | Version | Licence | Purpose |
+| --- | --- | --- | --- |
+| JavaScriptCore, WTF, bmalloc, of [oven-sh/WebKit](https://github.com/oven-sh/WebKit) | commit `8e45fbef`, ready static libraries, fixed by SHA-256 | LGPL-2.1, parts BSD-2-Clause | Runs the scripts of pages |
+| ICU, in the same archive | that of the archive | Unicode-3.0 | Languages, dates, numbers |
+| [mimalloc](https://github.com/microsoft/mimalloc) | 3.7.3 | MIT | The memory of JavaScriptCore |
+| ruzstd | 0.9.1 | MIT | Unpacks the data of ICU, in `box` |
+| libc | 0.2.192 | MIT or Apache-2.0 | The calls to the system that close the process in, in `box` |
+
+The LGPL asks for more than its text when you give away the program for Linux: whoever gets it must be able to put another JavaScriptCore in. All that is needed for that is here: this source, and `page/linux/build.sh`, which names the libraries.
 
 If you give the built program to others, their licence texts must go with it, and it must say where `suffixes.blood` can be had.

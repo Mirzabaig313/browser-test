@@ -1,4 +1,5 @@
-/// `--page`: the page process, which its keeper starts; `--page --draw`: the one that draws a picture. `--check-sandbox`: what that process can still do.
+/// `--page`: the page process, which its keeper starts; `--page --draw`: the one that draws a picture. `--check-sandbox`: what that process can still do;
+/// `--check-sandbox --open` on Linux: the same without closing it in, which shows that the questions are good ones.
 namespace owl.world
 
 pub fn main() {
@@ -18,9 +19,11 @@ pub fn main() {
         }
         if what == "--check-sandbox" {
             let kind = owl.world.sandbox.kind_of(a.view_of()[1..])
-            let runs = owl.world.sandbox.runs_written(kind)
-            let why = owl.world.sandbox.close(kind)
-            owl.world.page.complain(if why.is_empty() { "${owl.world.sandbox.check(std.sys.Env.var_non_empty("HOME") ?? "/Users")}, run memory that was written: ${if runs { "yes" } else { "no" }}" } else { why })
+            let open = std.os.target() is .Linux && a.len() > 1 && a[1] == "--open"
+            let runs = owl.world.sandbox.runs_written(kind, open)
+            let own = owl.world.stage.place()
+            let why = if open { "" } else { owl.world.sandbox.close(kind) }
+            owl.world.page.complain(if why.is_empty() { "${owl.world.sandbox.check(std.sys.Env.var_non_empty("HOME") ?? "/Users", own)}, run memory that was written: ${if runs { "yes" } else { "no" }}" } else { why })
         }
     }
 }

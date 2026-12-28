@@ -51,7 +51,7 @@ web-platform-tests, commit 4ad746aa. "Left out": needs https, a driver, a worker
 | dom | 51260 of 57969 (88 %) | 457 of 630 | 153 |
 | html/dom | 61985 of 62823 (99 %) | 112 of 224 | 31 |
 | html/semantics/scripting-1 | 2073 of 4051 (51 %) | 209 of 543 | 29 |
-| custom-elements | 3671 of 4625 (79 %) | 80 of 217 | 11 |
+| custom-elements | 4747 of 4904 (96 %) | 170 of 217 | 11 |
 | shadow-dom | 8617 of 8816 (98 %) | 100 of 148 | 224 |
 | url | 9589 of 10691 (90 %) | 19 of 35 | 0 |
 | fetch/api | 1506 of 2388 (63 %) | 62 of 162 | 29 |
@@ -112,6 +112,16 @@ Empty page: 11.7 MB, 25 ms (Lightpanda 18.5 MB, 2 ms). React application with 20
 - What a frame still lacks: `this` at the top of a plain script is the raw global and not `window` (`JSEvaluateScript` can be told, but then runs the script in the world where that object was made); scripts in XML documents don't run; its document is read whole and not in pieces; sizes in it are guessed; no `storage` events.
 - Check: `python3 -I checks/frames.py PROGRAM`.
 
+## Custom elements
+
+- Each element knows its state (`o$ce`: not looked at, will be upgraded, custom, failed, its constructor runs), and each definition the world that it came from, for errors and callbacks.
+- **Registries.** `customElements` and `new CustomElementRegistry()` for a part of a page: `attachShadow`, `createElement`, `importNode` with `customElementRegistry`, the attributes `customelementregistry` and `shadowrootcustomelementregistry`, `initialize`. An element without a word of its own has the registry of its document (`regOf`). Until somebody makes a second registry nothing is looked up.
+- What stands in a template or in a document without a window is not constructed. Text for `innerHTML` is parsed first and its elements are upgraded when they are in their place.
+- **In forms:** `attachInternals` with value, state, validity, labels, `formAssociatedCallback`, `formDisabledCallback`, `formResetCallback`, `:state()`.
+- `document.write`, `open` and `close` throw while the parser constructs an element.
+- Not done: tasks between the parser and a constructor (`MutationObserver` hears later), errors told to another frame when the class is from there, `execCommand`, the text of a chosen `<option>` copied into a button.
+- Check: `python3 -I checks/elements.py PROGRAM`.
+
 ## When an animation counts as finished
 
 A page rests when nothing in it is waited for. A page whose animation writes text, or asks the card something, with every picture never got there, and each call of a tool took all the time that was allowed. Now an animation is
@@ -124,7 +134,9 @@ The cost: what only comes after the 60th picture of an animation, without a time
 - The keeper holds a policy against every request. What needs none is refused in the page, by `js/policy.js`: scripts in the page, handlers in attributes, `javascript:` addresses, `eval`, `Function`, timers with text, WebAssembly. It knows nonces, hashes, `strict-dynamic`, `unsafe-inline`, `unsafe-hashes`, `unsafe-eval`, `wasm-unsafe-eval` and `report-sample`, policies from the header, from a `meta` and from the page around an empty or `srcdoc` frame, and those of workers.
 - `eval` is ended in JavaScriptCore itself (`JSGlobalContextSetEvalEnabled`), so that no way around our functions leads to it.
 - The page hears `securitypolicyviolation`. When a redirect is refused it hears the address that it asked for, never where that led.
-- Not done: reports are not sent (`report-uri`, `report-to`), a policy that only reports says nothing about `eval`, `style` attributes are not looked at, and trusted types are not there.
+- A `style` attribute that a policy refuses stays readable and has no effect: not in `style`, not in sizes, not in pictures (`shut` of the element). What scripts write into `style` is always allowed. The attributes that the parser read are looked through once, in a task of its own or before the first size, and only when a policy forbids them.
+- A policy that only reports hears of `Function`, its kin and timers with text. Of `eval` itself it hears nothing: another function in its place would no longer see the variables around it.
+- Not done: reports are not sent (`report-uri`, `report-to`), and trusted types are not there.
 - Check: `python3 -I checks/policy.py PROGRAM`.
 
 ## What the agent takes part in
@@ -183,9 +195,10 @@ JavaScriptCore ends everything on the stack, our own code too, and runs no `fina
 
 `js/gauge.js`, `../page/gauge.blood`. A page that only runs is not styled and not laid out. The first script that asks `offset*`, `client*`, `scroll*`,
 `getBoundingClientRect`, `getClientRects`, `elementFromPoint` or the width or height in `getComputedStyle` starts `looks` in the page process: it fetches
-the style sheets, waits for them, and answers what Chrome answers. After that only what has changed is worked out again, at the next question. When the
+the style sheets, waits for them, and answers what Chrome answers. Any other property starts it, too, when the page has sheets in files that were not fetched yet; `cssRules` of a `<link>` fetches that one file. After that only what has changed is worked out again, at the next question. When the
 page is calm, or packs itself for a picture, all of it is given back.
 
+- **Scripts do not wait for the style sheets before them**, as browsers let them, but only when they ask for something that depends on them. To wait always would cost the 21 recorded websites 146 files, 2.0 MB and 18.7 s of waiting in all (0.25 to 1.6 s for most, 8.6 s for Stripe). `load` of a `<link>` comes without the file.
 - Observers alone do not start it. `ResizeObserver` measures when an entry is read; `IntersectionObserver` still guesses, so that what loads late is there to be read.
 - Limits for one page: 8 s of waiting for sheets, 4 s of work, 20 MB of sheets, 150,000 nodes. After 4 s the last answers stay and new ones are guessed; the log says so.
 - Fonts are not fetched for it: letters are those of the system.

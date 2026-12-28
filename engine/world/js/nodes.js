@@ -278,7 +278,8 @@ const liveList = (C, make, named, byShape = false, every = false) => {
   const t = bare(C);
   let seen = -1, list = null;
   t.o$get = () => { const at = byShape ? tally.shape : tally.version; if (seen !== at) { list = make(); seen = at; } return list; };
-  if (C !== NodeList && C !== named) {
+  if (t.o$pick) t.o$named = (k) => t.o$pick(k);
+  else if (C !== NodeList && C !== named) {
     t.o$named = (k) => k && t.o$get().find((e) => attr(e, 'id') === k || (e.o$u === HTML && (!every || IN_ALL.has(e.o$q)) && attr(e, 'name') === k));
     t.o$names = () => { const s = new Set(); for (const e of t.o$get()) { const a = attr(e, 'id'), b = e.o$u === HTML && (!every || IN_ALL.has(e.o$q)) && attr(e, 'name'); if (a) s.add(a); if (b) s.add(b); } return s; };
   }
@@ -312,7 +313,7 @@ const byClass = (top, names) => {
 
 // ---- Changes of the tree
 
-const flush = () => { while (tally.inserted.length) runInserted(); while (tally.waiting.length) { const list = tally.waiting; tally.waiting = []; for (const e of list) { const q = e.o$x.queue; while (q.length) q.shift()(); } } };
+const flush = () => { while (tally.inserted.length) runInserted(); while (tally.waiting.length) { const list = tally.waiting; tally.waiting = []; for (const e of list) { const q = e.o$x.queue; if (q) while (q.length) q.shift()(); } } };
 /** Something a custom element has to hear. Each has a row of its own, and all in it is done before the next element: also what was there before a call within a call. */
 const react = (e, f) => { (more(e).queue ??= []).push(f); tally.waiting.push(e); };
 const runInserted = () => { const list = tally.inserted; tally.inserted = []; for (const [n, f] of list) if (n.o$c) f(n); };
@@ -460,7 +461,7 @@ const connectAt = (top) => {
     if (n === undefined) { if ((w & 15) !== 1 || !tally.someCustom || !(w & CAN_BE_CUSTOM)) continue; n = nodeAt(i); }
     n.o$c = true;
     if (n.o$t !== 1) continue;
-    if (n.o$ce === 2) { const f = n.o$x.def.connected; if (f) react(n, () => { guard(f, n); }); } else if (tally.someCustom && n.o$ce === 0 && isCustom(n)) tryUpgrade(n);
+    if (n.o$ce === 2) { const d = n.o$x.def, f = tally.moving ? null : d.connected; if (f) react(n, () => { d.guard(f, n); }); if (d.form && !tally.moving) formNews(n); } else if (tally.someCustom && n.o$ce === 0 && isCustom(n)) tryUpgrade(n);
     if (n.o$hook?.in) tally.inserted.push([n, n.o$hook.in]);
     const s = n.o$x?.shadow;
     if (s) { s.o$c = true; for (let c = Tf[s.o$i]; c > 0; c = Tn[c]) connectAt(c); }
@@ -475,7 +476,7 @@ const disconnectAt = (top, root) => {
     if (n === undefined) continue;
     n.o$c = false; tally.loosened++;
     if (n.o$t !== 1) continue;
-    if (n.o$ce === 2) { const f = n.o$x.def.disconnected; if (f) react(n, () => { guard(f, n); }); }
+    if (n.o$ce === 2) { const d = n.o$x.def, f = tally.moving ? null : d.disconnected; if (f) react(n, () => { d.guard(f, n); }); if (d.form && !tally.moving) formNews(n); }
     n.o$hook?.out?.(n);
     if (n === tally.focus) tally.focus = null;
     const s = n.o$x?.shadow;
@@ -507,7 +508,8 @@ const adopt = (top, doc) => {
   const old = docOf(top);
   if (top.o$p) remove(top);
   if (old === doc) return;
-  adoptIn(top, doc, old);
+  if (old.o$x?.reg) for (let i = numberOf(top), t = i; i > 0; i = afterAt(i, t)) nodeAt(i);
+  adoptIn(top, doc, old); if (tally.policed) styledIn(doc);
 };
 /** Only those with an object know their document. `old`: the kinds of elements are told. */
 const adoptIn = (top, doc, old) => {
@@ -515,21 +517,23 @@ const adoptIn = (top, doc, old) => {
   for (let i = t; i > 0; i = afterAt(i, t)) {
     const n = objects[i]; if (n === undefined) continue;
     if (clan !== null) dressFor(n, doc); n.o$d = doc; if (n.o$t !== 1) continue;
-    const s = n.o$x?.shadow; if (s) { s.o$d = doc; for (let c = Tf[s.o$i]; c > 0; c = Tn[c]) if (objects[c] !== undefined || Tf[c] !== 0) adoptIn(nodeAt(c), doc, old); }
-    if (old === undefined) continue;
+    if (old !== undefined) {
+    if (tally.registries) moveReg(n, old, doc);
     if (n.o$x?.attrs) for (const a of n.o$x.attrs.values()) a.o$d = doc;
-    if (n.o$ce === 2) { const f = n.o$x.def.adopted; if (f) react(n, () => { guard(f, n, old, doc); }); }
+    if (n.o$ce === 2) { const d = n.o$x.def, f = d.adopted; if (f) react(n, () => { d.guard(f, n, old, doc); }); }
     n.o$hook?.adopt?.(n, doc);
+    }
+    const s = n.o$x?.shadow; if (s) { s.o$d = doc; if (tally.registries && old !== undefined) moveReg(s, old, doc); for (let c = Tf[s.o$i]; c > 0; c = Tn[c]) if (objects[c] !== undefined || Tf[c] !== 0) adoptIn(nodeAt(c), doc, old); }
   }
 };
 
-const copyOne = (n, doc) => {
+const copyOne = (n, doc, fall, up) => {
   switch (n.o$t) {
     case 1: {
-      const c = makeElement(doc, n.o$q, n.o$u, n.o$r, n.o$x?.is ?? null, false);
+      const c = makeElement(doc, n.o$q, n.o$u, n.o$r, n.o$x?.is ?? null, false, tally.registries ? copyReg(n, doc, fall, up) : undefined); if (n.o$x?.keep) more(c).keep = c.o$x.reg === null;
       if (n.o$a) { if (c.o$ce || c.o$hook?.attr) for (let i = 0; i < n.o$a.length; i += 2) putAttr(c, n.o$a[i], n.o$a[i + 1]); else { c.o$a = n.o$a.slice(); const id = attr(c, 'id'); if (id) native.tSetId(c.o$i, id); } }
       if (c.o$a) for (let i = 0; i < c.o$a.length; i += 2) if (typeof c.o$a[i] === 'string' && c.o$a[i].startsWith('on')) attrHandler(c, c.o$a[i], c.o$a[i + 1]);
-      n.o$hook?.copy?.(n, c); if (n.o$x?.nonce) more(c).nonce = n.o$x.nonce;
+      n.o$hook?.copy?.(n, c); if (tally.policed && hasAttr(n, 'style')) { isShut(n); if (n.o$x?.shut !== undefined) more(c).shut = n.o$x.shut; } if (n.o$x?.nonce) more(c).nonce = n.o$x.nonce;
       return c;
     }
     case 2: return makeAttr(doc, n.o$q, n.o$u, n.o$r, n.value);
@@ -542,22 +546,25 @@ const copyOne = (n, doc) => {
     case 11: return makeFragment(doc);
   }
 };
-const copy = (top, doc, deep) => {
-  const first = copyOne(top, doc);
+/** `fall`: the registry for what has none, and undefined to leave it so. */
+const copy = (top, doc, deep, fall, up) => {
+  const first = copyOne(top, doc, fall, up); if (tally.policed) styledIn(doc);
   if (first.o$t === 9) doc = first;
+  // A root without a registry stays without one: those in a template often are, and get theirs from whoever copies them.
+  const ofRoot = (s) => { const g = regOf(s); return g?.o$docs ? g : g === null ? registryAt(doc) === null ? undefined : null : doc.o$x?.reg ? null : undefined; };
   const roots = (a, b) => {
     const s = a.o$x?.shadow;
-    if (s?.o$clonable) { const r = attachShadow(b, { mode: s.o$mode, clonable: true, serializable: s.o$serial, delegatesFocus: s.o$delegates, slotAssignment: s.o$manual ? 'manual' : 'named' }); r.o$declared = s.o$declared; for (let c = s.o$f; c; c = c.o$n) link(copy(c, doc, true), r, null); }
+    if (s?.o$clonable) { const r = attachShadow(b, { mode: s.o$mode, clonable: true, serializable: s.o$serial, delegatesFocus: s.o$delegates, slotAssignment: s.o$manual ? 'manual' : 'named' }, ofRoot(s), !!s.o$x?.keep); r.o$declared = s.o$declared; for (let c = s.o$f; c; c = c.o$n) link(copy(c, doc, true, fall, r), r, null); }
     if (deep && a.o$content) for (let c = a.o$content.o$f; c; c = c.o$n) link(copy(c, a.o$content.o$d, true), b.o$content, null);
   };
   if (top.o$t === 1) roots(top, first);
   if (!deep || top.o$t === 2) return first;
   // What no script has seen, Blood copies on its own.
-  const t = numberOf(top); let to = numberOf(first);
+  const t = numberOf(top), plain = !tally.registries || (!docOf(top).o$x?.reg && !doc.o$x?.reg && (fall === undefined || fall === registryAt(doc))); let to = numberOf(first);
   for (let i = Tf[t]; i > 0;) {
-    const k = objects[i] === undefined ? native.tCopy(i, tally.someCustom) : 0;
+    const k = plain && objects[i] === undefined ? native.tCopy(i, tally.someCustom) : 0;
     if (k !== 0) { seeNew(); native.tPut(to, k, 0); } else {
-      const n = nodeAt(i), c = copyOne(n, doc);
+      const n = nodeAt(i), c = copyOne(n, doc, fall, objects[to]);
       native.tPut(to, c.o$i, 0);
       if (n.o$t === 1) roots(n, c);
       if (Tf[i] !== 0) { i = Tf[i]; to = c.o$i; continue; }
@@ -626,7 +633,13 @@ const parentNode = {
   moveBefore(n, child) {
     asNode(n, 'the first argument'); if (child !== null && child !== undefined) asNode(child, 'the second argument');
     if (rootOf(n) !== rootOf(this) || n.o$c !== this.o$c || ![1, 3, 4, 7, 8].includes(n.o$t)) fail('HierarchyRequestError', 'only a node of the same tree can be moved');
-    checkInsert(n, this, child ?? null, false); if (child === n) child = n.o$n; insert(n, this, child ?? null); flush();
+    checkInsert(n, this, child ?? null, false); if (child === n) child = n.o$n;
+    if (!tally.someCustom) { insert(n, this, child ?? null); flush(); return; }
+    // Custom elements that know of moves are told that; the others come and go.
+    const list = []; if (n.o$c && n.o$t === 1) for (const e of [n, ...everywhere(n)]) if (e.o$ce === 2) list.push(e);
+    tally.moving = true; try { insert(n, this, child ?? null); } finally { tally.moving = false; }
+    for (const e of list) { const d = e.o$x.def; if (d.moved) react(e, () => { d.guard(d.moved, e); }); else { if (d.disconnected) react(e, () => { d.guard(d.disconnected, e); }); if (d.connected) react(e, () => { d.guard(d.connected, e); }); } if (d.form) formNews(e); }
+    flush();
   },
   querySelector(s) { need(arguments, 1, 'querySelector'); return select(str(s), this, true); },
   querySelectorAll(s) { need(arguments, 1, 'querySelectorAll'); return fixedList(select(str(s), this, false)); },
@@ -731,13 +744,14 @@ const attrChanged = (e, key, old, value) => {
   touch(); soiled(e.o$i);
   if (typeof key === 'string') {
     if (key === 'id') { if (old !== value) { const i = numberOf(e); native.tSetId(i, value ?? ''); if (e.o$c) { const r = rootAt(i); if (nodeAt(r).o$view) { if (old) idGone(r, old); if (value) nameThe(value); } } } }
-    else if (key === 'style') { if (e.o$x?.style) e.o$x.style.o$read = null; }
+    else if (key === 'style') { if (tally.policed) styleGiven(e, value); if (e.o$x?.style) e.o$x.style.o$read = null; }
     else if (key === 'slot' || key === 'name') { if (key === 'name' && value) namesGiven.add(value); if (tally.shadows) slotRenamed(e, key, old, value); }
     else if (key === 'nonce') { if (e.o$x?.nonce !== undefined) e.o$x.nonce = value ?? ''; }
     else if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) attrHandler(e, key, value);
     e.o$hook?.attr?.(e, key, old, value);
   }
   if (e.o$ce === 2) customAttr(e, key, old, value);
+  if (tally.formed?.size && key === 'id') formsNews();
   if (tally.waiting.length) flush();
 };
 class Attr extends Node {
@@ -893,6 +907,7 @@ class Element extends Node {
   }
   setHTMLUnsafe(s) { const to = this.o$content ?? this; replaceAll(parseInside(html(s), this, true), to); }
   getHTML(o) { return inside(this.o$content ?? this, this.o$d.o$html, o); }
+  get customElementRegistry() { return regFor(this); }
   attachShadow(init) { need(arguments, 1, 'attachShadow'); return attachShadow(this, init); }
   get shadowRoot() { const s = this.o$x?.shadow; return s && s.o$mode === 'open' ? s : null; }
   get assignedSlot() { return openSlot(this); }
@@ -955,19 +970,21 @@ const setText = (e, s) => {
 /** Kinds of elements by name, filled by `html.js`. */
 const htmlMakers = new Map(), svgMakers = new Map();
 let plainMaker, unknownMaker, svgMaker, mathMaker, otherMaker;
-const makeElement = (doc, local, ns, prefix, is, sync) => {
+/** `reg`: a registry other than that of the document, or null. */
+const makeElement = (doc, local, ns, prefix, is, sync, reg) => {
   let e;
   if (ns === HTML) {
     const M = htmlMakers.get(local);
     if (tally.someCustom && (is !== null || (M === undefined && local.includes('-')))) {
-      const def = findDefinition(local, is, doc);
-      if (def) return makeCustom(def, doc, local, prefix, is, sync);
+      const def = definitionIn(reg === undefined ? registryAt(doc) : reg, local, is);
+      if (def) return makeCustom(def, doc, local, prefix, is, sync, reg);
     }
     e = M !== undefined ? new M(doc, local, ns, prefix) : local.includes('-') && isCustomName(local) ? new plainMaker(doc, local, ns, prefix) : new unknownMaker(doc, local, ns, prefix);
     if (is !== null) more(e).is = is;
     e.o$hook?.make?.(e);
   } else if (ns === SVG) e = new (svgMakers.get(local) ?? svgMaker)(doc, local, ns, prefix);
   else e = new (ns === MATH ? mathMaker : otherMaker)(doc, local, ns, prefix);
+  if (reg !== undefined) setReg(e, reg);
   return e;
 };
 
@@ -1043,13 +1060,14 @@ class ShadowRoot extends DocumentFragment {
   constructor() { illegal(); }
   get mode() { return this.o$mode; }
   get host() { return this.o$host; }
+  get customElementRegistry() { return regFor(this); }
   get delegatesFocus() { return this.o$delegates; }
   get slotAssignment() { return this.o$manual ? 'manual' : 'named'; }
   get clonable() { return this.o$clonable; }
   get serializable() { return this.o$serial; }
   get innerHTML() { return inside(this, true); }
-  set innerHTML(s) { replaceAll(parseInside(s === null ? '' : html(s), this.o$host), this); }
-  setHTMLUnsafe(s) { replaceAll(parseInside(html(s), this.o$host, true), this); }
+  set innerHTML(s) { replaceAll(parseInside(s === null ? '' : html(s), this.o$host, false, this), this); }
+  setHTMLUnsafe(s) { replaceAll(parseInside(html(s), this.o$host, true, this), this); }
   getHTML(o) { return inside(this, true, o); }
   get activeElement() { return tally.focus && holdsAcross(this, tally.focus) ? retarget(tally.focus, this) : null; }
   get styleSheets() { return sheetsOf(this); }
@@ -1063,19 +1081,19 @@ class ShadowRoot extends DocumentFragment {
 handlers(ShadowRoot.prototype, ['slotchange']);
 const RootMaker = makerOf(ShadowRoot);
 const CAN_HOST = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
-const attachShadow = (e, init) => {
+const attachShadow = (e, init, reg = givenReg(init, e.o$d), keep = false) => {
   if (!isObject(init) || (init.mode !== 'open' && init.mode !== 'closed')) throw new TypeError('mode is "open" or "closed"');
   if (init.slotAssignment !== undefined && init.slotAssignment !== 'named' && init.slotAssignment !== 'manual') throw new TypeError('slotAssignment is "named" or "manual"');
   if (e.o$u !== HTML || !(CAN_HOST.has(e.o$q) || isCustomName(e.o$q))) fail('NotSupportedError', `<${e.o$q}> can have no shadow root`);
-  const def = e.o$x?.def ?? findDefinition(e.o$q, e.o$x?.is ?? null, e.o$d);
+  const def = e.o$x?.def ?? definitionIn(regOf(e), e.o$q, e.o$x?.is);
   if (def?.noShadow) fail('NotSupportedError', 'this element does not want a shadow root');
   const old = e.o$x?.shadow;
   if (old) { if (old.o$declared && old.o$mode === init.mode) { for (const c of childrenOf(old)) remove(c); old.o$declared = false; return old; } fail('NotSupportedError', 'this element has a shadow root already'); }
   tally.shadows++;
   const r = new RootMaker(11, e.o$d);
   r.o$host = e; r.o$mode = init.mode; r.o$delegates = !!init.delegatesFocus; r.o$manual = init.slotAssignment === 'manual'; r.o$clonable = !!init.clonable; r.o$serial = !!init.serializable; r.o$declared = false;
-  r.o$ids = true; r.o$c = e.o$c;
-  more(e).shadow = r;
+  r.o$ids = true; r.o$c = e.o$c; r.o$known = e.o$ce === 2 || e.o$ce === 4;
+  more(e).shadow = r; if (reg !== undefined) setReg(r, reg, keep);
   touch(); if (gauge !== null) gauge.hosts.add(e.o$i);
   return r;
 };
@@ -1192,107 +1210,164 @@ const definitions = new Map(), constructors = new Map(), promised = new Map();
 const RESERVED = new Set(['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph']);
 const isCustomName = (s) => /^[a-z][^\0\t\n\f\r \/>A-Z]*$/.test(s) && s.includes('-') && !RESERVED.has(s);
 const isCustom = (e) => e.o$u === HTML && (e.o$q.includes('-') || !!e.o$x?.is);
-/** Those of the window that `doc` is in. */
-const findDefinition = (local, is, doc) => { const d = (clan === null ? definitions : worldOf(doc).definitions).get(is ?? local); return d && d.local === local ? d : null; };
-/** Elements whose constructor runs now, for `super()`. */
-const building = [];
+// Registries: `customElements` of a window, and those that pages make for a part of a page. A node only says which one it has (`o$x.reg`) when it is not that of its
+// document; null: none, and with `o$x.keep` also in another document. `tally.registries`: is there any of that? Before, nothing here costs more than a look.
+const registryAt = (doc) => doc.o$x?.reg ?? (doc.o$view ? clan === null ? customRegistry : worldOf(doc).customRegistry : null);
+const regOf = (n) => { const r = n.o$x?.reg; return r !== undefined ? r : registryAt(docOf(n)); };
+/** The same for scripts: a frame gets its window when somebody asks for it. */
+const regFor = (n) => { const d = docOf(n); if (!d.o$view && d.o$box && n.o$x?.reg === undefined) liven(d.o$box); return regOf(n); };
+const setReg = (n, r, keep) => {
+  const d = docOf(n); tally.registries = true;
+  if (r !== null && r === registryAt(d)) { if (n.o$x) { n.o$x.reg = undefined; n.o$x.keep = false; } } else { more(n).reg = r; n.o$x.keep = !!keep; }
+  if (r?.o$docs && !r.o$docs.some((w) => w.deref() === d)) r.o$docs.push(new WeakRef(d));
+};
+/** A node came from `old` to `doc`. Registries of a window stay behind, those that pages made come along. */
+const moveReg = (n, old, doc) => {
+  const x = n.o$x, r = x?.reg !== undefined ? x.reg : old.o$x?.reg;
+  if (r) { setReg(n, r); return; }
+  if (r === null && (x.keep || n.o$p?.o$x?.reg === null)) return;
+  if (doc.o$x?.reg) more(n).reg = null; else if (x) x.reg = undefined;
+};
+/** What a copy of a node gets, for `makeElement`. `fall`: in place of none. `up`: where the copy will be. */
+const copyReg = (n, doc, fall, up) => {
+  const r = regOf(n); if (r?.o$docs) return r;
+  if (r !== null) return doc.o$x?.reg ? null : undefined;
+  return fall === undefined || n.o$x?.keep || up?.o$x?.reg === null ? null : fall;
+};
+/** Something that a script gives as `customElementRegistry`. */
+const givenReg = (o, doc) => {
+  const r = isObject(o) ? o.customElementRegistry : undefined; if (r === undefined || r === null) return r;
+  if (!(r instanceof CustomElementRegistry)) throw new TypeError('customElementRegistry is no registry');
+  if (!r.o$docs && r !== registryAt(doc)) fail('NotSupportedError', 'this registry belongs to another document'); return r;
+};
+const definitionIn = (reg, local, is) => { if (reg === null) return null; let d = reg.o$defs.get(local); if (d && d.local === local) return d; if (is === null || is === undefined) return null; d = reg.o$defs.get(is); return d && d.local === local ? d : null; };
+/** Kinds of elements that a page can extend. */
+let extendable = null;
 const construct = (target) => {
   if (target === undefined) throw new TypeError('Illegal constructor');
-  const def = constructors.get(target);
+  const reg = tally.active?.get(target) ?? customRegistry, def = reg.o$cons.get(target);
   if (!def) throw new TypeError('Illegal constructor');
-  const stack = def.stack;
+  extendable ??= new Set([...htmlMakers.values()].map((M) => M.prototype.constructor));
+  let up = target; while (up !== null && !extendable.has(up)) up = Object.getPrototypeOf(up);
+  if (up === target || (up !== null && up.prototype !== (def.local === def.name ? HTMLElement : htmlMakers.get(def.local)).prototype)) throw new TypeError('Illegal constructor');
+  const stack = def.stack, M = htmlMakers.get(def.local) ?? plainMaker, p = target.prototype, proto = isObject(p) ? p : M.prototype;
   if (stack.length) {
     const e = stack[stack.length - 1];
     if (e === null) throw new TypeError('the element is made already');
-    setProto(e, target.prototype);
+    setProto(e, proto);
     stack[stack.length - 1] = null;
     return e;
   }
-  const M = htmlMakers.get(def.local) ?? plainMaker, e = new M(document, def.local, HTML, null);
-  setProto(e, target.prototype ?? HTMLElement.prototype);
+  const e = new M(document, def.local, HTML, null);
+  setProto(e, proto);
   e.o$ce = 2; more(e).def = def; if (def.name !== def.local) e.o$x.is = def.name;
+  if (reg !== customRegistry) setReg(e, reg);
   e.o$hook?.make?.(e);
   return e;
 };
-const makeCustom = (def, doc, local, prefix, is, sync) => {
+/** Runs a constructor. `super()` has to know for which registry: one class can be in several. */
+const runConstructor = (def, reg) => {
+  if (!tally.registries && reg === customRegistry) return new def.C();
+  const all = tally.active ??= new Map(), was = all.get(def.C); if (reg) all.set(def.C, reg);
+  try { return new def.C(); } finally { if (was) all.set(def.C, was); else all.delete(def.C); }
+};
+const makeCustom = (def, doc, local, prefix, is, sync, given) => {
+  const reg = given === undefined ? registryAt(doc) : given;
   if (def.local === def.name && sync) {
     let e;
     try {
-      e = new def.C();
+      e = runConstructor(def, reg);
       if (!(e instanceof HTMLElement)) throw new TypeError('the constructor did not give an element');
-      if (e.o$a !== null || e.o$f || e.o$p || e.o$q !== local) fail('NotSupportedError', 'the constructor of a custom element must not change the element');
-      // Frames share the classes of the page, whose elements begin in its document.
-      e.o$d = doc; e.o$r = prefix;
-    } catch (x) { report(x); e = new unknownMaker(doc, local, HTML, prefix); e.o$ce = 3; }
+      if (e.o$a !== null || e.o$f || e.o$p || e.o$q !== local || e.o$d !== doc) fail('NotSupportedError', 'the constructor of a custom element must not change the element');
+      e.o$r = prefix;
+    } catch (x) { def.report(x); e = new unknownMaker(doc, local, HTML, prefix); e.o$ce = 3; }
+    if (tally.registries) setReg(e, reg);
     return e;
   }
   const e = new (htmlMakers.get(local) ?? plainMaker)(doc, local, HTML, prefix);
   if (is !== null) more(e).is = is;
+  if (tally.registries) setReg(e, reg);
   e.o$hook?.make?.(e);
-  if (sync) upgrade(e, def); else { e.o$ce = 1; react(e, () => upgrade(e, def)); }
+  if (sync) { upgrade(e, def); if (tally.waiting.length) flush(); } else { e.o$ce = 1; react(e, () => upgrade(e, def)); }
   return e;
 };
-/** An element that was there before its definition. States: 0 not looked at, 1 will be upgraded, 2 custom, 3 failed. */
+/** An element that was there before its definition. States: 0 not looked at, 1 will be upgraded, 2 custom, 3 failed, 4 its constructor runs. */
 const upgrade = (e, def) => {
-  if (e.o$ce === 2 || e.o$ce === 3) return;
-  e.o$ce = 2; more(e).def = def;
+  if (e.o$ce >= 2) return;
+  e.o$ce = 4; more(e).def = def;
   // First what it has already, then what its constructor does.
   const first = [];
-  if (e.o$a) for (let i = 0; i < e.o$a.length; i += 2) { const k = e.o$a[i], v = e.o$a[i + 1], l = k.l ?? k; if (def.changed && def.observed.has(l)) first.push([l, v, k.u ?? null]); }
-  const connected = e.o$c;
+  if (def.changed && e.o$a) for (let i = 0; i < e.o$a.length; i += 2) { const k = e.o$a[i], v = e.o$a[i + 1], l = k.l ?? k; if (def.observed.has(l)) first.push(() => { def.guard(def.changed, e, l, null, v, k.u ?? null); }); }
+  if (e.o$c && def.connected) first.push(() => { def.guard(def.connected, e); });
   def.stack.push(e);
   try {
     if (def.noShadow && e.o$x.shadow) fail('NotSupportedError', 'this element does not want a shadow root');
-    if (new def.C() !== e) throw new TypeError('the constructor gave another element');
-  } catch (x) { e.o$ce = 3; e.o$x.def = null; def.stack.pop(); report(x); return; }
-  def.stack.pop(); touch();
-  for (const [l, v, u] of first) guard(def.changed, e, l, null, v, u);
-  if (connected && e.o$c && def.connected) guard(def.connected, e);
+    if (runConstructor(def, regOf(e)) !== e) throw new TypeError('the constructor gave another element');
+  } catch (x) { e.o$ce = 3; e.o$x.def = null; if (e.o$x.queue) e.o$x.queue.length = 0; def.stack.pop(); touch(); def.report(x); return; }
+  def.stack.pop(); e.o$ce = 2; touch();
+  // This comes before what the constructor brought about, and what has to do with forms after it.
+  if (first.length) { const q = e.o$x.queue ??= []; q.unshift(...first); tally.waiting.push(e); }
+  if (def.form) formNews(e);
 };
-const tryUpgrade = (e) => { const d = findDefinition(e.o$q, e.o$x?.is ?? null, e.o$d); if (d) { e.o$ce = 1; react(e, () => upgrade(e, d)); } };
-const customAttr = (e, key, old, value) => { const d = e.o$x.def, l = key.l ?? key; if (d.changed && d.observed.has(l)) react(e, () => { guard(d.changed, e, l, old, value, key.u ?? null); }); };
+const tryUpgrade = (e) => { const d = definitionIn(regOf(e), e.o$q, e.o$x?.is); if (d) { e.o$ce = 1; react(e, () => upgrade(e, d)); } };
+const customAttr = (e, key, old, value) => {
+  const d = e.o$x.def, l = key.l ?? key; if (d.changed && d.observed.has(l)) react(e, () => { d.guard(d.changed, e, l, old, value, key.u ?? null); });
+  if (d.form && (l === 'disabled' || l === 'form')) formNews(e);
+};
 class CustomElementRegistry {
-  constructor() { illegal(); }
+  constructor() { this.o$defs = new Map(); this.o$cons = new Map(); this.o$wait = new Map(); this.o$docs = []; tally.registries = true; }
   define(name, C, o) {
     need(arguments, 2, 'define');
     if (typeof C !== 'function') throw new TypeError('the second argument of define is no constructor');
-    try { Reflect.construct(Object, [], C); } catch { throw new TypeError('the second argument of define is no constructor'); }
-    name = str(name);
+    try { new (new Proxy(C, { construct() { return {}; } }))(); } catch { throw new TypeError('the second argument of define is no constructor'); }
+    name = str(name); const defs = this.o$defs;
     if (!isCustomName(name)) fail('SyntaxError', `"${name}" is no name for a custom element`);
-    if (definitions.has(name)) fail('NotSupportedError', `"${name}" is defined already`);
-    if (constructors.has(C)) fail('NotSupportedError', 'this constructor is used already');
+    if (defs.has(name)) fail('NotSupportedError', `"${name}" is defined already`);
+    if (this.o$cons.has(C)) fail('NotSupportedError', 'this constructor is used already');
     let local = name;
-    if (o?.extends !== undefined && o.extends !== null) { local = str(o.extends); if (isCustomName(local) || !htmlMakers.has(local)) fail('NotSupportedError', `"${local}" cannot be extended`); }
+    if (o?.extends !== undefined && o.extends !== null) { local = str(o.extends); if (this.o$docs || isCustomName(local) || !htmlMakers.has(local)) fail('NotSupportedError', `"${local}" cannot be extended`); }
     if (this.o$busy) fail('NotSupportedError', 'another definition is being made');
-    const def = { name, local, C, stack: [], observed: new Set() };
+    const def = { name, local, C, stack: [], observed: new Set(), report, guard };
     this.o$busy = true;
     try {
       const p = C.prototype;
       if (!isObject(p)) throw new TypeError('the prototype is no object');
       const f = (k) => { const v = p[k]; if (v !== undefined) callable(v, k); return v; };
-      def.connected = f('connectedCallback'); def.disconnected = f('disconnectedCallback'); def.adopted = f('adoptedCallback'); f('connectedMoveCallback'); def.changed = f('attributeChangedCallback');
+      def.connected = f('connectedCallback'); def.disconnected = f('disconnectedCallback'); def.moved = f('connectedMoveCallback'); def.adopted = f('adoptedCallback'); def.changed = f('attributeChangedCallback');
       if (def.changed) { const l = C.observedAttributes; if (l !== undefined) def.observed = new Set([...l].map(str)); }
       const off = C.disabledFeatures, list = off === undefined ? [] : [...off].map(str);
       def.noInternals = list.includes('internals'); def.noShadow = list.includes('shadow');
       def.form = !!C.formAssociated;
-      if (def.form) { def.formAssociated = f('formAssociatedCallback'); def.formReset = f('formResetCallback'); def.formDisabled = f('formDisabledCallback'); def.formState = f('formStateRestoreCallback'); }
+      if (def.form) { def.formAssociated = f('formAssociatedCallback'); def.formReset = f('formResetCallback'); def.formDisabled = f('formDisabledCallback'); def.formState = f('formStateRestoreCallback'); tally.someForms = true; }
     } finally { this.o$busy = false; }
-    definitions.set(name, def); constructors.set(C, def); tally.someCustom = true;
-    for (const e of everywhere(document)) if (e.o$ce === 0 && e.o$u === HTML && e.o$q === local && (local === name ? !e.o$x?.is : e.o$x?.is === name)) { e.o$ce = 1; react(e, () => upgrade(e, def)); }
+    defs.set(name, def); this.o$cons.set(C, def); tally.someCustom = true;
+    for (const d of this.o$docs ? this.o$docs.map((w) => w.deref()) : [document]) if (d) for (const e of everywhere(d)) if (e.o$ce === 0 && e.o$u === HTML && e.o$q === local && (local === name || e.o$x?.is === name) && (!tally.registries || regOf(e) === this)) { e.o$ce = 1; react(e, () => upgrade(e, def)); }
     flush();
-    const w = promised.get(name); if (w) { promised.delete(name); w.yes(C); }
+    const w = this.o$wait.get(name); if (w) { this.o$wait.delete(name); w.yes(C); }
   }
-  get(name) { return definitions.get(str(name))?.C; }
-  getName(C) { callable(C, 'the argument of getName'); return constructors.get(C)?.name ?? null; }
+  get(name) { return this.o$defs.get(str(name))?.C; }
+  getName(C) { callable(C, 'the argument of getName'); return this.o$cons.get(C)?.name ?? null; }
   whenDefined(name) {
     name = str(name);
     if (!isCustomName(name)) return Promise.reject(new DOMException(`"${name}" is no name for a custom element`, 'SyntaxError'));
-    const d = definitions.get(name); if (d) return Promise.resolve(d.C);
-    let w = promised.get(name); if (!w) { let yes; const p = new Promise((y) => { yes = y; }); promised.set(name, w = { p, yes }); }
+    const d = this.o$defs.get(name); if (d) return Promise.resolve(d.C);
+    let w = this.o$wait.get(name); if (!w) { let yes; const p = new Promise((y) => { yes = y; }); this.o$wait.set(name, w = { p, yes }); }
     return w.p;
   }
   upgrade(n) { asNode(n, 'the argument of upgrade'); for (const e of [...(n.o$t === 1 ? [n] : []), ...everywhere(n)]) if (e.o$ce === 0 && isCustom(e)) tryUpgrade(e); flush(); }
+  /** Gives this registry to all from a node down that have none. */
+  initialize(n) {
+    asNode(n, 'the argument of initialize'); const t = numberOf(n);
+    if (!this.o$docs && (n.o$t === 9 || registryAt(docOf(n)) !== this)) fail('NotSupportedError', 'this registry belongs to another document');
+    const all = []; for (let i = t; i > 0; i = afterAt(i, t)) if ((Tw[i] & 15) === 1 || i === t) { const m = nodeAt(i), r = regOf(m); if (r === null || (r === this && m.o$ce === 0)) all.push(m); }
+    for (const e of all) if (regOf(e) === null && (e.o$t === 1 || e.o$t === 9 || e.o$host)) setReg(e, this);
+    for (const e of all) if (e.o$ce === 0 && isCustom(e)) tryUpgrade(e);
+    flush();
+  }
 }
+/** `customElements` */
+const customRegistry = bare(CustomElementRegistry);
+customRegistry.o$defs = definitions; customRegistry.o$cons = constructors; customRegistry.o$wait = promised;
 /** All elements below a node, also those in shadow roots, that can be custom ones. */
 const everywhere = (top) => { const out = []; const go = (t) => { for (let i = t; i > 0; i = afterAt(i, t)) { const n = objects[i], w = Tw[i]; if ((w & 15) !== 1 || (n === undefined && !(w & CAN_BE_CUSTOM))) continue; if (nodeAt(i) !== top) out.push(nodeAt(i)); const s = n?.o$x?.shadow; if (s) for (let c = Tf[s.o$i]; c > 0; c = Tn[c]) go(c); } }; go(numberOf(top)); return out; };
 

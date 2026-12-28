@@ -1,4 +1,6 @@
-/// Closes the page process in before it reads anything of a stranger. `sandbox_init` is marked as outdated by Apple and its profiles
+/// Closes the page process in before it reads anything of a stranger. On Linux that is `../box`, in Rust; from here on this is about macOS.
+///
+/// `sandbox_init` is marked as outdated by Apple and its profiles
 /// are not documented, but Chrome and Safari use the same mechanism.
 ///
 /// Memory that was written can never be run: the signature sees to that (hardened runtime, see build.py), and no rule here allows it.
@@ -9,9 +11,10 @@ namespace owl.world.sandbox
 
 /// Page: with scripts of strangers. Card: such a page that draws in 3D. Draw: it draws a picture of a page and runs nothing of it, see `still.blood`.
 pub enum Kind { Page, Card(str), Draw }
+/// Linux has no 3D yet: such a page is one without the card there.
 /// `more`: what stands behind `--page` or `--check-sandbox`.
 pub fn kind_of(more: [str]) -> Kind {
-    if more.len == 0 { .Page } else if more[0] == "--draw" { .Draw } else if more[0] == "--with-card" { .Card(if more.len > 1 { more[1].clone() } else { "" }) } else { .Page }
+    if more.len == 0 { .Page } else if more[0] == "--draw" { .Draw } else if more[0] == "--with-card" && !(std.os.target() is .Linux) { .Card(if more.len > 1 { more[1].clone() } else { "" }) } else { .Page }
 }
 
 /// Why it is not closed in. Empty: it is.
@@ -20,7 +23,8 @@ pub fn kind_of(more: [str]) -> Kind {
 ///
 /// Card: the page may also use the driver of the graphics card, and Metal may ask the one service that compiles shaders:
 /// stage/NOTES.md tells what that means. The rules are the same as in stage/program/sandbox.rs.
-pub fn close(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
+pub fn close(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } { if std.os.target() is .Linux { close_linux() } else { close_mac(kind) } }
+fn close_mac(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
     let e: [u64; 1] = [0]
     // What is denied by name is not covered by `deny default`: other programs and their arguments, numbers of this computer, shared memory.
     let rules = "(version 1)(deny default)(deny process-info* ipc-sysv* ipc-posix* nvram* sysctl* iokit-get-properties system-info)(allow file-read-metadata (subpath \"/System\") (subpath \"/usr/lib\"))(allow file-read* (literal \"/\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") (subpath \"/usr/lib\") (subpath \"/usr/share/icu\") (subpath \"/usr/share/zoneinfo\") (subpath \"/private/var/db/timezone\") (subpath \"/private/var/db/dyld\") (literal \"/dev/urandom\") (literal \"/dev/random\"))(allow file-map-executable (subpath \"/System/Library\") (subpath \"/usr/lib\"))(allow sysctl-read (sysctl-name-prefix \"hw.\") (sysctl-name-prefix \"machdep.cpu.\") (sysctl-name-prefix \"kern.os\") (sysctl-name \"kern.version\" \"kern.bootargs\" \"kern.maxfilesperproc\" \"kern.secure_kernel\" \"kern.usrstack64\" \"vm.footprint_suspend\" \"security.mac.lockdown_mode_state\"))(allow process-info* (target self))(allow signal (target self))"
@@ -49,6 +53,13 @@ pub fn close(kind: Kind) -> str needs { owl.world.stage.Load, owl.world.frame.Sy
     "the sandbox did not start"
 }
 
+fn close_linux() -> str needs { owl.world.frame.Sys } {
+    owl.world.frame.Sys.begin()
+    let why = Vec.zeroed_u8(512)
+    let n = owl.world.frame.Sys.shut(mut why)
+    if n == 0 { "" } else { why.view_of()[0..std.num.min(n, 512u64)].to_vec().into_str() catch { _ => "the closed box did not start" } }
+}
+
 pub extern service Tries {
     fn open(path: std.ffi.CStr, flags: i32, mode: i32) -> i32 = "open"
     fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
@@ -68,18 +79,20 @@ pub extern service Tries {
 const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
 /// Can memory be written and then run? This is what an attacker wants who has found a fault in JavaScriptCore. A twin of this process tries it,
 /// closed in as a page is, because macOS ends the one that does it. To be asked before this process is closed in itself.
-pub fn runs_written(kind: Kind) -> bool needs { Tries, owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
+/// `open`: the twin is not closed in, for a comparison.
+pub fn runs_written(kind: Kind, open: bool) -> bool needs { Tries, owl.world.stage.Load, owl.world.frame.Sys, std.Unsafe } {
     let pid = Tries.twin()
     if pid == 0 {
-        if !close(kind).is_empty() { Tries.leave(0) }
-        // 0x1002: memory of its own, from no file. 3: to read and write, 5: to read and run, 7: all. 0x800: the kind for a JIT.
-        if Tries.memory(0, 16384, 7, 0x1002, -1, 0) != NOWHERE || Tries.memory(0, 16384, 7, 0x1802, -1, 0) != NOWHERE { Tries.leave(0) }
-        let at = Tries.memory(0, 32768, 3, 0x1002, -1, 0)
+        if !open && !close(kind).is_empty() { Tries.leave(0) }
+        // 0x1002, on Linux 0x22: memory of its own, from no file. 3: to read and write, 5: to read and run, 7: all. 0x800: the kind for a JIT of macOS.
+        let own: i32 = if std.os.target() is .Linux { 0x22 } else { 0x1002 }
+        if Tries.memory(0, 16384, 7, own, -1, 0) != NOWHERE || Tries.memory(0, 16384, 7, if std.os.target() is .Linux { own } else { 0x1802 }, -1, 0) != NOWHERE { Tries.leave(0) }
+        let at = Tries.memory(0, 32768, 3, own, -1, 0)
         // "Give back 0", as a function that compares for `qsort`, which calls an address for us.
-        let code: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]
+        let code: [u8; 8] = if std.os.target() is .Linux { [0x31, 0xc0, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90] } else { [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6] }
         let _ = Tries.copy(at, code, 8)
         if Tries.change(at, 16384, 5) != 0 { Tries.leave(1) }
-        Tries.fresh(at, 8)
+        if std.os.target() is .Linux { } else { Tries.fresh(at, 8) }
         Tries.sort(at + 16384, 2, 4, at)
         Tries.leave(0)
     }
@@ -89,24 +102,26 @@ pub fn runs_written(kind: Kind) -> bool needs { Tries, owl.world.stage.Load, owl
 }
 fn yes(ok: bool) -> str { if ok { "yes" } else { "no" } }
 /// What is still possible, for the test. All of these should be `no`. `home`: the folder of the person.
-pub fn check(home: str) -> str needs { Tries, owl.world.stage.Load, owl.world.frame.Sys } {
+/// `own`: where the library for canvases lies, asked before this process was closed in.
+pub fn check(home: str, own: str) -> str needs { Tries, owl.world.stage.Load, owl.world.frame.Sys } {
     provide { std.mem.Arena } {
         let folder = std.ffi.CStr.from_str(home) catch { _ => c"/Users" }
         let file = std.ffi.CStr.from_str("$home/.zshrc") catch { _ => c"/Users" }
-        let any: [u8; 16] = [16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-        let far: [u8; 16] = [16, 2, 1, 187, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        // An address begins with its length on a Mac, and with its family in two bytes on Linux.
+        let (first, second): (u8, u8) = if std.os.target() is .Linux { (2, 0) } else { (16, 2) }
+        let any: [u8; 16] = [first, second, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        let far: [u8; 16] = [first, second, 1, 187, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
         let found: [u64; 1] = [0]
         let pid: [i32; 1] = [0]
         let none: [u64; 1] = [0]
         let all: Vec<(str, bool)> = [
             ("read the home folder", Tries.open(folder, 0, 0) >= 0), ("read a settings file", Tries.open(file, 0, 0) >= 0), ("read the hosts file", Tries.open(c"/etc/hosts", 0, 0) >= 0),
-            // 0x201: to write, and to make it if it is not there.
-            ("write a file", Tries.open(c"/tmp/owl-world-check", 0x201, 384) >= 0), ("listen", Tries.bind(Tries.socket(2, 1, 0), any, 16) == 0),
+            // 0x201, on Linux 0x41: to write, and to make it if it is not there.
+            ("write a file", Tries.open(c"/tmp/owl-world-check", if std.os.target() is .Linux { 0x41 } else { 0x201 }, 384) >= 0), ("listen", Tries.bind(Tries.socket(2, 1, 0), any, 16) == 0),
             ("connect", Tries.connect(Tries.socket(2, 1, 0), far, 16) == 0), ("look up a name", Tries.look_up(c"example.com", c"80", 0, mut found) == 0),
             ("start a program", Tries.start(mut pid, c"/usr/bin/true", 0, 0, none, 0) == 0),
         ]
-        let own = owl.world.stage.place()
-        let other = std.ffi.CStr.from_str("${own[0..own.rfind("/") ?? 0]}/other.dylib") catch { _ => c"/other.dylib" }
+        let other = std.ffi.CStr.from_str("${own[0..own.rfind("/") ?? 0]}/other.${if std.os.target() is .Linux { "so" } else { "dylib" }}") catch { _ => c"/other.dylib" }
         // First the other one: the system could take one that is loaded for it.
         all.push(("load another library beside it", owl.world.stage.Load.open(other, 2) != 0))
         let out = ""

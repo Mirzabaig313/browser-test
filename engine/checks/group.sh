@@ -14,6 +14,7 @@ g() { # NAME SECONDS COMMAND…
 case $group in
   page) g pages 300 python3 -I $W/pages.py "$K"; [ ! -f $W/read.py ] || g read 300 python3 -I $W/read.py "$K"; g frames 300 python3 -I $W/frames.py "$K"; g ended 300 python3 -I $W/ended.py "$K"; g policy 300 python3 -I $W/policy.py "$K"; [ ! -f $W/elements.py ] || g elements 300 python3 -I $W/elements.py "$K"; g workers 300 python3 -I $W/workers.py "$K"
         g threads 300 python3 -I $W/threads.py "$K"; g early 300 python3 -I $W/early.py "$R/owl-world" 40; g closed 120 python3 -I page/checks/closed.py "$R/owl-world" "$R/libowl_stage.dylib"
+        [ "$(uname)" != Linux ] || { g cost 120 python3 -I page/checks/cost.py "$K" https://github.com/ https://en.wikipedia.org/wiki/Web_browser; cat "$X/cost.txt"; }
         sh $W/frameworks-fetch.sh "$X/../frameworks" > "$X/fetch.txt" 2>&1; g frameworks 400 python3 -I $W/frameworks.py "$X/../frameworks" "$K" ;;
   look) g sizes 300 python3 -I $W/sizes.py "$K"; g view 300 python3 -I $W/view.py "$K"; g picture 400 python3 -I $W/picture.py "$K"; g hand 300 python3 -I $W/hand.py "$K" ;;
   net)  g tabs 300 python3 -I wire/checks/tabs.py "$T"; g ask 400 python3 -I wire/checks/ask.py "$T"; for p in 1 2 3; do g keeper$p 400 python3 -I wire/checks/keeper.py "$T" --part $p/3; done; g cuts 400 python3 -I wire/checks/cuts.py "$T"; for p in counted many page; do g large-$p 300 python3 -I wire/checks/large.py "$T" $p; done ;;

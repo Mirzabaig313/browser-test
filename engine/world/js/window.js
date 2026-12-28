@@ -155,9 +155,14 @@ define(W, 'location', { get: () => location, set: (v) => location.assign(v), enu
 define(W, 'top', { get: kin ? () => kin.box.gone ? null : kin.top : () => W, enumerable: true }); define(W, 'event', { get: () => current, set(v) { define(W, 'event', { value: v, writable: true, configurable: true }); }, enumerable: true, configurable: true });
 /** Things that pages may write over. */
 const loose = (all) => { for (const k of Object.keys(all)) define(W, k, { value: all[k], writable: true, enumerable: true, configurable: true }); };
+/** What only the browser says: `var history = []` changes nothing, as in all browsers. */
+const told_ = (all) => { for (const k of Object.keys(all)) define(W, k, { get: () => all[k], set: undefined, enumerable: true, configurable: true }); };
+told_({ frameElement: null, closed: false, history, navigator, crypto, localStorage, sessionStorage, customElements: customRegistry, isSecureContext: false, crossOriginIsolated: false, originAgentCluster: false });
+/** These two turn everything into text, also what `var name = 5` gives them. */
+for (const k of ['name', 'status']) { let text = ''; define(W, k, { get: () => text, set(v) { text = str(v); }, enumerable: true, configurable: true }); }
 loose({
-  self: G, frames: G, parent: W, opener: null, frameElement: null, name: '', closed: false, status: '', history, navigator, screen, performance, crypto, localStorage, sessionStorage, customElements: bare(CustomElementRegistry), CSS, matchMedia, getComputedStyle, clientInformation: navigator, origin: '',
- screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, isSecureContext: false, crossOriginIsolated: false, originAgentCluster: false,
+  self: G, frames: G, parent: W, opener: null, screen, performance, CSS, matchMedia, getComputedStyle, clientInformation: navigator, origin: '',
+ screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, queueMicrotask, structuredClone, fetch, atob, btoa, reportError(e) { need(arguments, 1, 'reportError'); report(e); },
   // Nobody is asked, and no second window opens.
   scroll(...a) { rootOfScroll()?.scrollTo(...a); }, scrollTo(...a) { rootOfScroll()?.scrollTo(...a); }, scrollBy(...a) { rootOfScroll()?.scrollBy(...a); }, focus() {}, blur() {}, stop() {}, close() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {}, captureEvents() {}, releaseEvents() {},

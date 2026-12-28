@@ -13,9 +13,10 @@ pub extern service Load {
 }
 
 /// The library lies beside this program. Empty: not known.
-pub fn place() -> str needs { Load, owl.world.frame.Sys } { let p = program(); if p.is_empty() { "" } else { "${p[0..p.rfind("/") ?? 0]}/libowl_stage.dylib" } }
+pub fn place() -> str needs { Load, owl.world.frame.Sys } { let p = program(); if p.is_empty() { "" } else { "${p[0..p.rfind("/") ?? 0]}/${if std.os.target() is .Linux { "libowl_stage.so" } else { "libowl_stage.dylib" }}" } }
 /// Where this program is. Empty: not known, or its name could change the rules of the sandbox.
-pub fn program() -> str needs { Load, owl.world.frame.Sys } {
+pub fn program() -> str needs { Load, owl.world.frame.Sys } { if std.os.target() is .Linux { program_linux() } else { program_mac() } }
+fn program_mac() -> str needs { Load, owl.world.frame.Sys } {
     let room = Vec.zeroed_u8(4096)
     let n = Load.path(owl.world.frame.Sys.pid(), mut room, 4096)
     if n <= 0 { return "" }
@@ -24,9 +25,16 @@ pub fn program() -> str needs { Load, owl.world.frame.Sys } {
     p
 }
 
+fn program_linux() -> str needs { owl.world.frame.Sys } {
+    let to = Vec.zeroed_u8(4096)
+    let n = owl.world.frame.Sys.itself(mut to)
+    to.view_of()[0..std.num.min(n, 4096u64)].to_vec().into_str() catch { _ => "" }
+}
+
 /// The folder where Metal keeps the shaders that it compiled, for this name alone: without it each start compiles them again, which takes seconds.
 /// The keeper gives each website a name of its own. Empty: there is none.
-pub fn shaders(name: str) -> str needs { Load } {
+pub fn shaders(name: str) -> str needs { Load } { if std.os.target() is .Linux { "" } else { shaders_mac(name) } }
+fn shaders_mac(name: str) -> str needs { Load } {
     if name.is_empty() || name.len() > 64 { return "" }
     for b in std.bytes.of_str(name) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || b == '-') { return "" } }
     provide { std.mem.Arena } {

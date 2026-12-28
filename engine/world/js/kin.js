@@ -21,7 +21,7 @@ const classesNow = () => {
   return all;
 };
 /** What a world gives to the others. */
-const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, definitions, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
+const shownWorld = (w) => { Object.assign(w, { gaugeIs(g) { gauge = g; }, tellView, tellSize() { fire(W, 'resize'); }, W, G, see, makeObject, customRegistry, compiled, classes: classesNow(), deliver, prepare, writeOut, tryLoad, goesOn, runFirst, guard, crossClasses }); for (const k in w.classes) clan.names.set(w.classes[k].prototype, k); };
 /** A node or an event of another world is one here, too: our own code asks with `instanceof`. */
 const crossClasses = () => {
   const plain = Function.prototype[Symbol.hasInstance], { classes } = kin ? me : clan.main;
@@ -76,7 +76,7 @@ const dress = (doc) => {
 if (kin) {
   Object.assign(owl, { withCard: kin.withCard, memory: kin.memory, no3d: kin.no3d });
   define(W, 'globalThis', { value: G, writable: true, configurable: true });
-  const { box: b } = kin, put = (k, get, set = (v) => { define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }) => define(W, k, { get, set, enumerable: true, configurable: true });
-  put('parent', () => b.gone ? null : b.up ? kin.frames.viewOf(b.up) : kin.top); put('frameElement', () => b.gone ? null : b.e); put('closed', () => b.gone); put('name', () => b.name, (v) => { b.name = str(v); });
-  W.origin = location.origin; W.isSecureContext = kin.top.isSecureContext;
+  const { box: b } = kin, put = (k, get, set = (v) => { define(W, k, { value: v, writable: true, enumerable: true, configurable: true }); }) => define(W, k, { get, set: set ?? undefined, enumerable: true, configurable: true });
+  put('parent', () => b.gone ? null : b.up ? kin.frames.viewOf(b.up) : kin.top); put('frameElement', () => b.gone ? null : b.e, null); put('closed', () => b.gone, null); put('name', () => b.name, (v) => { b.name = str(v); });
+  W.origin = location.origin; put('isSecureContext', () => kin.top.isSecureContext, null);
 }

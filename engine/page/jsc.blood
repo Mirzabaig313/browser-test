@@ -75,6 +75,12 @@ pub extern service Js {
     fn place(c: Ctx, most: u32) -> Option<Str> = "JSContextCreateBacktrace"
 
     fn cf_text(allocator: u64, bytes: [u8], encoding: u32, external: u8, free: u64) -> Option<CfText> = "CFStringCreateWithBytesNoCopy"
+    // Linux, see `linux/script.cpp`:
+    fn narrow(b: [u8]) -> Str = "owl_script_narrow"
+    fn buffer_locked(c: Ctx, p: u64, n: u64) -> Option<Val> = "owl_script_buffer"
+    fn view_locked(c: Ctx, kind: i32, p: u64, n: u64) -> Option<Val> = "owl_script_view"
+    fn collect_locked(c: Ctx) = "owl_script_collect"
+    fn on_rejection_locked(c: Ctx, f: Val) = "owl_script_heard"
     fn cf_free(s: CfText) = "CFRelease"
     @c_symbol("kCFAllocatorNull") fn cf_keep() -> std.ffi.Ptr<u64>
     @c_symbol("owl_world_free") fn free_code() -> std.ffi.CFn<fn(u64, u64) -> ()>
@@ -92,6 +98,9 @@ pub extern service Js {
 
 /// ISO 8859-1, one byte for each letter. Only through this function does JavaScriptCore take such a text without making it wide first.
 pub fn narrow(b: [u8]) -> Str needs { Js, std.Unsafe } {
+    if std.os.target() is .Linux { Js.narrow(b) } else { narrow_mac(b) }
+}
+fn narrow_mac(b: [u8]) -> Str needs { Js, std.Unsafe } {
     let keep = Js.cf_keep().read()
     if Js.cf_text(0, b, 0x0201, 0, keep) is .Some(f) {
         let s = Js.text_of_cf(f)
@@ -199,7 +208,13 @@ pub fn is_something(c: Ctx, v: Val) -> bool needs { Js } { !Js.is_undefined(c, v
 pub fn free_bytes(p: u64, data: u64) { provide { Js } { Js.free(p) } }
 
 /// Gives JavaScript bytes that came from `malloc`. It frees them.
-pub fn give(c: Ctx, p: u64, n: u64) -> Val needs { Js } { Js.buffer(c, p, n, Js.free_code(), 0, 0) ?? Js.undefined(c) }
+pub fn give(c: Ctx, p: u64, n: u64) -> Val needs { Js } {
+    if std.os.target() is .Linux { { Js.buffer_locked(c, p, n) ?? Js.undefined(c) } } else { Js.buffer(c, p, n, Js.free_code(), 0, 0) ?? Js.undefined(c) }
+}
+/// Lets go of all that no script reaches any more.
+pub fn collect(c: Ctx) needs { Js } { if std.os.target() is .Linux { Js.collect_locked(c) } else { Js.collect(c) } }
+/// `f` is called with a promise that failed and that nobody listens to.
+pub fn on_rejection(c: Ctx, f: Val) needs { Js } { if std.os.target() is .Linux { Js.on_rejection_locked(c, f) } else { Js.on_rejection(c, f, 0) } }
 pub fn make_buffer(c: Ctx, b: [u8]) -> Val needs { Js } {
     let p = Js.malloc(std.num.max(b.len, 1u64))
     if p == 0 { return Js.undefined(c) }
