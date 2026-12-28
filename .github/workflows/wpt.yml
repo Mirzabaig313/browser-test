@@ -62,8 +62,9 @@ jobs:
           known = ["owl-engine", "playwright-shell", "lightpanda", "blood", "moli", "obscura"]; mac = os.environ["SYSTEM"] == "mac"
           take = os.environ["BROWSERS"].split() or [b for b in known if mac or b != "owl-engine"]
           if set(take) - set(known) or not mac and "owl-engine" in take: sys.exit("browsers: only " + " ".join(known) + "; owl-engine only on a mac")
-          parts = 3 if mac else 4
-          print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts} for p in range(1, parts + 1) for b in take]))
+          # GitHub has few Macs: the slow browsers in two parts, the others in one.
+          parts = lambda b: 4 if not mac else 2 if b in ("owl-engine", "lightpanda", "obscura") else 1
+          print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts(b)} for p in (1, 2, 3, 4) for b in take if p <= parts(b)]))
           print("engine=" + ("yes" if "owl-engine" in take else "no"))
           P
 
@@ -87,7 +88,7 @@ jobs:
 
   run:
     needs: [plan, engine]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.engine.result != 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.engine.result) }}
     runs-on: ${{ inputs.system == 'linux' && 'ubuntu-24.04' || inputs.mac }}
     timeout-minutes: 75
     strategy:
