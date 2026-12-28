@@ -87,12 +87,19 @@ fn known(tongue: &[u8], word: &str, before: usize, to: &mut [u32]) -> Option<usi
         b"uk" => Lang::Ukrainian,
         _ => return None,
     };
-    // Two letters stay on each side, and shorter words are left whole.
-    if word.chars().count() < 5 {
+    // Two letters stay on each side, in English three at the end, and shorter words are left whole. So are words with
+    // a sign inside that the rules of the language don't know.
+    let end = if matches!(way, Lang::English) { 3 } else { 2 };
+    let has_marks = matches!(way, Lang::French | Lang::Italian | Lang::Ukrainian);
+    let is_known = |c: char| match way {
+        Lang::English => c.is_ascii_alphabetic(),
+        _ => c.is_alphabetic() || has_marks && matches!(c, '\'' | '\u{2019}'),
+    };
+    if word.chars().count() < 5 || !word.chars().all(is_known) {
         return None;
     }
     let mut at = before;
-    let mut all: Vec<u32> = hypher::hyphenate_bounded(word, way, 2, 2)
+    let mut all: Vec<u32> = hypher::hyphenate_bounded(word, way, 2, end)
         .map(|x| {
             at += x.len();
             at as u32
@@ -116,6 +123,10 @@ mod tests {
         assert_eq!(of(b"en-US", "extensive,"), Some(vec![5, 2]));
         assert_eq!(of(b"en", "Extensive"), None);
         assert_eq!(of(b"en", "four"), None);
+        // Three letters stay at the end.
+        assert_eq!(of(b"en", "gather"), Some(vec![]));
+        assert_eq!(of(b"en", "maker's"), None);
+        assert_eq!(of(b"en", "return_exceptions"), None);
         assert_eq!(of(b"de", "Silbentrennung").map(|x| x.len()), Some(3));
         assert_eq!(of(b"xx", "extensive"), None);
         assert_eq!(of(b"eng", "extensive"), None);

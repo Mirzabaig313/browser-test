@@ -125,6 +125,11 @@ pub struct View {
     pub instead: bool = false
     /// Its two sides do not hang on each other: a frame, or the bar of a sound.
     pub stiff: bool = false
+    /// It says itself that it is 0 wide or 0 high.
+    pub thin: bool = false
+    pub flat: bool = false
+    /// It is a formula: its number in `Page.formulas`, from 1 on.
+    pub formula: u32 = 0
 }
 
 const NOTHING_FED: (u64, u64) = (0, 0)
@@ -142,6 +147,7 @@ pub struct Page {
     pub toks: Vec<Tok> = []
     pub tables: Vec<Table> = []
     pub views: Vec<View> = []
+    pub formulas: Vec<Formula> = []
     pub signs: Vec<Sign> = [Sign.Disc]
     /// Sizes of pictures by address, as far as they are known.
     pub known: std.Map<u32, View> = std.Map.new()
@@ -164,6 +170,8 @@ pub struct Page {
     /// Elements with `content-visibility: auto`: are they near the window?
     near: std.Map<u32, bool> = std.Map.new()
     deep: u32 = 0
+    /// The box that is laid out next has first margins which did not count for its place: see `lay_block`.
+    left_out: bool = false
     /// Steps from node to node that are left: more than so many mean a ring in the tree.
     left: u64 = 0
     quotes: u32 = 0
@@ -174,11 +182,17 @@ pub struct Page {
     marks: Vec<bool> = []
     /// Words that may part at the end of a line, by their number: where their text stands in `whole_text`.
     whole_words: std.Map<u32, (u32, u32)> = std.Map.new()
+    /// The piece of text that is looked at begins or ends an element.
+    at_edge: bool = false
     /// Grids that take tracks from the grid around them, by box.
     subs: std.Map<u32, Sub> = std.Map.new()
     whole_text: Vec<u8> = []
     /// Words that are parted now, by their place in `toks`, as they were.
     parted: std.Map<u32, Tok> = std.Map.new()
+    /// Pieces that stand in a `::first-line`, as they are without it.
+    dressed: std.Map<u32, Tok> = std.Map.new()
+    /// The words of the block that is read are needed again.
+    keeps_words: bool = false
     ways: Vec<u8> = []
     pub laid: u64 = 0
     /// The window for which every box has its place; nothing yet.
@@ -216,6 +230,8 @@ pub struct Page {
     own_sheets: u32 = 0
     /// How far the content of elements is scrolled, and that of the page.
     scrolls: std.Map<u32, (f32, f32)> = std.Map.new()
+    /// The elements in `scrolls`.
+    scrolled: Vec<u32> = []
     view_at: (f32, f32) = UNMOVED
     /// Where each text begins in its lines, kept only once somebody asked for places in a text.
     keeps_text: bool = false
@@ -299,11 +315,13 @@ pub fn Page.build(mut p: Page) needs { looks.letters.Letters } {
     p.lines.clear()
     p.toks.clear()
     p.parted.clear()
+    p.dressed.clear()
     p.whole_words.clear()
     p.subs.clear()
     p.whole_text.clear()
     p.tables.clear()
     p.views.clear()
+    p.formulas.clear()
     p.signs.truncate(1)
     p.pens.clear()
     p.areas.clear()
@@ -430,6 +448,7 @@ fn Page.element_inside(mut p: Page, n: u32, look: u32) -> u32 needs { looks.lett
     let d = p.display(look)
     let look = look
     if p.t.node(n).space == .Svg { if p.t.svg_tag(n) == looks.word.SVG { return p.drawing(n, look) } }
+    if p.t.node(n).space == .Math && p.math_name(n) == 0 { return p.math(n, look) }
     let instead = p.instead(look)
     if instead != 0 { let v = p.view(instead); v.address = instead; v.instead = true; return p.picture(n, look, v) }
     if g == looks.word.IMG { return p.image(n, look) }
@@ -469,6 +488,9 @@ fn Page.element_inside(mut p: Page, n: u32, look: u32) -> u32 needs { looks.lett
 
 fn Page.is_out_look(p: Page, look: u32) -> bool { let v = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].position; v == looks.css.ABSOLUTE || v == looks.css.FIXED }
 
+/// Does an element float, or stand by itself? Then it is an ordinary child even as a legend.
+fn Page.is_beside(p: Page, n: u32) -> bool { let l = p.s.look_of(n); l != 0 && (p.is_out_look(l) || p.own_of(l).float != 0) }
+
 /// A fieldset that sets its content in a row or a grid: its legend stands above that.
 fn Page.row_fieldset(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
     let (t, o) = (p.text_of(look), p.own_of(look))
@@ -476,12 +498,14 @@ fn Page.row_fieldset(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letter
     outer.display = looks.css.FLOW_ROOT
     let inner = looks.css.Own { display: if o.display == looks.css.INLINE_FLEX { looks.css.FLEX } else if o.display == looks.css.INLINE_GRID { looks.css.GRID } else { o.display }, flex_way: o.flex_way, flex_wrap: o.flex_wrap, grid_flow: o.grid_flow, gap_x: o.gap_x, gap_y: o.gap_y, align_items: o.align_items, align_content: o.align_content, justify_content: o.justify_content, justify_items: o.justify_items, tracks_x: o.tracks_x, tracks_y: o.tracks_y, auto_x: o.auto_x, auto_y: o.auto_y, areas: o.areas }
     let a = p.s.derive(look.to_u64() | 11 << 40, 0, t, outer)
-    let z = p.s.derive(look.to_u64() | 12 << 40, 0, t, inner)
     let b = p.make(.Block, a, n)
     let c = p.t.shown_first(n)
     let left = p.t.steps()
-    while c != 0 && p.t.tag(c) != looks.word.LEGEND { left -= 1; c = p.t.shown_next(c) }
+    while c != 0 && (p.t.tag(c) != looks.word.LEGEND || p.is_beside(c)) { left -= 1; c = p.t.shown_next(c) }
     if c != 0 { let l = p.s.look_of(c); if l == 0 || p.display(l) == looks.css.NONE { c = 0 } else { let e = p.element(c, l); if e != 0 { p.append(b, e) } } }
+    // Without a legend above it the row is as high as the whole.
+    if c == 0 { inner.height = looks.css.Len { unit: .P, v: 1.0 } }
+    let z = p.s.derive(look.to_u64() | (if c == 0 { 45 } else { 12 }) << 40, 0, t, inner)
     let row = p.make(kind_of(o.display), z, 0)
     p.boxes[row.to_u64()].is_own = true
     p.append(b, row)
@@ -695,34 +719,38 @@ fn Page.instead(p: Page, look: u32) -> u32 {
 
 /// Elements that are one thing in a line, whatever their style says.
 fn Page.is_whole(p: Page, c: u32) -> bool {
-    if p.t.node(c).space == .Svg || p.instead(p.s.look_of(c)) != 0 { return true }
+    if p.t.node(c).space == .Svg || p.t.node(c).space == .Math && p.math_name(c) == 0 || p.instead(p.s.look_of(c)) != 0 { return true }
     let g = p.t.tag(c)
     g == looks.word.IMG || g == looks.word.INPUT || g == looks.word.TEXTAREA || g == looks.word.SELECT || g == looks.word.BUTTON || g == looks.word.VIDEO || g == looks.word.IFRAME || g == looks.word.CANVAS || g == looks.word.EMBED || g == looks.word.PROGRESS || g == looks.word.METER || g == looks.word.AUDIO
 }
 
 /// `font-variant: small-caps`: by the letters that the font has for it, else small letters as large ones of less size.
 fn Page.put_small(mut p: Page, text: Vec<u8>, up: u32, t: looks.css.Text, mut f: Flow) needs { looks.letters.Letters } {
-    if p.f.has_small(p.t.atoms, t) {
+    // 2 and 4: everything becomes small, 5: everything but small letters. 6 are capitals made for titles.
+    let (low, large, title) = (t.small_caps < 5, t.small_caps == 2 || t.small_caps == 4 || t.small_caps == 5, t.small_caps == 6)
+    if title || p.f.has_small(p.t.atoms, t) {
         let own = t
-        own.small_caps = false
+        own.small_caps = 0
         let all: Vec<u8> = []
         if t.switches[1] != 0 { all.push_bytes(p.t.atoms.text(t.switches[1])) }
-        let more: [u8] = "smcp1"
+        let more: [u8] = if title { "titl1" } else if low && large { "smcp1c2sc1" } else if low { "smcp1" } else { "c2sc1" }
         all.push_bytes(more)
         own.switches[1] = p.t.atoms.add(all.view_of())
         let look = p.s.derive(up.to_u64() | 20 << 40, 0, own, p.own_of(up))
         f.run.put(text.view_of(), look, own)
         return
     }
+    // What `text-transform` makes of the letters comes first.
+    let text = if t.case != 0 { looks.words.cased(text.view_of(), t.case, t.tongue) } else { text }
     let (all, i) = (text.view_of(), 0u64)
     while i < all.len {
-        let (from, small) = (i, is_low(all, i))
-        while i < all.len && is_low(all, i) == small { i = looks.words.next_letter(all, i) }
+        let (from, small) = (i, if is_low(all, i) { low } else { large })
+        while i < all.len && (if is_low(all, i) { low } else { large }) == small { i = looks.words.next_letter(all, i) }
         if !small { f.run.put(all[from..i], up, t); continue }
         let own = t
-        own.size *= 0.7
+        own.size = std.f32.max(std.f32.floor(own.size * 0.7 + 0.5), 1.0)
         own.case = 1
-        own.small_caps = false
+        own.small_caps = 0
         let look = p.s.derive(up.to_u64() | 16 << 40, 0, own, p.own_of(up))
         f.run.put(all[from..i], look, own)
     }
@@ -742,7 +770,7 @@ fn Page.child(mut p: Page, c: u32, up: u32, mut f: Flow) needs { looks.letters.L
         if f.row && f.run.items.len() == 0 && is_blank(p.t.letters(c)) { return }
         let t = p.text_of(up)
         if p.keeps_text { f.run.note(c) }
-        if p.letter != 0 { let own = p.t.letters(c).to_vec(); p.put_first(own.view_of(), up, mut f) } else if t.small_caps { p.put_small(p.t.letters(c).to_vec(), up, t, mut f) } else { f.run.put(p.t.letters(c), up, t) }
+        if p.letter != 0 { let own = p.t.letters(c).to_vec(); p.put_first(own.view_of(), up, mut f) } else if t.small_caps != 0 { p.put_small(p.t.letters(c).to_vec(), up, t, mut f) } else { f.run.put(p.t.letters(c), up, t) }
         return
     }
     if kind != .Element { return }
@@ -900,11 +928,13 @@ fn Page.part(mut p: Page, n: u32, look: u32, mut f: Flow) needs { looks.letters.
     p.pieces(n, look, list, mut text, mut pics)
     p.leave()
     p.deep -= 1
+    let sign = p.only_sign(list)
+    if sign.is_some() { text.clear() }
     let d = p.display(look)
     let t = p.text_of(look)
     if d == looks.css.INLINE {
         f.run.open(look, 0, p.has_sides(look))
-        if p.letter != 0 { p.put_first(text.view_of(), look, mut f) } else { f.run.put(text.view_of(), look, t) }
+        if sign is .Some(s) { p.sign_in_line(look, s, mut f) } else if p.letter != 0 { p.put_first(text.view_of(), look, mut f) } else { f.run.put(text.view_of(), look, t) }
         for x in pics { let b = p.small_picture(look, x); f.run.atom(b, p.boxes[b.to_u64()].look) }
         f.run.close(look, 0, true, false)
         return
@@ -913,10 +943,21 @@ fn Page.part(mut p: Page, n: u32, look: u32, mut f: Flow) needs { looks.letters.
     let look = if d == looks.css.TABLE || d == looks.css.INLINE_TABLE || d == looks.css.CELL { let o = p.own_of(look); o.display = if d == looks.css.INLINE_TABLE { looks.css.INLINE_BLOCK } else { looks.css.FLOW_ROOT }; p.s.derive(look.to_u64() | 2 << 40, 0, t, o) } else { look }
     let b = p.make(kind_of(d), look, 0)
     let own = p.flow(b, look, is_row(d))
-    if p.letter != 0 && d == looks.css.BLOCK && !p.boxes[b.to_u64()].is_out && !p.is_float(b) { p.put_first(text.view_of(), look, mut own) } else { own.run.put(text.view_of(), look, t) }
+    if sign is .Some(s) { p.sign_in_line(look, s, mut own) } else if p.letter != 0 && d == looks.css.BLOCK && !p.boxes[b.to_u64()].is_out && !p.is_float(b) { p.put_first(text.view_of(), look, mut own) } else { own.run.put(text.view_of(), look, t) }
     for x in pics { let c = p.small_picture(look, x); p.put_box(c, mut own) }
     p.end(move own)
     p.put_box(b, mut f)
+}
+
+/// `counter(c, square)` alone is drawn as the sign of an item is; discs and circles are letters there.
+fn Page.only_sign(p: Page, list: u32) -> Option<Sign> {
+    if p.s.kept.get(list).len != 1 { return .None }
+    let .List(k) = p.s.kept.item(list, 0) else { return .None }
+    let .Word(1) = p.s.kept.item(k, 0) else { return .None }
+    let .Text(x) = p.s.kept.item(k, 2) else { return .None }
+    match looks.atoms.pick("square disclosure-closed disclosure-open", p.t.atoms.text(x)) {
+        .Some(0) => .Some(.Square), .Some(1) => .Some(.Closed), .Some(_) => .Some(.Open), .None => .None
+    }
 }
 
 fn Page.small_picture(mut p: Page, look: u32, address: u32) -> u32 {
@@ -982,6 +1023,8 @@ fn Page.drawing_view(p: Page, n: u32) -> View {
     let v = View {}
     v.w = drawing_side(p, n, looks.word.WIDTH)
     v.h = drawing_side(p, n, looks.word.HEIGHT)
+    v.thin = p.number(n, looks.word.WIDTH, 1.0) == 0.0
+    v.flat = p.number(n, looks.word.HEIGHT, 1.0) == 0.0
     if p.t.value(n, looks.word.VIEWBOX) is .Some(text) {
         let x: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
         looks.css.numbers(text, mut x)
@@ -1044,7 +1087,11 @@ fn Page.small_field(mut p: Page, look: u32, is_slider: bool) -> u32 {
     if o.border_box { size = [size[0] + more[0], size[1] + more[1]] }
     if o.width.unit == .Auto { o.width = looks.css.px(size[0]); o.soft |= 1 }
     if o.height.unit == .Auto { o.height = looks.css.px(size[1]); o.soft |= 2 }
-    p.s.derive(look.to_u64() | 14 << 40, 0, p.text_of(look), o)
+    let new = p.s.derive(look.to_u64() | 14 << 40, 0, p.text_of(look), o)
+    // The parts of a slider, dressed by the page, go along.
+    p.s.looks[new.to_u64()].hint = p.s.looks[look.to_u64()].hint
+    p.s.looks[new.to_u64()].marker = p.s.looks[look.to_u64()].marker
+    new
 }
 
 fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
@@ -1062,35 +1109,110 @@ fn Page.input(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lette
     let inner = p.text_of(look)
     p.place_words(n, look, mut text, mut inner)
     let width: f32 = OPEN
-    let is_date = !is_button && looks.atoms.pick("date", p.t.value(n, looks.word.TYPE) ?? b"") is .Some(_)
-    if is_date { p.date_words(mut text) }
+    let time: u64 = if is_button { 9 } else { (looks.atoms.pick("date datetime-local month week time", p.t.value(n, looks.word.TYPE) ?? b"") ?? 9).to_u64() }
+    let is_date = time < 9
+    if is_date { time_words(time, mut text) }
     if !is_button {
         // Its line is never lower than its letters need. A height that is a share leaves them alone.
         let own = p.s.looks[look.to_u64()].own.to_u64()
         let m = p.f.metrics(p.f.first(p.t.atoms, inner), inner.size)
         let tall = if inner.line.unit == .P { inner.line.v * inner.size } else { inner.line.v }
         if p.s.kept.is_share(p.s.owns[own].height) || inner.line.unit != .Auto && tall < m.up + m.down + m.gap { inner.line = looks.css.AUTO }
-        let factor = std.f32.clamp(p.number(n, looks.word.SIZE, 20.0), 1.0, 1000.0)
+        let digits = p.digits_of(n)
+        let is_number = looks.atoms.pick("number", p.t.value(n, looks.word.TYPE) ?? b"").is_some()
+        let factor = if digits > 0 { digits.to_f32() } else if is_number { 20.0 } else { std.f32.clamp(p.number(n, looks.word.SIZE, 20.0), 1.0, 1000.0) }
         let pen = p.pen(p.s.looks[look.to_u64()].text)
         width = std.f32.ceil(factor * pen.each + pen.more - 0.01)
+        // With its ends said there is room for the two arrows as well.
+        if digits > 0 { width += 15.0 * p.text_of(look).zoom }
         // Room for the widest numbers with the space beside each, and for the sign of the calendar.
-        if is_date { let t = p.text_of(look); width = std.f32.floor(p.width_of(t, "mm/dd/") + p.width_of(t, "0000") + 5.0 * t.zoom) + t.size + 28.0 * t.zoom }
+        if is_date {
+            let t = p.text_of(look)
+            // Each part of it is measured alone, with a point on both sides.
+            let parts: str = match time { 0 => "mm/dd/ 0000", 1 => "mm/dd/ 0000 ,\u{a0} 00:00\u{a0} AM", 2 => "September\u{a0} 0000", 3 => "Week\u{a0} 00,\u{a0} 0000", _ => "00:00\u{a0} AM" }
+            let more: f32 = match time { 0 | 4 => 5.0, 1 => 11.0, _ => 3.0 }
+            width = more * t.zoom
+            let all = std.bytes.of_str(parts)
+            let from: u64 = 0
+            for i in 0u64..parts.len + 1 {
+                if i < parts.len && all[i] != ' ' { continue }
+                if i > from { width += p.width_of(t, all.view_of()[from..i]) }
+                from = i + 1
+            }
+            width = std.f32.floor(width) + t.size + 28.0 * t.zoom
+        }
     }
     p.field(n, look, inner, text.view_of(), if kind == 8 { 253.0 } else { width }, if kind == 8 { 21.0 } else if is_date { p.text_of(look).size + 4.0 * p.text_of(look).zoom } else { OPEN }, is_button, false)
 }
 
-/// A date is shown in the order of the language that this engine speaks: month, day, year.
-fn Page.date_words(p: Page, mut text: Vec<u8>) {
-    let good = text.len() == 10
-    for i in 0u64..text.len() { let c = text[i]; if i == 4 || i == 7 { good = good && c == '-' } else { good = good && c >= '0' && c <= '9' } }
-    if !good { text.clear(); text.push_bytes("mm/dd/yyyy"); return }
-    let from = text.view_of().to_vec()
+/// How many signs the longest number has that a field for numbers takes. 0: it is no such field, or it does not say its ends.
+fn Page.digits_of(p: Page, n: u32) -> u64 {
+    if looks.atoms.pick("number", p.t.value(n, looks.word.TYPE) ?? b"").is_none() { return 0 }
+    let (before, after) = (0u64, 0u64)
+    for name in ["min", "max", "step"] {
+        let text: [u8] = match p.t.atoms.find(name) { .Some(a) => p.t.attr(n, a) ?? b"", .None => b"" }
+        if text.len == 0 || text.len > 100 { if name == "step" { break }; return 0 }
+        // Zeros before the number don't count, a minus does.
+        let (whole, part, dot, minus) = (0u64, 0u64, false, false)
+        for i in 0u64..text.len {
+            let c = text[i]
+            if c == '-' && i == 0 { minus = true } else if c == '.' && !dot { dot = true } else if c >= '0' && c <= '9' { if dot { part += 1 } else if whole > 0 || c != '0' { whole += 1 } } else { return 0 }
+        }
+        before = std.num.max(before, std.num.max(whole, 1) + (if minus { 1 } else { 0 }))
+        after = std.num.max(after, part)
+    }
+    before + after + (if after > 0 { 1 } else { 0 })
+}
+
+/// Has a text this shape? A 0 in it stands for any digit.
+fn is_like(text: [u8], shape: str) -> bool {
+    let want = std.bytes.of_str(shape)
+    if text.len < want.len() { return false }
+    for i in 0u64..want.len() { if want[i] == '0' { if text[i] < '0' || text[i] > '9' { return false } } else if text[i] != want[i] { return false } }
+    true
+}
+
+fn two_digits(text: [u8], at: u64) -> u64 { (text[at] - '0').to_u64() * 10 + (text[at + 1] - '0').to_u64() }
+
+/// A date or a time is shown in the order of the language that this engine speaks: month, day, year; hours up to 12.
+fn time_words(kind: u64, mut text: Vec<u8>) {
+    let all = text.view_of().to_vec()
+    let v = all.view_of()
     text.clear()
-    text.push_bytes(from.view_of()[5..7])
-    text.push_bytes("/")
-    text.push_bytes(from.view_of()[8..10])
-    text.push_bytes("/")
-    text.push_bytes(from.view_of()[0..4])
+    let good = match kind { 0 => v.len == 10 && is_like(v, "0000-00-00"), 1 => is_like(v, "0000-00-00T00:00") || is_like(v, "0000-00-00 00:00"), 2 => v.len == 7 && is_like(v, "0000-00"), 3 => v.len == 8 && is_like(v, "0000-W00"), _ => is_like(v, "00:00") }
+    if kind < 2 {
+        if good {
+            text.push_bytes(v[5..7])
+            text.push_bytes("/")
+            text.push_bytes(v[8..10])
+            text.push_bytes("/")
+            text.push_bytes(v[0..4])
+        } else { text.push_bytes("mm/dd/yyyy") }
+        if kind == 1 { text.push_bytes(", ") }
+    }
+    if kind == 1 || kind == 4 {
+        let at: u64 = if kind == 1 { 11 } else { 0 }
+        if good {
+            let hour = two_digits(v, at)
+            let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+            text.push((shown / 10).to_u8() + '0')
+            text.push((shown % 10).to_u8() + '0')
+            text.push_bytes(v[at + 2..at + 5])
+            text.push_bytes(if hour >= 12 { " PM" } else { " AM" })
+        } else { text.push_bytes("--:-- --") }
+    }
+    if kind == 2 {
+        let month = if good { two_digits(v, 5) } else { 0 }
+        text.push_bytes(match month { 1 => "January", 2 => "February", 3 => "March", 4 => "April", 5 => "May", 6 => "June", 7 => "July", 8 => "August", 9 => "September", 10 => "October", 11 => "November", 12 => "December", _ => "---------" })
+        text.push_bytes(" ")
+        if month > 0 && month < 13 { text.push_bytes(v[0..4]) } else { text.push_bytes("----") }
+    }
+    if kind == 3 {
+        text.push_bytes("Week ")
+        if good { text.push_bytes(v[6..8]) } else { text.push_bytes("--") }
+        text.push_bytes(", ")
+        if good { text.push_bytes(v[0..4]) } else { text.push_bytes("----") }
+    }
 }
 
 /// If a field is empty its words for that are shown.
@@ -1112,7 +1234,7 @@ fn Page.field(mut p: Page, n: u32, look: u32, inner: looks.css.Text, text: [u8],
     let was_inline = looks.css.is_inline(o.display)
     o.display = if was_inline { looks.css.INLINE_FLEX } else { looks.css.FLEX }
     o.flex_way = 0
-    o.align_items = if height >= 0.0 && (wraps || p.t.tag(n) != looks.word.SELECT) { 2 } else { 8 }
+    o.align_items = if height >= 0.0 && p.t.tag(n) != looks.word.SELECT { 2 } else { 8 }
     o.justify_content = if center { 6 } else { 0 }
     o.over_x = looks.css.CLIP
     o.over_y = looks.css.CLIP
@@ -1148,7 +1270,7 @@ fn Page.textarea(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Le
     let inner = p.text_of(look)
     p.place_words(n, look, mut text, mut inner)
     let pen = p.pen(p.s.looks[look.to_u64()].text)
-    p.field(n, look, inner, text.view_of(), std.f32.ceil(cols * pen.each + 15.99), std.f32.floor(rows * (pen.up + pen.down) + 0.5), false, true)
+    p.field(n, look, inner, text.view_of(), if p.f.on_linux() { std.f32.ceil(cols * pen.each) + (if p.own_of(look).over_y == looks.css.HIDDEN { 0.0 } else { 15.0 }) } else { std.f32.ceil(cols * pen.each + 15.99) }, std.f32.floor(rows * (pen.up + pen.down) + 0.5), false, true)
 }
 
 /// The words of an option, without needless space.
@@ -1170,46 +1292,80 @@ fn Page.option_words(p: Page, n: u32) -> Vec<u8> {
 
 /// How many options a list shows at once; 0 for one that opens.
 fn Page.rows_of(p: Page, n: u32) -> u32 {
-    let many = p.t.said(n, looks.word.MULTIPLE)
     let size = std.f32.clamp(p.number(n, looks.word.SIZE, 0.0), 0.0, 1000.0).to_u32()
-    if size > 1 || size == 1 && many { size } else if many { 4 } else { 0 }
+    if size > 1 { size } else if size == 0 && p.t.said(n, looks.word.MULTIPLE) { 4 } else { 0 }
 }
 
-/// A list that stands open: its options one below the other, those of a group a little to the right under its name.
+/// A list that stands open: its options are boxes one below the other.
 fn Page.open_list(mut p: Page, n: u32, look: u32, rows: u32) -> u32 needs { looks.letters.Letters } {
-    let t = p.text_of(look)
-    let (text, widest, count): (Vec<u8>, f32, u32) = ([], 0.0, 0)
-    let c = p.t.after(n, n)
-    let left = p.t.steps()
-    while c != 0 && count < 1000 {
-        left -= 1
-        let g = p.t.tag(c)
-        if g == looks.word.OPTION || g == looks.word.OPTGROUP {
-            let line: Vec<u8> = []
-            if g == looks.word.OPTION && p.t.tag(p.t.shown_up(c)) == looks.word.OPTGROUP { line.push_bytes("\u{A0}\u{A0}\u{A0}\u{A0}") }
-            if g == looks.word.OPTION { let w = p.option_words(c); line.push_bytes(w.view_of()) } else if p.t.value(c, looks.word.LABEL) is .Some(v) { line.push_bytes(v) }
-            widest = std.f32.max(widest, p.width_of(t, line.view_of()))
-            if count > 0 { text.push_bytes("\n") }
-            text.push_bytes(line.view_of())
-            count += 1
-        }
-        c = p.t.after(c, n)
+    let (t, o) = (p.text_of(look), p.own_of(look))
+    let is_inline = looks.css.is_inline(o.display)
+    o.display = if is_inline { looks.css.INLINE_BLOCK } else { looks.css.FLOW_ROOT }
+    // It stands on the lower edge of the letters around.
+    if is_inline && o.valign == 0 { o.valign = 7 }
+    o.over_x = looks.css.HIDDEN
+    o.over_y = looks.css.HIDDEN
+    if o.height.unit == .Auto {
+        // The first option says how tall one is; an empty list has the height of its letters.
+        let m = p.pen(p.s.looks[look.to_u64()].text).m
+        let high = m.up + m.down + t.zoom
+        if p.first_option(n) != 0 { high = std.f32.max(m.up + m.down + std.f32.max(m.gap, 0.0), steps(t.size * 1.2)) + t.zoom }
+        let b = o.borders()
+        o.soft |= 2
+        o.height = looks.css.px(high * rows.to_f32() + (if o.border_box { b[0] + b[2] + p.s.kept.points(o.padding[0], 0.0) + p.s.kept.points(o.padding[2], 0.0) } else { 0.0 }))
     }
-    // Two points beside the words, one below them, and a bar where the system shows one.
-    let pen = p.pen(p.s.looks[look.to_u64()].text)
-    let high = std.f32.max(pen.m.up + pen.m.down + pen.m.gap, t.size * 1.2) + t.zoom
-    let o = p.own_of(look)
-    for i in [1u64, 3] { if o.padding[i] == looks.css.px(4.0 * t.zoom) { o.padding[i] = looks.css.px(2.0 * t.zoom) } }
-    let own = p.s.derive(look.to_u64() | 15 << 40, 0, t, o)
-    let inner = t
-    inner.line = looks.css.px(high)
-    p.field(n, own, inner, text.view_of(), std.f32.ceil(widest) + (if p.f.on_linux() { 15.0 } else { 0.0 }), high * rows.to_f32(), false, true)
+    let own = p.s.derive(look.to_u64() | 42 << 40, std.f32.to_bits(o.height.v).to_u64(), t, o)
+    let b = p.make(.Block, own, n)
+    let f = p.flow(b, own, false)
+    let left = 1000u32
+    p.options(n, look, false, mut left, mut f)
+    p.end(move f)
+    b
+}
+
+fn Page.first_option(p: Page, n: u32) -> u32 {
+    let (c, left) = (p.t.after(n, n), p.t.steps())
+    while c != 0 && p.t.tag(c) != looks.word.OPTION && p.t.tag(c) != looks.word.OPTGROUP { left -= 1; c = p.t.after(c, n) }
+    c
+}
+
+/// The options in `n`, and those of its groups below the names of these.
+fn Page.options(mut p: Page, n: u32, look: u32, in_group: bool, mut left: u32, mut f: Flow) needs { looks.letters.Letters } {
+    let c = p.t.shown_first(n)
+    while c != 0 && left > 0 {
+        let (g, l) = (p.t.tag(c), p.s.look_of(c))
+        let is_group = g == looks.word.OPTGROUP && !in_group
+        if (g == looks.word.OPTION || is_group) && l != 0 && p.display(l) != looks.css.NONE {
+            left -= 1
+            let (t, o) = (p.text_of(l), p.own_of(l))
+            // Whatever the list says, a name is one line of the height of its letters.
+            t.line = looks.css.AUTO
+            t.wraps = false
+            let row = p.s.derive(l.to_u64() | 40 << 40, 0, t, o)
+            let words: Vec<u8> = []
+            if is_group { if p.t.value(c, looks.word.LABEL) is .Some(v) { words.push_bytes(v) } } else { if in_group { words.push_bytes("\u{A0}\u{A0}\u{A0}\u{A0}") }; let w = p.option_words(c); words.push_bytes(w.view_of()) }
+            let b = p.make(.Block, row, c)
+            let own = p.flow(b, row, false)
+            if is_group {
+                let line = p.s.derive(l.to_u64() | 41 << 40, 0, t, looks.css.Own { display: looks.css.BLOCK, min_h: looks.css.px(steps(t.size * 1.2)), padding: [looks.css.px(0.0), looks.css.px(2.0), looks.css.px(1.0), looks.css.px(2.0)] })
+                let name = p.make(.Block, line, 0)
+                let inner = p.flow(name, line, false)
+                inner.run.put(words.view_of(), line, t)
+                p.end(move inner)
+                p.put_box(name, mut own)
+                p.options(c, look, true, mut left, mut own)
+            } else { own.run.put(words.view_of(), row, t) }
+            p.end(move own)
+            p.put_box(b, mut f)
+        }
+        c = p.t.shown_next(c)
+    }
 }
 
 fn Page.select(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
     let rows = p.rows_of(n)
     if rows > 0 { return p.open_list(n, look, rows) }
-    let (chosen, first, widest, count) = (0u32, 0u32, 0.0f32, 0u32)
+    let (chosen, first, widest, count, marked) = (0u32, 0u32, 0.0f32, 0u32, 0u32)
     let t = p.text_of(look)
     let c = p.t.after(n, n)
     let left = p.t.steps()
@@ -1217,16 +1373,32 @@ fn Page.select(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Lett
         left -= 1
         if p.t.tag(c) == looks.word.OPTION {
             if first == 0 { first = c }
-            if chosen == 0 && p.t.said(c, looks.word.SELECTED) { chosen = c }
+            if p.t.said(c, looks.word.SELECTED) { marked += 1; if chosen == 0 { chosen = c } }
             count += 1
-            if count <= 1000 { let w = p.option_words(c); widest = std.f32.max(widest, p.width_of(t, w.view_of())) }
+            if count <= 1000 { let w = p.option_words(c); if p.t.tag(p.t.shown_up(c)) == looks.word.OPTGROUP { let own = w.clone(); w.clear(); w.push_bytes("\u{A0}\u{A0}\u{A0}\u{A0}"); w.push_bytes(own.view_of()) }; widest = std.f32.max(widest, p.width_of(t, w.view_of())) }
         }
         c = p.t.after(c, n)
     }
     if chosen == 0 { chosen = first }
     let text: Vec<u8> = if chosen == 0 { [] } else { p.option_words(chosen) }
+    if marked != 1 && p.t.said(n, looks.word.MULTIPLE) {
+        // Of a list where several can be chosen, it says how many are.
+        text.clear()
+        put_digits(std.num.min(marked, 100000).to_i32(), 48, mut text)
+        text.push_bytes(" selected")
+        widest = std.f32.max(widest, p.width_of(t, text.view_of()))
+    }
     let plain = p.s.owns[p.s.looks[look.to_u64()].own.to_u64()].plain_look
-    let b = p.field(n, look, t, text.view_of(), std.f32.ceil(widest) + (if plain { 0.0 } else if p.f.on_linux() { 12.0 } else { 8.0 }), if plain { OPEN } else { p.pen(p.s.looks[look.to_u64()].text).up + p.pen(p.s.looks[look.to_u64()].text).down + 2.0 }, false, false)
+    let pen = p.pen(p.s.looks[look.to_u64()].text)
+    // Its words stand 4 points from the edge, beside what `padding` says.
+    let dressed = look
+    if !plain {
+        let o = p.own_of(look)
+        for i in [1u64, 3] { if o.padding[i].unit == .Px { o.padding[i].v += 4.0 * t.zoom } }
+        if !o.border_box && o.width.unit == .Px { o.width.v = std.f32.max(o.width.v - 8.0, 0.0) }
+        dressed = p.s.derive(look.to_u64() | 46 << 40, 0, t, o)
+    }
+    let b = p.field(n, dressed, t, text.view_of(), std.f32.ceil(widest) + (if plain { 0.0 } else if p.f.on_linux() { 12.0 } else { 8.0 }), if plain { OPEN } else { pen.m.up + pen.m.down + 2.0 }, false, false)
     if !plain {
         let l = p.s.derive(p.s.looks[look.to_u64()].text.to_u64() | 9 << 40, 0, t, looks.css.Own { display: looks.css.BLOCK, width: looks.css.px(10.0), height: looks.css.px(10.0), shrink: 0.0 })
         let m = p.mark(l, 0, ARROW)

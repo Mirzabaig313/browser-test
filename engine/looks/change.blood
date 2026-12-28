@@ -288,8 +288,9 @@ pub fn Page.refresh(mut p: Page) needs { looks.letters.Letters } {
         p.run_h = screen.h
         p.run(screen.w, screen.h)
         let moved = p.near_changed()
-        if !p.sizes_changed() && !moved { return }
+        if !p.sizes_changed() && !moved { break }
     }
+    p.hold_scrolls()
 }
 
 /// Writes down the sizes of containers. True: some are not as they were, and rules may ask for them.
@@ -390,8 +391,8 @@ fn Page.home(mut p: Page, n: u32, mut homes: Vec<(u32, u32)>) -> bool {
         let b = p.box_of[at.to_u64()]
         if b != 0 {
             let x = p.boxes[b.to_u64()]
-            if (x.kind == .Block || x.kind == .Flex || x.kind == .Grid) && x.look == p.s.look_of(at) { homes.push((p.depth_of(at), at)); return false }
-            // Tables, fields and pictures are made as a whole.
+            if (x.kind == .Block || x.kind == .Flex || x.kind == .Grid) && x.look == p.s.look_of(at) && p.t.node(at).space != .Math { homes.push((p.depth_of(at), at)); return false }
+            // Tables, fields, pictures and formulas are made as a whole.
             p.box_of[at.to_u64()] = 0
         } else if p.t.shown_up(at) == 0 { return false }
         at = p.t.shown_up(at)

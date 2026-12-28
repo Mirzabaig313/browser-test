@@ -1030,6 +1030,7 @@ fn Page.wash(p: Page, mut l: looks.list.List, pic: u32, r: looks.geom.Rect, curr
 fn Page.show(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
     if r.is_empty() { return }
     let v = p.views[x.data.to_u64()]
+    if v.formula != 0 { p.draw_formula(mut d, v.formula, r, s); return }
     let shot = p.shot_of(x.node)
     if v.address == 0 && shot.is_none() { if x.node != 0 && p.t.svg_tag(x.node) == looks.word.SVG { p.drawn(mut d, x.node, r, s, false) }; return }
     let number = NOTHING
@@ -1064,16 +1065,25 @@ fn Page.show(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) nee
     if radii.is_none() || seen == to.r { d.l.fill_box(seen, radii, fill) } else { d.l.cut_box(to.r, radii); d.l.fill_box(seen, looks.path.Radii {}, fill); d.l.uncut() }
 }
 
+/// The colour that fields are filled with, and that of the tick on it: dark on a light one.
+fn accent_of(t: looks.css.Text) -> (u32, u32) {
+    let c = match t.accent { .Ink(k) => k.over(t.color), _ => BLUE }
+    let (r, g, b) = ((c & 255).to_f32() / 255.0, (c >> 8 & 255).to_f32() / 255.0, (c >> 16 & 255).to_f32() / 255.0)
+    let light = 0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b
+    (c, if light > 0.3 { 0xFF000000 } else { 0xFFFFFFFF })
+}
+
 /// Ticks, dots and arrows of fields.
 fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
     let (w, h) = (r.w(), r.h())
     let (l, t) = (r.x0, r.y0)
     let path = looks.path.Path {}
+    let (accent, on_it) = accent_of(p.text_of(x.look))
     d.l.place = s.m
     if x.data <= DOT && !p.own_of(x.look).plain_look {
         let on = x.data != EMPTY
         let radii = looks.path.Radii.all(if p.t.value(x.node, looks.word.TYPE) is .Some(v) && looks.atoms.equal(v, "radio") { w / 2.0 } else { 2.5 })
-        d.l.fill_box(r, radii, plain(if on { BLUE } else { 0xFF767676 }))
+        d.l.fill_box(r, radii, plain(if on { accent } else { 0xFF767676 }))
         if x.data != TICK { d.l.fill_box(looks.geom.Rect.sized(l + 1.0, t + 1.0, w - 2.0, h - 2.0), radii.less(1.0, 1.0, 1.0, 1.0), plain(0xFFFFFFFF)) }
     }
     match x.data {
@@ -1081,9 +1091,9 @@ fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State
             let k = w / 11.0
             path.stroke(l + 2.0 * k, t + 5.8 * k, l + 4.4 * k, t + 8.2 * k, 1.8 * k, true)
             path.stroke(l + 4.4 * k, t + 8.2 * k, l + 9.0 * k, t + 2.8 * k, 1.8 * k, true)
-            d.l.fill_path(path, plain(0xFFFFFFFF))
+            d.l.fill_path(path, plain(on_it))
         }
-        DOT => { let c = w * 0.7; d.l.fill_box(looks.geom.Rect.sized(l + (w - c) / 2.0, t + (h - c) / 2.0, c, c), looks.path.Radii.all(c / 2.0), plain(BLUE)) }
+        DOT => { let c = w * 0.7; d.l.fill_box(looks.geom.Rect.sized(l + (w - c) / 2.0, t + (h - c) / 2.0, c, c), looks.path.Radii.all(c / 2.0), plain(accent)) }
         ARROW => {
             let (a, b) = (l + 1.0, t + h / 2.0 - 2.0)
             path.stroke(a, b, a + 4.0, b + 4.0, 1.5, true)
@@ -1095,8 +1105,8 @@ fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State
             d.l.fill_box(looks.geom.Rect.sized(l, m - 3.0, w, 6.0), looks.path.Radii.all(3.0), plain(0xFFE1E1E1))
             let part = p.share(x.node, 0.0, 100.0, 0.5)
             let at = l + 8.0 + (w - 16.0) * part
-            d.l.fill_box(looks.geom.Rect { x0: l, y0: m - 3.0, x1: at, y1: m + 3.0 }, looks.path.Radii.all(3.0), plain(BLUE))
-            d.l.fill_box(looks.geom.Rect.sized(at - 8.0, m - 8.0, 16.0, 16.0), looks.path.Radii.all(8.0), plain(BLUE))
+            d.l.fill_box(looks.geom.Rect { x0: l, y0: m - 3.0, x1: at, y1: m + 3.0 }, looks.path.Radii.all(3.0), plain(accent))
+            d.l.fill_box(looks.geom.Rect.sized(at - 8.0, m - 8.0, 16.0, 16.0), looks.path.Radii.all(8.0), plain(accent))
         }
         HOLLOW => p.draw_slider(mut d, x, r, s)
         COLOR => {
@@ -1106,14 +1116,14 @@ fn Page.draw_mark(mut p: Page, mut d: Draw, x: Box, r: looks.geom.Rect, s: State
             let edge = if look.hint != 0 { p.sides(look.hint, w).b } else { [1.0f32, 1.0, 1.0, 1.0] }
             let radii = if look.hint != 0 { p.decorate(mut d, 0, look.hint, at, p.sides(look.hint, w), s, true, true); p.radii(p.s.looks[look.hint.to_u64()].own.to_u64(), at.w(), at.h()) } else { d.l.fill_box(at, looks.path.Radii {}, plain(0xFF767676)); looks.path.Radii {} }
             let color: u32 = 0xFF000000
-            if p.t.value(x.node, looks.word.VALUE) is .Some(v) { if v.len == 7 && v[0] == '#' { let c: u32 = 0; let good = true; for i in 1u64..7 { let k = looks.css.hex(v[i]); good = good && k < 16; c = c << 4 | k & 15 }; if good { color = 0xFF000000 | c } } }
+            if p.t.value(x.node, looks.word.VALUE) is .Some(v) { if v.len == 7 && v[0] == '#' { let c: u32 = 0; let good = true; for i in 1u64..7 { let k = looks.css.hex(v[i]); good = good && k < 16; c = c << 4 | k & 15 }; if good { color = 0xFF000000 | c >> 16 & 0xFF | c & 0xFF00 | c << 16 & 0xFF0000 } } }
             d.l.place = s.m
             d.l.fill_box(shrunk(at, edge), radii.less(edge[0], edge[1], edge[2], edge[3]), plain(color))
         }
         BAR => {
             let part = p.share(x.node, 0.0, 1.0, 0.0)
             d.l.fill_box(looks.geom.Rect.sized(l, t, w, h), looks.path.Radii.all(h / 2.0), plain(0xFFE1E1E1))
-            d.l.fill_box(looks.geom.Rect.sized(l, t, w * part, h), looks.path.Radii.all(h / 2.0), plain(BLUE))
+            d.l.fill_box(looks.geom.Rect.sized(l, t, w * part, h), looks.path.Radii.all(h / 2.0), plain(accent))
         }
         _ => {}
     }
@@ -1189,7 +1199,7 @@ fn Page.draw_sign(mut p: Page, mut d: Draw, x: Box, e: Sides, s: State) needs { 
                 from = q.0.to_u64()
             }
             let at = if t.rtl { right } else { left - wide }
-            for w in words { p.word(mut d, w.0, t, at, base, t.color, s); at += w.1 }
+            for w in words { p.word(mut d, w.0, t, at, base, fill_of(t), s); at += w.1 }
         }
         .Picture(a) => {
             let v = p.view(a)
@@ -1272,6 +1282,9 @@ fn Page.frame_text(mut p: Page, mut d: Draw, x: Box, f: Frame, s: State) needs {
     d.end_group(floor)
 }
 
+/// The colour of the letters themselves.
+fn fill_of(t: looks.css.Text) -> u32 { match t.letter_fill { .Ink(k) => k.over(t.color), _ => t.color } }
+
 /// A word with its shadows.
 fn Page.shaded(mut p: Page, mut d: Draw, c: Tok, s: State) needs { looks.letters.Letters } {
     let t = p.text_of(c.look)
@@ -1290,7 +1303,7 @@ fn Page.shaded(mut p: Page, mut d: Draw, c: Tok, s: State) needs { looks.letters
             d.end_group(floor)
         }
     }
-    p.word(mut d, c.a, t, c.x, c.y, s.ink ?? t.color, s)
+    p.word(mut d, c.a, t, c.x, c.y, s.ink ?? fill_of(t), s)
 }
 
 fn Page.all_rules(mut p: Page, mut d: Draw, from: u64, to: u64, s: State, through: bool) needs { looks.letters.Letters } {
@@ -1384,9 +1397,9 @@ fn Page.word(mut p: Page, mut d: Draw, n: u32, t: looks.css.Text, x: f32, y: f32
             let gy = y - g.y * t.size
             // Shadows and masks take the shape, not the colours: those of pictures are left out.
             if p.f.faces[w.face.to_u64()].colors == 1 {
-                if ink != t.color && s.ink.is_none() { continue }
+                if ink != fill_of(t) && s.ink.is_none() { continue }
                 if p.sign_letter(mut d, w.face, g.id, size, s.m, gx, gy, (ink >> 24).to_f32() / 255.0) { continue }
-            } else if ink == t.color { if p.color_letter(mut d, w, g.id, s.m.after(looks.geom.Affine { a: size, d: -size, e: gx, f: gy }), ink) { continue } }
+            } else if ink == fill_of(t) { if p.color_letter(mut d, w, g.id, s.m.after(looks.geom.Affine { a: size, d: -size, e: gx, f: gy }), ink) { continue } }
         }
         if d.l.tells { p.tell(mut d, w, i, slant, (gx - x) / size, g.y * t.size / size); continue }
         if is_small {

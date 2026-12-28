@@ -1,0 +1,12 @@
+m10 https://www.steelcase.com/
+m11 https://www.backblaze.com/
+m12 https://www.miele.com/
+n10 https://www.rte.ie/
+n11 https://www.space.com/
+n12 https://www.nrc.nl/
+o10 https://www.freebsd.org/cgi/man.cgi?query=rsync
+o11 https://docs.djangoproject.com/en/5.1/ref/models/querysets/
+o12 https://doc.qt.io/qt-6/qstring.html
+p10 https://www.vg.no/
+p11 https://www.seznam.cz/
+p12 https://www.chiark.greenend.org.uk/~sgtatham/bugs.html

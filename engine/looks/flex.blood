@@ -253,6 +253,17 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         let at = c
         c = x.next
         if x.is_out { continue }
+        let known = if down || wrap != 0 { OPEN } else { h }
+        if x.area != known {
+            // A picture deep in the item may get its width from the height of the row: what was measured without it is forgotten.
+            p.boxes[at.to_u64()].area = known
+            let i = at
+            for _ in 0u8..4 {
+                if i == 0 { break }
+                p.boxes[i.to_u64()].least = OPEN
+                i = p.boxes[i.to_u64()].first
+            }
+        }
         let e = p.s.looks[x.look.to_u64()].own.to_u64()
         let z = p.sides(x.look, w)
         let (iw, ih) = (across(z), along(z))
@@ -308,6 +319,8 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             if min.unit == .Auto {
                 if p.s.owns[e].shrink > 0.0 || i.base < i.max {
                     let content = if x.kind == .Picture { p.picture_least(at, tall, false) } else if is_picture { p.picture_size(at, Room { h: tall, whole_w: w, whole_h: h }, w).0 } else if x.kind == .Flex && x.data != 0 { p.field_least(at, iw) } else { p.wants(at).0 }
+                    // A height that is known and a shape give the least width too.
+                    if !is_picture && ratio > 0.0 && tall >= 0.0 { content = std.f32.max(content, p.by_ratio_w(at, tall, w)) }
                     i.min = p.least_of(at, e, false, said, content, i.max)
                 }
             } else { i.min = std.f32.max(p.width_said(at, min, w, iw), 0.0) }
@@ -420,7 +433,8 @@ fn Page.lay_flex(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
             let x = all[i]
             let c = x.b.to_u64()
             let e = p.s.looks[p.boxes[c].look.to_u64()].own.to_u64()
-            let stretch = x.align == 1 && !x.fixed && x.auto & 12 == 0
+            // A height such as `max-content` is one that is said.
+            let stretch = x.align == 1 && !x.fixed && x.auto & 12 == 0 && (down || p.s.owns[e].height.unit == .Auto || p.s.owns[e].soft & 2 != 0)
             let side = x.side
             if stretch && !down { side = p.hold_h(e, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), h, along(x.s)) } else if stretch { side = p.hold_w(x.b, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), w, across(x.s)) } else if x.align == 1 && down && x.auto & 12 == 0 && wrap != 0 && p.s.owns[e].width.unit == .Auto && p.boxes[c].kind != .Picture { side = p.hold_w(x.b, std.f32.max(sizes[n] - x.c0 - x.c1, 0.0), w, across(x.s)) }
             let is_firm = p.s.owns[e].grow == 0.0 && p.s.owns[e].shrink == 0.0 && p.s.owns[e].basis.unit == .Px && !p.s.owns[e].basis_content

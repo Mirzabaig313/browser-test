@@ -18,6 +18,9 @@ pub extern service Letters {
     fn covers(font: u32, block: u32, mut to: [u32]) -> u64 = "owl_letters_covers"
     fn shape(font: u32, weight: f32, size: f32, back: bool, switches: [u32], text: [u8], mut to: [u32]) -> u64 = "owl_letters_shape"
     fn outline(font: u32, weight: f32, size: f32, letter: u32, mut to: [f32]) -> u64 = "owl_letters_outline"
+    fn math(font: u32, mut to: [f32]) -> u64 = "owl_letters_math"
+    fn ink(font: u32, letter: u32, mut to: [f32]) -> u32 = "owl_letters_ink"
+    fn grow(font: u32, letter: u32, want: f32, points: f32, mut to: [u32]) -> u64 = "owl_letters_grow"
     fn sign(font: u32, letter: u32, size: f32, mut to: [f32]) -> u32 = "owl_letters_sign"
     fn paint(font: u32, letter: u32, size: f32, w: u32, h: u32, mut to: [u32]) -> u32 = "owl_letters_paint"
     fn steps(font: u32, letter: u32, mut to: [f32]) -> u64 = "owl_letters_steps"
@@ -189,7 +192,7 @@ const FAMILIES: [Known; 108] = [
     Known { names: "kefa iii", files: "Supplemental/KefaIII.ttf" }
     Known { names: "khmer sangam mn", files: "Supplemental/Khmer Sangam MN.ttf" }
     Known { names: "noto sans armenian", files: "NotoSansArmenian.ttc" }
-    Known { names: "stix two math", files: "Supplemental/STIXTwoMath.otf" }
+    Known { names: "stix two math,math", files: "Supplemental/STIXTwoMath.otf" }
     Known { names: ".sf arabic", files: "SFArabic.ttf" }
     Known { names: "iowan old style", files: "Supplemental/Iowan Old Style.ttc" }
     Known { names: "charter", files: "Supplemental/Charter.ttc" }
@@ -292,7 +295,7 @@ const FOLDER: str = "/System/Library/Fonts/"
 /// `-*` stands for the four usual faces. After `;` comes what is taken when nothing before it is installed.
 priv struct There { family: u32, names: str, files: str }
 
-const LINUX: [There; 60] = [
+const LINUX: [There; 61] = [
     There { family: 0, names: "times,times new roman,liberation serif,serif,-webkit-standard", files: "LiberationSerif-*;DejaVuSerif.ttf|DejaVuSerif-Bold.ttf" }
     There { family: 1, names: "helvetica,arial,liberation sans,sans-serif", files: "LiberationSans-*;DejaVuSans.ttf|DejaVuSans-Bold.ttf" }
     There { family: 4, names: "courier,courier new,liberation mono", files: "LiberationMono-*;DejaVuSansMono.ttf|DejaVuSansMono-Bold.ttf" }
@@ -347,6 +350,7 @@ const LINUX: [There; 60] = [
     There { family: 51, names: "noto sans khmer", files: "NotoSansKhmer-Regular.ttf|NotoSansKhmer-Bold.ttf" }
     There { family: 52, names: "noto sans armenian", files: "NotoSansArmenian-Regular.ttf|NotoSansArmenian-Bold.ttf" }
     There { family: 48, names: "noto serif tibetan", files: "NotoSerifTibetan-Regular.ttf|NotoSerifTibetan-Bold.ttf" }
+    There { family: 310, names: "dejavu math tex gyre,math", files: "DejaVuMathTeXGyre.ttf;NotoSansMath-Regular.ttf" }
     There { family: 53, names: "noto sans math", files: "NotoSansMath-Regular.ttf" }
     There { family: 106, names: "noto serif devanagari", files: "NotoSerifDevanagari-Regular.ttf|NotoSerifDevanagari-Bold.ttf;NotoSansDevanagari-Regular.ttf" }
     There { family: 107, names: "noto nastaliq urdu", files: "NotoNastaliqUrdu-Regular.ttf|NotoNastaliqUrdu-Bold.ttf;NotoSansArabic-Regular.ttf" }
@@ -540,8 +544,10 @@ fn Fonts.family(mut f: Fonts, n: u32) -> (u32, u32) needs { Letters } {
 /// How badly a face fits: slant first, then the distance of the weights as CSS orders them.
 fn misfit(want: f32, slanted: bool, weight: f32, italic: bool) -> f32 {
     let far = std.f32.abs(want - weight)
+    // From 400 to 500: first up to 500, then the lighter ones, then the bolder ones.
     let wrong_way = if want < 400.0 { weight > want } else if want > 500.0 { weight < want } else { weight < want || weight > 500.0 }
-    (if italic != slanted { 10000.0 } else { 0.0 }) + (if wrong_way && far > 0.0 { 1000.0 } else { 0.0 }) + far
+    let last = want >= 400.0 && want <= 500.0 && weight > 500.0
+    (if italic != slanted { 10000.0 } else { 0.0 }) + (if last { 2000.0 } else if wrong_way && far > 0.0 { 1000.0 } else { 0.0 }) + far
 }
 
 fn Fonts.best(mut f: Fonts, family: u32, weight: f32, italic: bool) -> u32 needs { Letters } {
@@ -868,7 +874,10 @@ pub fn Fonts.word(mut f: Fonts, h: How, text: [u8]) -> u32 needs { Letters } {
     if f.tells { f.told.push_bytes(text) }
     for i in 0u64..count {
         f.glyphs.push(Glyph { id: f.room[i * 5], at: f.room[i * 5 + 1], x: w.w, dx: std.f32.from_bits(f.room[i * 5 + 3]) * scale, y: std.f32.from_bits(f.room[i * 5 + 4]) * scale })
-        w.w += std.f32.from_bits(f.room[i * 5 + 2]) * scale
+        let wide = std.f32.from_bits(f.room[i * 5 + 2])
+        // The pictures of the emoji font on Linux are 136 dots wide at a size of 109, and that counts there, not its 2550 of 2048 units.
+        if f.system == 2 && x.colors == 1 && std.f32.abs(wide - 2550.0 / 2048.0) < 0.0003 { wide = 136.0 / 109.0 }
+        w.w += wide * scale
     }
     if face == 0 { w.w = text.len.to_f32() * 0.5 }
     if x.blank && count > 0 {
@@ -1000,4 +1009,18 @@ pub fn Fonts.fits(f: Fonts, word: u32, room: f32, back: bool) -> u64 {
         if far <= room && g.at.to_u64() > best { best = g.at.to_u64() }
     }
     best
+}
+
+fn nearest(want: f32) -> f32 {
+    let (best, least) = (0.0f32, 1.0e9f32)
+    for x in [100.0f32, 300.0, 400.0, 600.0] { let m = misfit(want, false, x, false); if m < least { best = x; least = m } }
+    best
+}
+
+test "which weight stands in for one that is missing" {
+    assert nearest(500.0) == 400.0
+    assert nearest(450.0) == 400.0
+    assert nearest(350.0) == 300.0
+    assert nearest(700.0) == 600.0
+    assert misfit(400.0, false, 500.0, false) < misfit(400.0, false, 300.0, false)
 }

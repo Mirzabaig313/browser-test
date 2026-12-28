@@ -6,6 +6,7 @@
 //! The caller never gets a pointer. A font has a number, and a wrong or old number finds nothing.
 //! Memory of the caller is read or written only while a function runs.
 
+mod math;
 mod parts;
 mod pictures;
 
@@ -18,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use read_fonts::model::glyph::bitmap::{Origin, Pixels};
 use read_fonts::model::glyph::color::{Brush, Color, ColorStop, CompositeMode, Extend, PaintSink};
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
-use read_fonts::model::{Blob, Font};
+use read_fonts::model::{Blob, Font, Source};
 use read_fonts::types::{BoundingBox, GlyphId, Matrix, Tag};
 use read_fonts::{FontRef, TableProvider};
 
@@ -31,6 +32,8 @@ const MOST_KEPT: usize = 64;
 
 struct Open {
     font: Font,
+    /// Which font of its file it is.
+    index: u32,
     facts: [f32; FACTS],
     has_weight: bool,
     has_size: bool,
@@ -195,7 +198,7 @@ fn put(shelf: &mut Shelf, data: &[u8], blob: Blob, index: u32) -> Option<u32> {
     // Text asks for the ordinary width, which need not be the one that the file begins with.
     let own: Vec<(Tag, f32)> = font.axes().iter().filter(|a| a.tag() == Tag::new(b"wdth") && a.default_value() != 100.0).map(|a| (a.tag(), 100f32.min(a.max_value()).max(a.min_value()))).collect();
     shelf.last += 1;
-    shelf.open.insert(shelf.last, Open { font, facts, has_weight, has_size, own, at: HashMap::new() });
+    shelf.open.insert(shelf.last, Open { font, index, facts, has_weight, has_size, own, at: HashMap::new() });
     Some(shelf.last)
 }
 
@@ -258,7 +261,7 @@ const USED: [(&str, &str); 8] = [
         "Regular.ttf Bold.ttf",
         "NotoSansMono- NotoSansArabic- NotoSansHebrew- NotoSansThai- NotoSansDevanagari- NotoSansBengali- NotoSansGurmukhi- NotoSansGujarati- NotoSansOriya- NotoSansTamil- NotoSansTelugu- NotoSansKannada- NotoSansMalayalam- NotoSansSinhala- NotoSansLao- NotoSansMyanmar- NotoSansEthiopic- NotoSansKhmer- NotoSansArmenian- NotoSerifTibetan- NotoSerifDevanagari- NotoNastaliqUrdu- NotoSansSymbols-",
     ),
-    ("Regular.ttf .ttf", "NotoSansMath- NotoSansSymbols2- NotoColorEmoji"),
+    ("Regular.ttf .ttf", "NotoSansMath- NotoSansSymbols2- NotoColorEmoji DejaVuMathTeXGyre"),
 ];
 
 fn is_used(name: &str) -> bool {
@@ -390,7 +393,7 @@ pub unsafe extern "C" fn owl_letters_vary(font: u32, axes: *const u32, len: usiz
         }
         let mut own = own;
         own.extend(old.own.iter().filter(|o| axes.chunks_exact(2).all(|p| Tag::from_be_bytes(p[0].to_be_bytes()) != o.0)));
-        let new = Open { font: old.font.clone(), facts: old.facts, has_weight: old.has_weight, has_size: old.has_size, own, at: HashMap::new() };
+        let new = Open { font: old.font.clone(), index: old.index, facts: old.facts, has_weight: old.has_weight, has_size: old.has_size, own, at: HashMap::new() };
         shelf.last += 1;
         shelf.open.insert(shelf.last, new);
         Some(shelf.last)
@@ -580,6 +583,61 @@ pub unsafe extern "C" fn owl_letters_outline(font: u32, weight: f32, size: f32, 
         let mut pen = Pen { to, n: 0, k: 1.0 / f32::from(font.units_per_em().max(1)) };
         font.outline_glyphs().get(GlyphId::new(letter))?.draw(&DrawOptions::new(), DrawMemory::default(), &mut pen).ok()?;
         Some(pen.n)
+    })
+}
+
+/// The table of a font for formulas.
+fn for_math(f: &Open) -> Option<&[u8]> {
+    let Source::Blob(data) = f.font.source() else { return None };
+    math::table(&FontRef::from_index(data, f.index).ok()?)
+}
+
+/// Writes what a font says about formulas, see `math::facts`. Gives how many numbers it wrote; 0: it is no font for formulas.
+///
+/// # Safety
+/// `at` must be null or point to room for `len` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_letters_math(font: u32, at: *mut f32, len: usize) -> usize {
+    // SAFETY: as the caller promises.
+    let Some(to) = (unsafe { room(at, len) }) else { return 0 };
+    with(0, |shelf| {
+        let f = shelf.open.get(&font)?;
+        math::facts(&f.font, for_math(f)?, to)
+    })
+}
+
+/// Writes the box around a letter in parts of the size, y upwards: left, foot, right, top. 1: it shows something.
+///
+/// # Safety
+/// `at` must be null or point to room for `len` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_letters_ink(font: u32, letter: u32, at: *mut f32, len: usize) -> u32 {
+    // SAFETY: as the caller promises.
+    let Some(to) = (unsafe { room(at, len) }) else { return 0 };
+    with(0, |shelf| {
+        let b = math::ink(&shelf.open.get(&font)?.font, letter)?;
+        to.get_mut(..4)?.copy_from_slice(&[b.x0, b.y0, b.x1, b.y1]);
+        Some(1)
+    })
+}
+
+/// A sign that is at least `want` parts of the size tall, for a size of `points`. Writes how tall it is, how wide the widest form of it, and how wide this one, then
+/// for each piece which letter it is and how high its base line lies above the foot. Gives how many pieces; 0: it does not grow.
+///
+/// # Safety
+/// `at` must be null or point to room for `len` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owl_letters_grow(font: u32, letter: u32, want: f32, points: f32, at: *mut u32, len: usize) -> usize {
+    // SAFETY: as the caller promises.
+    let Some(to) = (unsafe { room(at, len) }) else { return 0 };
+    with(0, |shelf| {
+        let f = shelf.open.get(&font)?;
+        let em = f32::from(f.font.units_per_em().max(1));
+        let widths = f.font.glyph_metrics();
+        let (head, rest) = to.split_at_mut_checked(3)?;
+        let (count, tall, widest, wide) = math::grow(&f.font, for_math(f)?, |g| widths.h_advance(GlyphId::new(g)) / em, letter, want, points.clamp(0.1, 10000.0), rest)?;
+        head.copy_from_slice(&[tall.to_bits(), widest.to_bits(), wide.to_bits()]);
+        Some(count)
     })
 }
 

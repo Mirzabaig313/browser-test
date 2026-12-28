@@ -1,0 +1,74 @@
+Notices for what this folder takes from others
+==============================================
+
+1. signs.blood: the operator dictionary of MathML Core
+------------------------------------------------------
+
+The table of signs is made from the operator dictionary in the document below. It was brought into another form: ranges of letters with one kind each.
+
+This software or document includes material copied from or derived from MathML Core, https://www.w3.org/TR/2025/CR-mathml-core-20250624/.
+Copyright (c) 2025 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
+
+W3C Software and Document License:
+
+By obtaining and/or copying this work, you (the licensee) agree that you have read, understood, and will comply with the following terms and
+conditions.
+
+Permission to copy, modify, and distribute this work, with or without modification, for any purpose and without fee or royalty is hereby granted,
+provided that you include the following on ALL copies of the work or portions thereof, including modifications:
+
+- The full text of this NOTICE in a location viewable to users of the redistributed or derivative work.
+- Any pre-existing intellectual property disclaimers, notices, or terms and conditions. If none exist, the W3C software and document short notice
+  should be included.
+- Notice of any changes or modifications, through a copyright statement on the new code or document such as "This software or document includes
+  material copied from or derived from [title and URI of the W3C document]. Copyright (c) [$year-of-document] World Wide Web Consortium.
+  https://www.w3.org/copyright/software-license-2023/"
+
+THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO,
+WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY
+PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising or publicity pertaining to the work without specific, written prior
+permission. Title to copyright in this work will at all times remain with copyright holders.
+
+2. letters, on Linux only: where words part
+-------------------------------------------
+
+The rules are not in this folder. They come with the crate `hypher` 0.1.8 (MIT or Apache 2.0, https://github.com/typst/hypher), which takes them from the
+package hyph-utf8 (https://www.hyphenation.org/tex). A program that is built for Linux holds these eight:
+
+English (en-us): Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+    Copying and distribution of this file, with or without modification, are permitted in any medium without royalty provided the copyright notice
+    and this notice are preserved.
+German (de-1996): Copyright (c) 2013-2024 Stephan Hennig, Werner Lemberg, Günter Milde, Sander van Geloven, Georg Pfeiffer, Gisbert W. Selke,
+    Tobias Wendorf, Keno Wehr. MIT licence
+French (fr): Copyright (C) 1994-2002 Daniel Flipo, Bernard Gaulle, 2016 Arthur Reutenauer. MIT licence
+Spanish (es): Copyright (C) 1993, 1997 Javier Bezos, 2001-2019 Javier Bezos, CervanTeX. MIT licence
+Italian (it): Copyright (C) 2008-2011 Claudio Beccari. LPPL 1.3 or MIT licence; taken here under the MIT licence
+Danish (da): Copyright (C) 1994 Frank Jensen. LPPL 1.3 or MIT licence; taken here under the MIT licence
+Dutch (nl): Copyright (C) 1996 Piet Tutelaers. MIT licence
+Ukrainian (uk): Copyright (C) 1998-2001 Maksym Polyakov. MIT licence or LPPL; taken here under the MIT licence
+
+MIT licence:
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

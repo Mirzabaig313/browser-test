@@ -12,6 +12,8 @@ PlayCanvas. What needs a camera, a microphone or a headset is left out by its na
 * Both get a window of 1280 x 800, light colours, the same clock (100 ms for each picture, up to 5 s) and the same chance numbers (`first.js`).
 * **Passed**: it opens, the scene is there, no limit of the engine stopped it, and at most 3 % of the points differ by more than 16 of 255, or the rest is proven to be movement. The 3 % were set after the first look.
   Whether the scene is there is judged by eye on the sheets.
+* **"Shows Chrome's scene", by eye**: the same things are there, in the same shape, place, colour, light and shadow, and nothing is missing or added. Not counted: how far a movement has gone, noise, and texts and panels of the page
+  around the canvas. Black, a missing thing or an ended page is a failure, whatever the cause. Keep `ours/` and `chrome/` of a run whose number is told to somebody.
 * Chrome needs a graphics card too: look at `card` in its results. Without one the comparison says little.
 * Numbers of different machines do not belong beside each other.
 * `--pictures 90` stops both after the same number of pictures: what then still differs is not movement. It counts from the first picture that draws.

@@ -10,7 +10,9 @@ fn page(sheet: str, parts: [(u32, str, str, str)]) -> looks.lay.Page {
     let _ = t.put(html, body, 0)
     let last: Vec<u32> = [body]
     for x in parts {
-        let n = t.element(.Html, x.1)
+        let is_math = x.1.starts_with("m-")
+        let n = if is_math { t.element(.Math, std.text.from_utf8_lossy(std.bytes.of_str(x.1).view_of()[2..x.1.len])) } else { t.element(.Html, x.1) }
+        if is_math && x.2 == "block" { t.set_attr(n, "display", x.2) }
         if x.2.len > 0 { t.set_attr(n, "class", x.2) }
         // Lists stand open here and show three options.
         if x.1 == "select" { t.set_attr(n, "size", "3") }
@@ -200,6 +202,24 @@ test "an element at the upper edge of its line takes along what is in it" {
     }
 }
 
+test "a word parts between and inside of elements" {
+    provide { looks.letters.Letters } {
+        let p = page("p{font-size:10px;line-height:10px;width:30px;margin:0;hyphens:auto}", [(0, "p", "", "highway"), (0, "p", "", ""), (1, "i", "", "high"), (1, "u", "", "way"), (0, "p", "", ""), (1, "u", "", "highwa"), (1, "u", "", "y"), (0, "p", "", ""), (1, "u", "", "hi"), (1, "u", "", "ghway")])
+        p.t.set_attr(p.t.node(looks.tree.PAGE).first, "lang", "en")
+        let high = place(mut p, 0)
+        assert high == "0 0 30 20"
+        assert place(mut p, 4) == "0 40 30 20"
+        assert place(mut p, 7) == "0 60 30 20"
+    }
+}
+
+test "the middle of an element is that of what stands in it" {
+    provide { looks.letters.Letters } {
+        let p = page("div{position:absolute;top:0;left:0;line-height:40px;font-size:10px}b{display:inline-block;width:10px;height:20px}span{line-height:0;vertical-align:middle}b{vertical-align:baseline}.m{vertical-align:middle}", [(0, "div", "", ""), (1, "span", "", ""), (2, "b", "", ""), (0, "div", "", ""), (1, "b", "m", "")])
+        assert place(mut p, 2) == place(mut p, 4)
+    }
+}
+
 test "a list that stands open is as tall as its rows" {
     provide { looks.letters.Letters } {
         let p = page("select{font-size:10px;width:80px}div{line-height:20px;font-size:10px}", [(0, "div", "", ""), (1, "select", "", ""), (2, "option", "", "a"), (2, "option", "", "b")])
@@ -293,6 +313,43 @@ test "random pages are laid out, changed and drawn" {
             let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
             p.f.close()
         }
+    }
+}
+
+/// A field of 60 by 20 points in a page of its own, as it is drawn.
+fn field_points(sheet: str, move tag: str, said: [(str, str)]) -> Vec<u32> needs { looks.letters.Letters } {
+    let p = page(sheet, [(0, tag, "a", "")])
+    let n = p.t.node(p.t.node(p.t.node(1).first).last).first
+    for x in said { p.set_attr(n, x.0, x.1) }
+    p.refresh()
+    let l = looks.lay.Draw {}
+    p.draw(mut l, 60, 20, 0.0, 0.0)
+    let points: Vec<u32> = Vec.filled(1200, 0)
+    let b = looks.band.Brush {}
+    let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+    points
+}
+
+test "a slider that a page dresses shows its handle, and fields take `accent-color`" {
+    provide { looks.letters.Letters } {
+        let none: Vec<(str, str)> = []
+        let bar = "@scope (body){:scope{--in:#1e1e24;--edge:#00aaff}.a{box-sizing:border-box;display:block;margin:2px 0 0;-webkit-appearance:none;appearance:none;width:60px;height:16px;background:#2a2a33;border:1px solid #4a4a5a;padding:8px 0 0}.a::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;box-sizing:border-box;background:var(--in);border:1px solid var(--edge);margin-top:-8px}}"
+        let points = field_points(bar, "input", [("type", "range"), ("min", "0"), ("max", "4"), ("value", "4")][..])
+        let same = field_points(".a{width:60px;height:20px;background:#1e1e24}", "div", none.view_of())
+        let edge = field_points(".a{width:60px;height:20px;background:#00aaff}", "div", none.view_of())
+        let back = field_points(".a{width:60px;height:20px;background:#2a2a33}", "div", none.view_of())
+        // The handle stands at the right end, 18 points wide, inside of the frame.
+        assert points[10 * 60 + 50] == same[0]
+        assert points[10 * 60 + 41] == edge[0]
+        assert points[10 * 60 + 58] == edge[0]
+        assert points[10 * 60 + 20] == back[0]
+        let red = field_points(".a{width:60px;height:20px;background:#f00}", "div", none.view_of())
+        let plain = field_points(".a{display:block;margin:0;width:60px;height:20px;accent-color:#f00}", "input", [("type", "range"), ("min", "0"), ("max", "4"), ("value", "2")][..])
+        assert plain[10 * 60 + 10] == red[0]
+        assert plain[10 * 60 + 30] == red[0]
+        assert plain[10 * 60 + 50] != red[0]
+        let color = field_points(".a{display:block;margin:0;width:60px;height:20px}", "input", [("type", "color"), ("value", "#ff0000")][..])
+        assert color[10 * 60 + 30] == red[0]
     }
 }
 
@@ -520,5 +577,186 @@ test "each name belongs to its property, and `flow-end` is another word for `fle
         assert place(mut p, 1) == "0 10 800 20"
         assert place(mut p, 2) == "0 40 800 60"
         assert place(mut p, 3) == "0 80 800 20"
+    }
+}
+
+test "`::first-line` changes the first line alone" {
+    provide { looks.letters.Letters } {
+        let parts: Vec<(u32, str, str, str)> = [(0, "p", "", "")]
+        for i in 0u64..12 { parts.push((1, "b", "", some_word(i))) }
+        let p = page("p{margin:0;width:200px;font:16px/20px Arial}b{font-weight:400}p::first-line{font-size:32px;line-height:40px}", parts.view_of())
+        let q = page("p{margin:0;width:200px;font:16px/20px Arial}b{font-weight:400}", parts.view_of())
+        // The large words take the first line for themselves, those after it are as wide as ever.
+        for i in [6u64, 9] {
+            let n = p.t.node(p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first).first
+            for _ in 1u64..i { n = p.t.node(n).next }
+            let (a, b) = (spot_of(mut p, n), spot_of(mut q, n))
+            // The space at the end of a line has no width, and the lines are not the same ones.
+            assert std.f32.abs(a.w() - b.w()) < 4.5 && std.f32.abs(a.h() - b.h()) < 0.01
+        }
+        let lines = 0u32
+        for i in 1u64..13 { if place(mut p, i).starts_with("0 ") { lines += 1 } }
+        assert lines >= 2
+        assert place(mut p, 0) == "0 0 200 ${40 + 20 * (lines - 1)}"
+        assert place(mut p, 0) == "0 0 200 ${40 + 20 * (lines - 1)}"
+    }
+}
+
+fn spot_of(mut p: looks.lay.Page, n: u32) -> looks.geom.Rect needs { looks.letters.Letters } { p.rect(n) ?? looks.geom.Rect.sized(0.0, 0.0, 0.0, 0.0) }
+
+test "formulas: raised numbers, fractions, and a change inside" {
+    provide { looks.letters.Letters } {
+        let p = page("", [(0, "m-math", "block", ""), (1, "m-msup", "", ""), (2, "m-mi", "", "x"), (2, "m-mn", "", "2"), (1, "m-mfrac", "", ""), (2, "m-mi", "", "a"), (2, "m-mi", "", "b")])
+        let n = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        let up = p.t.node(n).first
+        let base = p.t.node(up).first
+        let two = p.t.node(base).next
+        let over = p.t.node(p.t.node(up).next).first
+        let under = p.t.node(over).next
+        let (a, b, c, d) = (spot_of(mut p, base), spot_of(mut p, two), spot_of(mut p, over), spot_of(mut p, under))
+        assert b.x0 >= a.x1 - 0.01 && b.y0 < a.y0
+        assert c.x0 > b.x1 && c.y1 < d.y0
+        assert spot_of(mut p, n).w() == 800.0
+        assert std.f32.abs(a.x0 - (800.0 - d.x1)) < 6.0
+        let word = p.t.node(two).first
+        p.set_text(word, "222")
+        let wide = spot_of(mut p, two)
+        assert wide.w() > b.w() * 2.5
+        assert spot_of(mut p, over).x0 > c.x0
+    }
+}
+
+test "a formula in a line stands on its line" {
+    provide { looks.letters.Letters } {
+        let p = page("p{margin:0;font:16px/24px Arial}", [(0, "p", "", "word "), (1, "m-math", "", ""), (2, "m-mfrac", "", ""), (3, "m-mi", "", "a"), (3, "m-mi", "", "b")])
+        let up = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        let math = p.t.node(p.t.node(up).first).next
+        let over = p.t.node(p.t.node(math).first).first
+        let under = p.t.node(over).next
+        assert spot_of(mut p, over).y1 < spot_of(mut p, under).y0
+        assert spot_of(mut p, math).h() > 10.0
+    }
+}
+
+test "formulas in formulas without end, and with parts missing" {
+    provide { looks.letters.Letters } {
+        let parts: Vec<(u32, str, str, str)> = [(0, "m-math", "", "")]
+        for i in 0u32..300 { parts.push((i + 1, match i % 4 { 0 => "m-msqrt", 1 => "m-mrow", 2 => "m-mfrac", _ => "m-mtable" }, "", "(")) }
+        let p = page("", parts.view_of())
+        let n = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        assert p.rect(n).is_some()
+    }
+}
+
+test "a box beside the page is as wide as a picture of its height" {
+    provide { looks.letters.Letters } {
+        let p = page(".h{position:relative;width:400px;height:90px}.a{position:absolute;height:100%;left:0;top:0}.i{height:100%}img{display:block;height:100%;aspect-ratio:2}", [(0, "div", "h", ""), (1, "div", "a", ""), (2, "div", "i", ""), (3, "img", "", "")])
+        assert place(mut p, 1) == "0 0 180 90"
+    }
+}
+
+test "space between letters in percent hangs on the letters of each element" {
+    provide { looks.letters.Letters } {
+        let p = page("p{font-size:40px;letter-spacing:50%}u,s{display:inline-block;font-size:10px}s{letter-spacing:5px}", [(0, "p", "", ""), (1, "u", "", "ab"), (1, "s", "", "ab")])
+        let n = p.t.node(p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first).first
+        assert std.f32.abs(spot_of(mut p, n).w() - spot_of(mut p, p.t.node(n).next).w()) < 0.01
+    }
+}
+
+test "frames on two sides at once" {
+    provide { looks.letters.Letters } {
+        let p = page("@property --s{syntax:'*';inherits:false;initial-value:solid}div{width:100px}.x{border-inline-style:var(--s);border-inline-width:1px 3px}.y{border-block-style:solid;border-block-width:5px;border-block-color:red}", [(0, "div", "x", ""), (1, "b", "", ""), (0, "div", "y", "")])
+        assert place(mut p, 0) == "0 0 104 0"
+        assert place(mut p, 2) == "0 0 100 10"
+    }
+}
+
+test "letters can be filled with another colour than `color`" {
+    provide { looks.letters.Letters } {
+        // Last without the other colour: a computer without fonts draws nothing at all.
+        let seen: [u64; 3] = [0, 0, 0]
+        for c in 0u64..3 {
+            let p = page(if c == 0 { "a{color:red;-webkit-text-fill-color:transparent}" } else if c == 2 { "a{color:red}" } else { "a{color:transparent;-webkit-text-fill-color:red}" }, [(0, "a", "", "xx")])
+            let l = looks.lay.Draw {}
+            p.draw(mut l, 60, 20, 0.0, 0.0)
+            let points: Vec<u32> = Vec.filled(1200, 0)
+            let b = looks.band.Brush {}
+            let _ = b.draw(mut l.l, mut points.view_of_mut(), looks.pixels.Color { r: 255, g: 255, b: 255 })
+            let other = 0u64
+            for x in points { if x != points[1199] { other += 1 } }
+            seen[c] = other
+        }
+        assert seen[0] == 0 && seen[1] == seen[2]
+    }
+}
+
+test "a row of a grid is not widened by what may be as narrow as it likes" {
+    provide { looks.letters.Letters } {
+        let p = page("div{display:grid;width:100px;grid-template-columns:1fr auto}b{width:100%;min-width:0}i{display:block;width:300px}u{width:20px}", [(0, "div", "", ""), (1, "b", "", ""), (2, "i", "", ""), (1, "u", "", "")])
+        assert place(mut p, 1) == "0 0 80 0"
+    }
+}
+
+test "what became smaller is not scrolled further than it goes" {
+    provide { looks.letters.Letters } {
+        let p = page("div{width:100px;height:50px;overflow:hidden}b{display:block;width:300px;height:10px}", [(0, "div", "", ""), (1, "b", "", "")])
+        let n = p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first
+        let b = p.t.node(n).first
+        assert p.set_scroll(n, 150.0, 0.0).0 == 150.0
+        p.set_attr(b, "style", "width:120px")
+        assert spot_of(mut p, b).x0 == -20.0
+    }
+}
+
+test "a panel that opens later is as high as its rows" {
+    provide { looks.letters.Letters } {
+        let p = page(".s{position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden}.p{position:absolute;top:60px;right:15px;width:350px;max-height:calc(100vh - 100px);overflow-y:auto;overflow-x:hidden;display:none}.v{display:block}.w{max-height:calc(100vh - 120px);overflow-y:auto;overflow-x:hidden;width:max-content;min-width:100%;display:flex;flex-direction:column;min-height:100%}.r{display:grid;grid-template-columns:1fr auto;min-height:21px;margin:2px 0}", [(0, "div", "s", ""), (1, "div", "p", ""), (2, "div", "", ""), (3, "div", "w", ""), (4, "div", "", ""), (5, "div", "r", ""), (5, "div", "r", "")])
+        let panel = p.t.node(p.t.node(p.t.node(p.t.node(looks.tree.PAGE).first).first).first).first
+        p.refresh()
+        p.set_attr(panel, "class", "p v")
+        assert spot_of(mut p, panel).h() == 48.0
+        let list = p.t.node(p.t.node(p.t.node(panel).first).first).first
+        p.set_attr(p.t.node(list).first, "style", "min-height:30px")
+        assert spot_of(mut p, panel).h() == 57.0
+    }
+}
+
+test "a hidden legend stands where a child of the row would" {
+    provide { looks.letters.Letters } {
+        let p = page("fieldset{display:flex;align-items:center;height:42px;margin:0;padding:0;border:0}legend{position:absolute;width:2px;height:2px;padding:0}", [(0, "fieldset", "", ""), (1, "legend", "", "")])
+        assert place(mut p, 1) == "0 20 2 2"
+    }
+}
+
+test "`fit-content` can be as narrow as its longest word" {
+    provide { looks.letters.Letters } {
+        let p = page(".g{display:grid;grid-template-columns:1fr 1fr;width:200px}.a{width:fit-content}.i{display:inline-block;width:90px;height:10px}.g{font-size:0}", [(0, "div", "g", ""), (1, "div", "", ""), (2, "div", "a", ""), (3, "b", "i", ""), (3, "b", "i", ""), (1, "div", "", "")])
+        assert place(mut p, 1) == "0 0 100 20"
+        assert place(mut p, 5) == "100 0 100 20"
+    }
+}
+
+test "a box that goes below floating ones, but stands there already by its margins" {
+    provide { looks.letters.Letters } {
+        let p = page(".f{float:right;width:50px;height:20px}.n{height:20px}.h{height:1px;margin:24px 0}.c{clear:both;margin:-45px 0 24px;height:42px}.a{height:18px}", [(0, "div", "", ""), (1, "div", "n", ""), (2, "div", "f", ""), (1, "div", "h", ""), (0, "div", "", ""), (1, "div", "c", ""), (1, "div", "a", "")])
+        assert place(mut p, 4) == "0 24 800 84"
+        assert place(mut p, 5) == "0 24 800 42"
+        assert place(mut p, 6) == "0 90 800 18"
+    }
+}
+
+test "`min-height: 0` lets a row of `fr` be lower than what stands in it" {
+    provide { looks.letters.Letters } {
+        let p = page(".o{display:flex;flex-direction:column;height:300px}.g{display:grid;grid-template-columns:50px 1fr;grid-template-rows:auto 1fr;min-height:0;flex:1}.s{grid-area:1/1/3/2}.p{grid-area:2/2;min-height:0}.t{height:900px}", [(0, "div", "o", ""), (1, "div", "g", ""), (2, "div", "s", ""), (3, "div", "t", ""), (2, "div", "p", ""), (3, "div", "t", "")])
+        assert place(mut p, 2) == "0 0 50 300"
+        assert place(mut p, 4) == "50 0 750 300"
+    }
+}
+
+test "the side of a picture that follows from the other one is cut to 64ths" {
+    provide { looks.letters.Letters } {
+        let p = page("svg{display:block;width:200px;aspect-ratio:3/2}", [(0, "svg", "", ""), (0, "svg", "", ""), (0, "svg", "", ""), (0, "div", "", "")])
+        // Three times 133.328, not a third of 400.
+        assert place(mut p, 3) == "0 399 800 0"
     }
 }

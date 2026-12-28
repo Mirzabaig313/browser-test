@@ -249,6 +249,7 @@ fn Page.width_of(mut p: Page, t: looks.css.Text, text: [u8]) -> f32 needs { look
 /// Makes the lines of the box `b` from what was gathered.
 fn Page.finish(mut p: Page, b: u32, block: u32, mut r: Run) needs { looks.letters.Letters } {
     let t = p.text_of(block)
+    p.keeps_words = p.s.looks[block.to_u64()].line != 0
     for x in r.texts { p.text_at.insert(x.0, TextAt { box: b, from: x.1, space: x.2 }) }
     // A space at the very end is not shown.
     if r.space && r.text.len() > 0 && r.text[r.text.len() - 1] == ' ' {
@@ -400,6 +401,7 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
             at += 1
             continue
         }
+        let from_edge = at == x.a.to_u64()
         // Pieces end where a line may break, beside spaces, and where the direction turns.
         let to = at + 1
         // A space that holds together gets the room between words too.
@@ -425,6 +427,8 @@ fn Page.add_text(mut p: Page, text: [u8], x: Item, between: bool, marks: Vec<boo
         let piece = if turned.len() > 0 { turned.view_of() } else { piece }
         p.f.split(p.t.atoms, t, piece, mut splits)
         let single = t.break_all || t.line_mode == 4
+        // A short piece at the edge of an element may be a part of a longer word.
+        p.at_edge = from_edge || to == end
         let from: u64 = 0
         for i in 0u64..splits.len() {
             let (stop, face) = (splits[i].0.to_u64(), splits[i].1)
@@ -479,51 +483,97 @@ fn Page.tongue_of(p: Page, b: u32) -> [u8] {
     p.t.letters(0)
 }
 
-/// Is nothing to see behind the word `i`? Such a word only parts if it does not fit alone.
+/// Is nothing to see behind the word `i`? On macOS such a word only parts if it does not fit alone.
 fn Page.is_last_word(p: Page, i: u64, end: u64) -> bool {
     for k in i + 1..end { let c = p.toks[k]; if !c.idle && c.kind != CLOSES && c.kind != BLANK { return false } }
     true
 }
 
-/// Parts the word `i` so that its beginning and a hyphen fit into `room`. Its end becomes a piece of its own.
-fn Page.part_word(mut p: Page, i: u64, tongue: [u8], room: f32) -> bool needs { looks.letters.Letters } {
-    let c = p.toks[i]
-    let Some((at, len)) = p.whole_words.lookup(c.a) else { return false }
-    if room <= 0.0 { return false }
+/// Parts the word that `i` belongs to, on the line that begins at `from`. `room` is left where the piece `i` begins. Gives where the next line begins, 0: it does not part.
+fn Page.part_word(mut p: Page, i: u64, from: u64, end: u64, tongue: [u8], room: f32) -> u64 needs { looks.letters.Letters } {
+    if !p.whole_words.contains(p.toks[i].a) { return 0 }
+    // A word may be spread over several elements: these are its pieces up to this one, with the room that is left where each begins.
+    let (all, k, left): (Vec<(u64, f32)>, u64, f32) = ([(i, room)], i, room)
+    while k > from && all.len() < 32 {
+        k -= 1
+        let c = p.toks[k]
+        if c.idle || (c.kind == OPENS || c.kind == CLOSES) && p.edge(c.look, 0.0, c.kind == OPENS) == 0.0 { continue }
+        if c.kind != WORD || c.breaks || c.soft || !p.whole_words.contains(c.a) { break }
+        left += c.w
+        all.push((k, left))
+    }
+    let word: Vec<u8> = []
+    let at = all.len()
+    let starts: Vec<u64> = []
+    while at > 0 { at -= 1; starts.push(word.len()); p.word_of(p.toks[all[at].0].a, mut word) }
+    // What follows belongs to it as well, but it is cut before that.
+    let stop = word.len()
+    k = i + 1
+    while k < end && k < i + 100 && !p.toks[k - 1].breaks {
+        let c = p.toks[k]
+        k += 1
+        if c.idle || (c.kind == OPENS || c.kind == CLOSES) && p.edge(c.look, 0.0, c.kind == OPENS) == 0.0 { continue }
+        if c.kind != WORD || c.soft || !p.whole_words.contains(c.a) { break }
+        p.word_of(c.a, mut word)
+    }
     let places: [u32; 32] = [0; 32]
-    let word = p.whole_text[at.to_u64()..(at + len).to_u64()].to_vec()
     let n = looks.letters.Letters.parts(tongue, word.view_of(), mut places)
-    if n == 0 { return false }
+    for x in 0u64..n {
+        let cut = places[x].to_u64()
+        if cut > stop { continue }
+        let z = 0u64
+        while z + 1 < starts.len() && starts[z + 1] < cut { z += 1 }
+        let one = all[all.len() - 1 - z]
+        let next = p.part_at(one.0, cut - starts[z], one.1)
+        if next != 0 { return next }
+    }
+    0
+}
+
+/// The letters of a word that may part.
+fn Page.word_of(p: Page, a: u32, mut to: Vec<u8>) { if p.whole_words.lookup(a) is .Some(x) { to.push_bytes(p.whole_text[x.0.to_u64()..(x.0 + x.1).to_u64()]) } }
+
+/// Parts the piece `i` behind `cut` bytes if that and a hyphen fit into `room`. Its end becomes a piece of its own.
+fn Page.part_at(mut p: Page, i: u64, cut: u64, room: f32) -> u64 needs { looks.letters.Letters } {
+    let c = p.toks[i]
+    let Some((at, len)) = p.whole_words.lookup(c.a) else { return 0 }
+    if room <= 0.0 || !c.parts { return 0 }
+    let word = p.whole_text[at.to_u64()..(at + len).to_u64()].to_vec()
     let t = p.text_of(c.look)
-    let face = p.f.all[c.a.to_u64()].face
-    let h = p.f.how(p.t.atoms, t, face, false)
+    let h = p.f.how(p.t.atoms, t, p.f.all[c.a.to_u64()].face, false)
     let was = p.toks.len()
     p.add_hyphen(c.look, t, 0)
     let line = p.toks[was]
     p.toks.truncate(was)
-    for k in 0u64..n {
-        let cut = places[k].to_u64()
-        let a = p.f.word(h, word[0..cut])
-        let w = p.f.all[a.to_u64()].w * t.size + t.letter * p.f.all[a.to_u64()].len.to_f32()
-        if w + line.w > room + 0.02 { continue }
-        let z = p.f.word(h, word[cut..word.len()])
-        p.parted.insert(i.to_u32(), c)
-        p.toks[i].a = a
-        p.toks[i].w = w
-        p.toks[i].parts = false
-        p.toks[i].breaks = false
-        p.toks[i].shuts = 0
-        p.toks[i + 1] = line
-        let end = c
-        end.a = z
-        end.w = std.f32.max(c.w - w, 0.0)
-        // A long word may part again.
-        end.parts = i + 4 < p.toks.len() && p.toks[i + 3].idle && p.toks[i + 4].idle && cut + 5 <= word.len()
-        if end.parts && !p.whole_words.contains(z) { p.whole_words.insert(z, (at + cut.to_u32(), len - cut.to_u32())) }
-        p.toks[i + 2] = end
-        return true
+    if cut >= word.len() {
+        // Between two elements: the hyphen takes the last place that is kept for this piece.
+        if c.w + line.w > room + 0.02 { return 0 }
+        let m = i + 1
+        while m + 1 < p.toks.len() && p.toks[m + 1].idle { m += 1 }
+        if m >= p.toks.len() || !p.toks[m].idle { return 0 }
+        p.parted.insert(m.to_u32(), p.toks[m])
+        p.toks[m] = line
+        return m + 1
     }
-    false
+    let a = p.f.word(h, word[0..cut])
+    let w = p.f.all[a.to_u64()].w * t.size + t.letter * p.f.all[a.to_u64()].len.to_f32()
+    if w + line.w > room + 0.02 { return 0 }
+    let z = p.f.word(h, word[cut..word.len()])
+    p.parted.insert(i.to_u32(), c)
+    p.toks[i].a = a
+    p.toks[i].w = w
+    p.toks[i].parts = false
+    p.toks[i].breaks = false
+    p.toks[i].shuts = 0
+    p.toks[i + 1] = line
+    let end = c
+    end.a = z
+    end.w = std.f32.max(c.w - w, 0.0)
+    // A long word may part again.
+    end.parts = i + 4 < p.toks.len() && p.toks[i + 3].idle && p.toks[i + 4].idle
+    if !p.whole_words.contains(z) { p.whole_words.insert(z, (at + cut.to_u32(), len - cut.to_u32())) }
+    p.toks[i + 2] = end
+    i + 2
 }
 
 /// Parts the words of a box of lines that are too wide for it into their letters.
@@ -612,8 +662,8 @@ fn Page.add_word(mut p: Page, text: [u8], look: u32, face: u32, t: looks.css.Tex
         p.tail = looks.words.letter_at(text, at).0
         p.tail_at = p.toks.len().to_u32()
     }
-    let parts = t.parted && t.wraps && level == 0 && text.len >= 5
-    if parts && !p.whole_words.contains(a) && p.whole_text.len() < 1 << 22 {
+    let parts = t.parted && t.wraps && level == 0 && (text.len >= 5 || p.at_edge)
+    if (parts || p.keeps_words) && !p.whole_words.contains(a) && p.whole_text.len() < 1 << 22 {
         p.whole_words.insert(a, (p.whole_text.len().to_u32(), text.len.to_u32()))
         p.whole_text.push_bytes(text)
     }
@@ -724,7 +774,8 @@ fn Page.measure(mut p: Page, b: u32) -> (f32, f32) needs { looks.letters.Letters
             }
             _ => {}
         }
-        if w != 0.0 && x.kind != CLOSES { hanging = 0.0 }
+        // Spaces before a box count, also when the box is empty.
+        if x.kind == ATOM || w != 0.0 && x.kind != CLOSES { hanging = 0.0 }
         line += w
         chunk += a
         if x.breaks { min = std.f32.max(min, chunk); chunk = 0.0 }
@@ -774,6 +825,20 @@ fn grow(mut up: f32, mut down: f32, mut groups: Vec<EdgeGroup>, group: u32, a: f
     groups[group.to_u64() - 1] = EdgeGroup { edge: g.edge, up: if g.some { std.f32.max(g.up, a) } else { a }, down: if g.some { std.f32.max(g.down, b) } else { b }, some: true }
 }
 
+/// How far the element that opens at `i` reaches above and below its own line on this line of text, with the boxes in it: its middle is that of all this.
+fn Page.reach(p: Page, i: u64, to: u64, sizes: Vec<AtomSize>, at: u64, q: Pen) -> (f32, f32) {
+    let (up, down, deep) = (q.up, q.down, 0u32)
+    for k in i + 1..to {
+        let c = p.toks[k]
+        if c.kind == OPENS { deep += 1 } else if c.kind == CLOSES { if deep == 0 { break }; deep -= 1 } else if c.kind == ATOM && deep == 0 && p.own_of(c.look).valign == 0 {
+            let a = sizes[k - at]
+            up = std.f32.max(up, a.line)
+            down = std.f32.max(down, a.h - a.line)
+        }
+    }
+    (up, down)
+}
+
 /// How far below the line of the block the line of the group lies.
 fn EdgeGroup.way(g: EdgeGroup, up: f32, down: f32) -> f32 { if g.edge == 3 { g.up - up } else { down - g.down } }
 
@@ -792,11 +857,12 @@ fn Page.lay_atom(mut p: Page, b: u32, whole: f32, whole_h: f32) -> AtomSize need
     let d = p.s.owns[o].display
     let cut = p.s.owns[o].over_y != looks.css.VISIBLE && p.s.owns[o].over_y != looks.css.CLIP && (d == looks.css.INLINE_BLOCK || d == looks.css.INLINE)
     let line = if d == looks.css.INLINE_BLOCK || d == looks.css.INLINE { if x.last_line != NO_LINE || x.kind == .Block { x.last_line } else { x.line } } else { x.line }
-    // Fields with several lines stand with their foot on the line, as all that scrolls.
-    if x.node != 0 && (p.t.tag(x.node) == looks.word.TEXTAREA || p.t.tag(x.node) == looks.word.SELECT && p.rows_of(x.node) > 0) { cut = true }
+    // A field with several lines stands with its foot on the line, as all that scrolls.
+    if x.node != 0 && p.t.tag(x.node) == looks.word.TEXTAREA { cut = true }
     // The field of a colour stands a little below the line.
     let line = if x.kind == .Mark && x.data == COLOR { x.h - 6.0 } else { line }
     let small = x.kind == .Mark && (x.data == TICK || x.data == DOT || x.data == SLIDER || x.data == HOLLOW || x.data == EMPTY && !p.s.owns[o].plain_look)
+    if x.kind == .Picture { let k = p.views[x.data.to_u64()].formula; if k != 0 { let e = p.sides(look, whole); return AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line: s.m[0] + e.b[0] + e.p[0] + p.formulas[k.to_u64() - 1].up, x: s.m[3], y: s.m[0] } } }
     // The foot of a small field stands on the line, its margin below it.
     let line = if small { s.m[0] + x.h } else if line != NO_LINE && !cut && x.kind != .Picture { s.m[0] + line } else { s.m[0] + x.h + s.m[2] }
     AtomSize { w: x.w + s.m[1] + s.m[3], h: x.h + s.m[0] + s.m[2], line, x: s.m[3], y: s.m[0] }
@@ -913,6 +979,47 @@ fn Page.ends_alone(p: Page, k: u64) -> bool {
 }
 
 /// Puts everything of a box of lines into lines that end at `limit`. Gives how tall they are.
+/// The look of text in a `::first-line` with the rules `line`, inside of an element with the look `up`.
+fn Page.line_look(mut p: Page, line: u32, block: u32, up: u32) -> u32 {
+    let u = p.s.looks[up.to_u64()]
+    let (t, base, own) = (p.text_of(line), p.text_of(block), p.own_of(up))
+    let t = t.laid_on(base, p.s.texts[u.text.to_u64()], mut p.s.kept)
+    p.s.derive(line.to_u64() | 44 << 40, up.to_u64() | block.to_u64() << 32, t, own)
+}
+
+/// Sets the words that may stand in the first line as its rules say.
+fn Page.dress_line(mut p: Page, at: u64, end: u64, line: u32, block: u32, room: f32) needs { looks.letters.Letters } {
+    let used = 0.0f32
+    for i in at..end {
+        let c = p.toks[i]
+        if used > room * 2.0 + 1000.0 || c.kind == LINE_END { break }
+        if c.kind != WORD && c.kind != SPACE && c.kind != BLANK || c.idle || c.tab { used += c.w; continue }
+        let look = p.line_look(line, block, c.look)
+        let t = p.text_of(look)
+        let x = c
+        x.look = look
+        if !p.same_letters(c.look, t) {
+            if c.kind == WORD {
+                let text: Vec<u8> = []
+                p.word_of(c.a, mut text)
+                if text.len() > 0 {
+                    p.f.need(p.t.atoms, t)
+                    let cuts: Vec<(u32, u32)> = []
+                    p.f.split(p.t.atoms, t, text.view_of(), mut cuts)
+                    let h = p.f.how(p.t.atoms, t, cuts[0].1, c.level % 2 == 1)
+                    x.a = p.f.word(h, text.view_of())
+                    let word = p.f.all[x.a.to_u64()]
+                    x.w = word.w * t.size + t.letter * word.len.to_f32()
+                    if !p.whole_words.contains(x.a) { p.whole_words.insert(x.a, p.whole_words.lookup(c.a) ?? (0, 0)) }
+                }
+            } else { x.w = p.pen_of(look).space + t.letter + t.word }
+        }
+        used += x.w
+        p.dressed.insert(i.to_u32(), c)
+        p.toks[i] = x
+    }
+}
+
 fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: f32, oy: f32) -> f32 needs { looks.letters.Letters } {
     let k = p.boxes[b.to_u64()].data.to_u64()
     let widest = std.f32.min(q.w, limit)
@@ -925,12 +1032,16 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
         // What was parted for another width becomes whole again.
         if p.parted.len() > 0 { for i in p.lines[k].at..p.lines[k].at + p.lines[k].len { if p.parted.lookup(i) is .Some(c) {
             p.toks[i.to_u64()] = c
+            // The place of a hyphen between two elements.
+            if c.idle { p.parted.remove(i); continue }
             let times: u32 = 1
-            while p.parted.contains(i + 2 * times) { p.parted.remove(i + 2 * times); times += 1 }
+            while (match p.parted.lookup(i + 2 * times) { .Some(v) => !v.idle, .None => false }) { p.parted.remove(i + 2 * times); times += 1 }
             for n in 1u64..(2 * times + 1).to_u64() { p.toks[i.to_u64() + n] = Tok { kind: WORD, look: c.look, level: c.level, soft: true, gone: true, idle: true } }
             p.parted.remove(i)
         } } }
     }
+    let dress = p.s.looks[p.lines[k].look.to_u64()].line
+    if dress != 0 { for i in p.lines[k].at..p.lines[k].at + p.lines[k].len { if p.dressed.remove(i) is .Some(c) { p.toks[i.to_u64()] = c } } }
     for i in p.lines[k].at.to_u64()..(p.lines[k].at + p.lines[k].len).to_u64() { if p.toks[i].w > widest && is_too_long(p, p.toks[i], widest) { p.part_words(k, widest); break } }
     let (at, end, block, plain) = (p.lines[k].at.to_u64(), (p.lines[k].at + p.lines[k].len).to_u64(), p.lines[k].look, p.lines[k].plain)
     p.lines[k].frames.clear()
@@ -942,6 +1053,8 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
     let clamp = p.lines[k].limit.to_u64()
     let cuts_text = !t.wraps && p.own_of(block).ellipsis && p.own_of(block).over_x != looks.css.VISIBLE
     let pen = p.pen_of(block)
+    let own_pen = pen
+    if dress != 0 { p.dress_line(at, end, dress, block, widest); let look = p.line_look(dress, block, block); pen = p.pen_of(look) }
     let least = std.f32.max(pen.up + pen.down, 1.0)
     // Boxes among the text are laid out first, floating ones when their turn comes.
     let sizes: Vec<AtomSize> = []
@@ -1002,7 +1115,7 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
                     }
                 } else if c.kind == LINE_END { j += 1; break } else if c.kind == BLANK { if x != 0.0 || solid != 0.0 { x += c.w } } else {
                     if run.end(x + c.w) > room + 0.004 && c.w > 0.0 && !(c.shuts > 0 && x + c.w - c.shuts.to_f32() * p.s.texts[p.s.looks[c.look.to_u64()].text.to_u64()].size / 2.0 <= room + 0.05) {
-                        if c.parts && tongue.len() > 0 && (last_break == 0 || !p.is_last_word(j, end)) && p.part_word(j, tongue.view_of(), room - x) { j += 2; break }
+                        if tongue.len() > 0 && (last_break == 0 || p.f.is_linux() || !p.is_last_word(j, end)) { let next = p.part_word(j, i, end, tongue.view_of(), room - x); if next != 0 { j = next; break } }
                         if last_break != 0 { j = last_break; break }
                         if slot.right - slot.left < whole - 0.01 && !cuts_text && fl.reaches(slot.y) && rounds < 200 && slot.next > slot.y { next_slot = true; break }
                         // Inside of a word only if there is no other place.
@@ -1045,6 +1158,12 @@ fn Page.set_lines(mut p: Page, b: u32, q: Room, limit: f32, mut fl: Floats, ox: 
             p.lines[k].rows.push(LineAt { to: to.to_u32(), frames, y: slot.y - oy, h: r.h })
             far = std.f32.max(far, r.right)
             down = std.f32.max(down, y)
+        }
+        if dress != 0 && r.solid && first_line == r.line && p.lines[k].rows.len() == 1 {
+            // Only the first line looks different: what comes after it goes back.
+            for j in to..end { if p.dressed.remove(j.to_u32()) is .Some(c) { p.toks[j] = c } }
+            pen = own_pen
+            least = std.f32.max(pen.up + pen.down, 1.0)
         }
         let was_i = i
         i = to
@@ -1224,11 +1343,12 @@ fn Page.one_line(mut p: Page, b: u32, k: u64, from: u64, to: u64, sizes: Vec<Ato
                 let e = l.own.to_u64()
                 let edge = if p.s.owns[e].valign == 3 || p.s.owns[e].valign == 4 { p.s.owns[e].valign } else { 0 }
                 if edge != 0 { groups.push(EdgeGroup { edge }); group = groups.len().to_u32(); edges = true }
+                let (high, low) = if p.s.owns[e].valign == 5 { p.reach(i, to, sizes, at, q) } else { (q.up, q.down) }
                 let s = if edge != 0 { 0.0 } else { shift + (match p.s.owns[e].valign {
                     1 => size / 5.0 + 1.0
                     2 => -(size / 3.0 + 1.0)
                     255 => -p.s.kept.steps(p.s.owns[e].lift, q.up + q.down)
-                    5 => -own.high / 2.0 + (q.up - q.down) / 2.0
+                    5 => -own.high / 2.0 + (high - low) / 2.0
                     8 => (q.up - q.down) / 2.0
                     6 => -own.m.up + q.m.up
                     7 => own.m.down - q.m.down

@@ -5,9 +5,9 @@ import os,sys,subprocess,shutil,pathlib
 W=pathlib.Path(os.environ['WORK']); H=pathlib.Path(__file__).resolve().parent
 sys.path.insert(0,str(H)); import own
 for d in ('pages','truth','sizes','own'): (W/d).mkdir(parents=True,exist_ok=True)
-def run(name,*a,limit=170):
+def run(name,*a,limit=300):
     try: r=subprocess.run([sys.executable,'-I',str(H/name),*map(str,a)],capture_output=True,text=True,errors='replace',timeout=limit,env={**os.environ,'FRAMES':'1'})
-    except subprocess.TimeoutExpired: return 'too slow'
+    except subprocess.TimeoutExpired: return f'{name} takes more than {limit} s'
     return '' if r.returncode==0 else (r.stderr or r.stdout).strip().splitlines()[-1][:160] if (r.stderr or r.stdout).strip() else f'ended with {r.returncode}'
 def measure(n):
     return run('truth.py',W/'pages'/n,W/'truth'/f'{n}.txt') or run('sizes.py',W/'pages'/n,W/'sizes'/f'{n}.tsv')

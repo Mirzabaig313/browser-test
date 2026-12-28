@@ -1,0 +1,736 @@
+/// Formulas: the elements of MathML, set by the rules of MathML Core with the numbers that the font for formulas brings.
+///
+/// A formula is one box for the rest of the page. In it, places count from the line that its letters stand on, downwards.
+namespace looks.lay
+
+/// A finished formula: where its elements lie, and what is drawn.
+pub struct Formula { pub frames: Vec<InFormula> = [], pub signs: Vec<FormulaSign> = [], pub up: f32 = 0.0 }
+
+@derive(Copy)
+pub struct InFormula { pub node: u32, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// A word on its line, or a bar where `word` is 0.
+@derive(Copy)
+pub struct FormulaSign { pub word: u32, pub look: u32, pub size: f32, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// A part of a formula: how large it is, and where its frames and signs begin.
+@derive(Copy)
+priv struct MathPart { w: f32 = 0.0, up: f32 = 0.0, down: f32 = 0.0, frame: u64 = 0, sign: u64 = 0 }
+
+/// How a part is set: with much room as in a line of its own, how deep in raised numbers, and by how much it is smaller.
+@derive(Copy)
+priv struct MathWay { wide: bool, deep: i32, k: f32 = 1.0 }
+
+priv struct Mathing { f: Formula = Formula {}, face: u32 = 0, font: u32 = 0, facts: Vec<f32> = [], levels: u32 = 0, left: u32 = 20000 }
+
+/// What stands in the middle of an element with signs around: the sign that says how much room it gets.
+@derive(Copy)
+priv struct Core { node: u32 = 0, s: looks.signs.Manner = looks.signs.Manner { before: 0.0, after: 0.0, grows: false, centred: false, large: false, moves: false } }
+
+const MATH_NAMES: str = "math mrow mi mn mo mtext ms mspace mfrac msqrt mroot msub msup msubsup munder mover munderover mmultiscripts mtable mtr mtd mstyle merror mpadded mphantom semantics maction annotation annotation-xml mprescripts none"
+const M_MI: u8 = 2
+const M_MO: u8 = 4
+const M_MS: u8 = 6
+const M_SPACE: u8 = 7
+const M_FRAC: u8 = 8
+const M_SQRT: u8 = 9
+const M_ROOT: u8 = 10
+const M_SUB: u8 = 11
+const M_SUP: u8 = 12
+const M_SUBSUP: u8 = 13
+const M_UNDER: u8 = 14
+const M_OVER: u8 = 15
+const M_UNDEROVER: u8 = 16
+const M_MULTI: u8 = 17
+const M_TABLE: u8 = 18
+const M_TR: u8 = 19
+const M_TD: u8 = 20
+const M_ERROR: u8 = 22
+const M_PADDED: u8 = 23
+const M_PHANTOM: u8 = 24
+const M_SEMANTICS: u8 = 25
+const M_ACTION: u8 = 26
+const M_NOTE: u8 = 27
+const M_PRE: u8 = 29
+const M_OTHER: u8 = 99
+
+/// The numbers of a font in the order of `letters/src/math.rs`, for a font that has none: measured in the font "DejaVu Math TeX Gyre" 2.37.
+const PLAIN_FACTS: [f32; 55] = [0.8, 0.65, 1.333, 0.12, 0.275, 0.539, 0.709, 0.277, 0.33, 0.138, 0.381, 0.312, 0.22, 0.277, 0.12, 0.335, 0.04, 0.096, 0.096, 0.096, 0.511, 0.403, 0.635, 0.268, 0.637, 0.096, 0.12, 0.096, 0.511, 0.096, 0.096, 0.403, 0.635, 0.268, 0.637, 0.096, 0.12, 0.064, 0.096, 0.12, 0.3, 0.08, 0.096, 0.052, 0.05, 0.096, 0.052, 0.05, 0.096, 0.096, 0.052, 0.096, 0.04, -0.526, 0.55]
+const F_LARGE: u64 = 2
+const F_AXIS: u64 = 4
+const F_SUB_DOWN: u64 = 7
+const F_SUB_TOP: u64 = 8
+const F_SUB_DROP: u64 = 9
+const F_SUP_UP: u64 = 10
+const F_SUP_FOOT: u64 = 12
+const F_SUP_DROP: u64 = 13
+const F_BOTH_GAP: u64 = 14
+const F_BOTH_FOOT: u64 = 15
+const F_AFTER: u64 = 16
+const F_OVER_GAP: u64 = 17
+const F_OVER_RISE: u64 = 18
+const F_UNDER_GAP: u64 = 19
+const F_UNDER_DROP: u64 = 20
+const F_STACK_UP: u64 = 21
+const F_STACK_DOWN: u64 = 23
+const F_STACK_GAP: u64 = 25
+const F_NUM_UP: u64 = 31
+const F_DEN_DOWN: u64 = 33
+const F_NUM_GAP: u64 = 35
+const F_RULE: u64 = 37
+const F_DEN_GAP: u64 = 38
+const F_ROOT_GAP: u64 = 48
+const F_ROOT_RULE: u64 = 50
+const F_ROOT_EXTRA: u64 = 51
+const F_ROOT_BEFORE: u64 = 52
+const F_ROOT_AFTER: u64 = 53
+const F_ROOT_RAISE: u64 = 54
+/// Deeper nesting is not shown.
+const MOST_LEVELS: u32 = 60
+
+fn Page.math_name(p: Page, n: u32) -> u8 {
+    let x = p.t.node(n)
+    if x.kind != .Element || x.space != .Math { return M_OTHER }
+    looks.atoms.pick(MATH_NAMES, p.t.atoms.text(x.name)) ?? M_OTHER
+}
+
+fn Page.math_attr(mut p: Page, n: u32, name: str) -> Option<[u8]> { let a = p.t.atoms.add(name); p.t.attr(n, a) }
+
+/// A length in an attribute; `whole`: what a share is a part of.
+fn Page.math_length(mut p: Page, n: u32, name: str, size: f32, whole: f32, or: f32) -> f32 {
+    let .Some(v) = p.math_attr(n, name) else { return or }
+    let v = looks.css.trimmed(v)
+    let (i, sign) = (0u64, 1.0f32)
+    if v.len > 0 && (v[0] == '-' || v[0] == '+') { if v[0] == '-' { sign = -1.0 }; i = 1 }
+    let (x, part, dots) = (0.0f32, 1.0f32, 0u32)
+    let from = i
+    while i < v.len && i < 40 && (v[i] >= '0' && v[i] <= '9' || v[i] == '.' && dots == 0) {
+        if v[i] == '.' { dots = 1 } else if dots == 0 { x = x * 10.0 + (v[i] - '0').to_f32() } else { part /= 10.0; x += (v[i] - '0').to_f32() * part }
+        i += 1
+    }
+    if i == from + dots.to_u64() { return or }
+    let unit = v[i..v.len]
+    let k: f32 = match looks.atoms.pick("em ex px pt pc in cm mm %", unit) {
+        .Some(0) => size, .Some(1) => size * 0.5, .Some(2) => 1.0, .Some(3) => 4.0 / 3.0, .Some(4) => 16.0, .Some(5) => 96.0, .Some(6) => 96.0 / 2.54, .Some(7) => 9.6 / 2.54
+        .Some(_) => whole / 100.0, .None => if x == 0.0 { 0.0 } else { return or }
+    }
+    std.f32.clamp(sign * x * k, -10000.0, 10000.0)
+}
+
+fn Page.math_says(mut p: Page, n: u32, name: str) -> Option<bool> {
+    match p.math_attr(n, name) { .Some(v) => match looks.atoms.pick("false true", looks.css.trimmed(v)) { .Some(k) => .Some(k == 1), .None => .None }, .None => .None }
+}
+
+/// The elements in `n` that are shown.
+fn Page.math_children(p: Page, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let c = p.t.shown_first(n)
+    while c != 0 && out.len() < 5000 {
+        if p.t.is_element(c) { let l = p.s.look_of(c); if l != 0 && p.display(l) != looks.css.NONE && p.math_name(c) != M_NOTE && p.math_name(c) != M_NOTE + 1 { out.push(c) } }
+        c = p.t.shown_next(c)
+    }
+    out
+}
+
+// Putting parts together.
+
+fn Mathing.begin(m: Mathing) -> MathPart { MathPart { frame: m.f.frames.len(), sign: m.f.signs.len() } }
+
+/// Moves a part and all in it; `to`: where the next part begins.
+fn Mathing.shift(mut m: Mathing, a: MathPart, to: (u64, u64), x: f32, y: f32) {
+    for i in a.frame..to.0 { m.f.frames[i].x += x; m.f.frames[i].y += y }
+    for i in a.sign..to.1 { m.f.signs[i].x += x; m.f.signs[i].y += y }
+}
+
+fn Mathing.now(m: Mathing) -> (u64, u64) { (m.f.frames.len(), m.f.signs.len()) }
+
+fn Mathing.fact(m: Mathing, k: u64, size: f32) -> f32 { m.facts[k] * size }
+
+/// One level deeper in raised numbers: 0.8 and 0.65 of the size for the first two, then always 0.71 of the one before.
+fn Mathing.deeper(m: Mathing, w: MathWay, by: i32) -> MathWay {
+    let to = std.num.clamp(w.deep + by, 0, 20)
+    MathWay { wide: false, deep: to, k: w.k * m.share(to) / m.share(w.deep) }
+}
+
+fn Mathing.share(m: Mathing, deep: i32) -> f32 {
+    if deep <= 0 { return 1.0 }
+    if deep == 1 { return std.f32.max(m.facts[0], 0.1) }
+    let k = std.f32.max(m.facts[1], 0.1)
+    for _ in 2..deep { k *= 0.71 }
+    k
+}
+
+/// Sets one element. Its own frame is noted here.
+fn Page.math_part(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let a = m.begin()
+    if m.levels >= MOST_LEVELS || m.left == 0 { return a }
+    m.levels += 1
+    m.left -= 1
+    let way = w
+    if p.math_says(n, "displaystyle") is .Some(v) { way.wide = v }
+    if p.math_attr(n, "scriptlevel") is .Some(v) {
+        let v = looks.css.trimmed(v)
+        if v.len > 0 && v.len < 4 {
+            let (from, sum, good) = (if v[0] == '+' || v[0] == '-' { 1u64 } else { 0 }, 0i32, true)
+            for c in v[from..v.len] { if c >= '0' && c <= '9' { sum = sum * 10 + (c - '0').to_i32() } else { good = false } }
+            if v[0] == '-' { sum = -sum }
+            if good && v.len > from { let wide = way.wide; way = m.deeper(way, if from == 1 { sum } else { sum - way.deep }); way.wide = wide }
+        }
+    }
+    let r = p.math_inside(mut m, n, way)
+    m.f.frames.push(InFormula { node: n, x: 0.0, y: -r.up, w: r.w, h: r.up + r.down })
+    m.levels -= 1
+    MathPart { w: r.w, up: r.up, down: r.down, frame: a.frame, sign: a.sign }
+}
+
+fn Page.math_size(p: Page, n: u32, w: MathWay) -> f32 { let l = p.s.look_of(n); if l == 0 { 0.0 } else { p.text_of(l).size * w.k } }
+
+fn Page.math_inside(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let g = p.math_name(n)
+    let size = p.math_size(n, w)
+    if g == M_MO && w.wide && p.math_sign(n, 1).s.large {
+        // Sums and integrals are larger in a line of their own.
+        if p.math_grown(mut m, n, w, m.fact(F_LARGE, size), .None, true) is .Some(v) { return v }
+    }
+    if g >= M_MI && g <= M_MS { return p.math_token(mut m, n, w) }
+    if g == M_SPACE {
+        let up = p.math_length(n, "height", size, 0.0, 0.0)
+        let r = m.begin()
+        r.w = std.f32.max(p.math_length(n, "width", size, 0.0, 0.0), 0.0)
+        r.up = up
+        r.down = std.f32.max(p.math_length(n, "depth", size, 0.0, 0.0), -up)
+        return r
+    }
+    if g == M_TABLE { return p.math_table(mut m, n, w) }
+    let all = p.math_children(n)
+    let count = all.len()
+    if g == M_FRAC && count == 2 { return p.math_fraction(mut m, n, all[0], all[1], w) }
+    if g == M_SQRT { return p.math_root(mut m, n, all, 0, w) }
+    if g == M_ROOT && count == 2 { return p.math_root(mut m, n, [all[0]], all[1], w) }
+    if (g == M_SUB || g == M_SUP) && count == 2 || g == M_SUBSUP && count == 3 || g == M_MULTI && count > 0 { return p.math_scripts(mut m, n, g, all, w) }
+    if (g == M_UNDER || g == M_OVER) && count == 2 || g == M_UNDEROVER && count == 3 {
+        let moves = p.math_core(all[0], 0).s.moves
+        if moves && !w.wide { return p.math_scripts(mut m, n, if g == M_UNDER { M_SUB } else if g == M_OVER { M_SUP } else { M_SUBSUP }, all, w) }
+        return p.math_limits(mut m, n, g, all, w)
+    }
+    if (g == M_SEMANTICS || g == M_ACTION) && count > 1 { all.truncate(1) }
+    if g == M_OTHER && count == 0 { return p.math_token(mut m, n, w) }
+    let r = p.math_row(mut m, all, w)
+    if g == M_PHANTOM { m.f.signs.truncate(r.sign) }
+    if g == M_ERROR { m.shift(r, m.now(), 1.0, 0.0); r.w += 2.0; r.up += 1.0; r.down += 1.0 }
+    if g == M_PADDED {
+        let (x, y) = (std.f32.max(p.math_length(n, "lspace", size, r.w, 0.0), 0.0), p.math_length(n, "voffset", size, r.up + r.down, 0.0))
+        m.shift(r, m.now(), x, -y)
+        r.w = std.f32.max(p.math_length(n, "width", size, r.w, r.w), 0.0)
+        r.up = p.math_length(n, "height", size, r.up, r.up)
+        r.down = p.math_length(n, "depth", size, r.down, r.down)
+    }
+    r
+}
+
+// Signs and what they stand beside.
+
+/// The sign in the middle of an element, or none. `form`: where the element stands: 0 between two others, 1 first, 2 last.
+fn Page.math_core(mut p: Page, n: u32, form: u8) -> Core {
+    let at = n
+    for _ in 0u8..30 {
+        let g = p.math_name(at)
+        if g == M_MO { return p.math_sign(at, form) }
+        if g < M_FRAC || g == M_SQRT || g == M_ROOT || g == M_TABLE || g == M_TR || g == M_TD || g == M_PRE || g == M_OTHER { if g != 1 { return Core {} } }
+        let next = 0u32
+        for c in p.math_children(at) {
+            let x = p.math_name(c)
+            if g >= M_FRAC && g <= M_MULTI || g == M_SEMANTICS || g == M_ACTION { next = c; break }
+            if x == M_SPACE || x == 5 { continue }
+            if next != 0 { return Core {} }
+            next = c
+        }
+        if next == 0 { return Core {} }
+        at = next
+    }
+    Core {}
+}
+
+fn Page.math_sign(mut p: Page, n: u32, form: u8) -> Core {
+    let form = form
+    if p.math_attr(n, "form") is .Some(v) { form = looks.atoms.pick("infix prefix postfix", looks.css.trimmed(v)) ?? form }
+    let text = p.math_text(n)
+    let letter = 0u32
+    if text.len() > 0 { let (c, k) = looks.words.letter_at(text.view_of(), 0); if k == text.len() { letter = c } }
+    let s = looks.signs.sign_of(letter, form)
+    if p.math_says(n, "stretchy") is .Some(v) { s.grows = v }
+    if p.math_says(n, "symmetric") is .Some(v) { s.centred = v }
+    if p.math_says(n, "largeop") is .Some(v) { s.large = v }
+    if p.math_says(n, "movablelimits") is .Some(v) { s.moves = v }
+    // From here on the room is in parts of the size.
+    let size = p.math_size(n, MathWay { wide: false, deep: 0 })
+    if size > 0.0 {
+        s.before = p.math_length(n, "lspace", size, size * s.before, size * s.before) / size
+        s.after = p.math_length(n, "rspace", size, size * s.after, size * s.after) / size
+    }
+    Core { node: n, s }
+}
+
+/// The words of an element; spaces fall into one.
+fn Page.math_text(p: Page, n: u32) -> Vec<u8> {
+    let (from, out): (Vec<u8>, Vec<u8>) = (p.t.all_text(n), [])
+    let space = false
+    for c in from {
+        if looks.tree.is_space(c) { space = out.len() > 0; continue }
+        if space { out.push(' '); space = false }
+        out.push(c)
+        if out.len() >= 10000 { break }
+    }
+    out
+}
+
+/// One letter alone is slanted: these letters have places of their own.
+fn slanted(c: u32) -> u32 {
+    if c == 0x68 { return 0x210E }
+    if c >= 0x41 && c <= 0x5A { return 0x1D434 + c - 0x41 }
+    if c >= 0x61 && c <= 0x7A { return 0x1D44E + c - 0x61 }
+    if c >= 0x391 && c <= 0x3A9 && c != 0x3A2 { return 0x1D6E2 + c - 0x391 }
+    if c >= 0x3B1 && c <= 0x3C9 { return 0x1D6FC + c - 0x3B1 }
+    match c { 0x131 => 0x1D6A4, 0x237 => 0x1D6A5, 0x3F4 => 0x1D6F3, 0x2207 => 0x1D6FB, 0x2202 => 0x1D715, 0x3F5 => 0x1D716, 0x3D1 => 0x1D717, 0x3F0 => 0x1D718, 0x3D5 => 0x1D719, 0x3F1 => 0x1D71A, 0x3D6 => 0x1D71B, _ => c }
+}
+
+/// How far the outline of a letter reaches, up and down, to whole points as the letters are drawn.
+fn Page.math_ink(mut p: Page, face: u32, letter: u32, size: f32, is_sign: bool) -> (f32, f32) needs { looks.letters.Letters } {
+    let b: [f32; 4] = [0.0; 4]
+    if looks.letters.Letters.ink(p.f.faces[face.to_u64()].id, letter, mut b) == 0 { return (0.0, 0.0) }
+    let k = size * p.f.scale(face)
+    // Latin letters are brought to the line where they reach a little below it.
+    if is_sign { (std.f32.ceil(b[3] * k - 0.02), std.f32.ceil(-b[1] * k - 0.02)) } else { (std.f32.ceil(b[3] * k - 0.1), std.f32.ceil(-b[1] * k - 0.35)) }
+}
+
+fn Page.math_token(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let look = p.s.look_of(n)
+    let r = m.begin()
+    let text = p.math_text(n)
+    if look == 0 || text.len() == 0 { return r }
+    let t = p.text_of(look)
+    t.size *= w.k
+    if p.math_name(n) == M_MI {
+        let (c, k) = looks.words.letter_at(text.view_of(), 0)
+        let plain = match p.math_attr(n, "mathvariant") { .Some(v) => looks.atoms.alike(looks.css.trimmed(v), "normal"), .None => false }
+        if k == text.len() && !plain { text.clear(); looks.words.put_letter(slanted(c), mut text) }
+    }
+    if p.math_name(n) == M_MO && text.len() == 1 && text[0] == '-' { text.clear(); looks.words.put_letter(0x2212, mut text) }
+    p.f.need(p.t.atoms, t)
+    let (cuts, from): (Vec<(u32, u32)>, u64) = ([], 0)
+    p.f.split(p.t.atoms, t, text.view_of(), mut cuts)
+    let is_sign = text.len() > 0 && text[0] >= 0x80 && !(text.len() == 4 && text[0] == 0xF0 && text[1] == 0x9D && (text[2] < 0x9A))
+    let some = false
+    for c in cuts {
+        let h = p.f.how(p.t.atoms, t, c.1, false)
+        let k = p.f.word(h, text.view_of()[from..c.0.to_u64()])
+        from = c.0.to_u64()
+        let x = p.f.all[k.to_u64()]
+        m.f.signs.push(FormulaSign { word: k, look, size: t.size, x: r.w, y: 0.0, w: 0.0, h: 0.0 })
+        for i in 0u64..x.len.to_u64() {
+            let (up, down) = p.math_ink(x.face, p.f.glyphs[x.at.to_u64() + i].id, t.size, is_sign)
+            if up == 0.0 && down == 0.0 { continue }
+            r.up = if some { std.f32.max(r.up, up) } else { up }
+            r.down = if some { std.f32.max(r.down, down) } else { down }
+            some = true
+        }
+        r.w += x.w * t.size
+    }
+    r
+}
+
+/// A sign that is at least `want` tall and lies around the axis, or as it lies by itself if `low` says how far down it reaches.
+fn Page.math_grown(mut p: Page, mut m: Mathing, n: u32, w: MathWay, want: f32, low: Option<f32>, exact: bool) -> Option<MathPart> needs { looks.letters.Letters } {
+    let r = m.begin()
+    let _ = p.math_token(mut m, n, w)
+    if m.f.signs.len() != r.sign + 1 { m.f.signs.truncate(r.sign); return .None }
+    let s = m.f.signs[r.sign]
+    let x = p.f.all[s.word.to_u64()]
+    let id = p.f.faces[x.face.to_u64()].id
+    let k = s.size * p.f.scale(x.face)
+    let to: Vec<u32> = []
+    for _ in 0u32..515 { to.push(0) }
+    if x.len != 1 || k <= 0.0 { m.f.signs.truncate(r.sign); return .None }
+    let count = std.num.min(looks.letters.Letters.grow(id, p.f.glyphs[x.at.to_u64()].id, want / k, k, mut to), 256)
+    if count == 0 { m.f.signs.truncate(r.sign); return .None }
+    let (tall, widest, wide) = (std.f32.from_bits(to[0]) * k, std.f32.from_bits(to[1]) * k, std.f32.from_bits(to[2]) * k)
+    let down = match low { .Some(v) => v, .None => tall / 2.0 - m.fact(F_AXIS, s.size) }
+    let first = p.f.glyphs.len().to_u32()
+    for i in 0u64..count { p.f.glyphs.push(looks.letters.Glyph { id: to[3 + 2 * i], at: 0, x: 0.0, dx: 0.0, y: (std.f32.from_bits(to[4 + 2 * i]) * k - down) / s.size }) }
+    let own = x
+    own.at = first
+    own.len = count.to_u32()
+    p.f.all.push(own)
+    m.f.signs[r.sign].word = (p.f.all.len() - 1).to_u32()
+    r.w = if exact { wide } else { widest }
+    r.up = tall - down
+    r.down = down
+    .Some(r)
+}
+
+/// Parts beside each other. Signs that grow are as tall as the rest.
+fn Page.math_row(mut p: Page, mut m: Mathing, all: Vec<u32>, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let r = m.begin()
+    let cores: Vec<Core> = []
+    let real = 0u64
+    for c in all { if p.math_name(c) != M_SPACE { real += 1 } }
+    let seen = 0u64
+    for c in all {
+        let form: u8 = if real < 2 { 0 } else if seen == 0 { 1 } else if seen + 1 == real { 2 } else { 0 }
+        if p.math_name(c) != M_SPACE { seen += 1 }
+        cores.push(p.math_core(c, form))
+    }
+    // Signs that grow come last, when it is known how tall the others are. Each part is noted with its end.
+    let set: Vec<(MathPart, (u64, u64))> = []
+    let (up, down, some) = (0.0f32, 0.0f32, false)
+    for i in 0u64..all.len() {
+        if cores[i].node == all[i] && cores[i].s.grows { set.push((m.begin(), m.now())); continue }
+        let x = p.math_part(mut m, all[i], w)
+        set.push((x, m.now()))
+        up = if some { std.f32.max(up, x.up) } else { x.up }
+        down = if some { std.f32.max(down, x.down) } else { x.down }
+        some = true
+    }
+    for i in 0u64..all.len() {
+        let c = cores[i]
+        if c.node != all[i] || !c.s.grows { continue }
+        let a = m.begin()
+        let x = p.math_part(mut m, all[i], w)
+        let size = p.math_size(c.node, w)
+        let axis = m.fact(F_AXIS, size)
+        // Beside nothing else they are as tall as they are.
+        let (above, below) = if some { (up, down) } else { (x.up, x.down) }
+        let want = if c.s.centred { 2.0 * std.f32.max(above - axis, below + axis) } else { above + below }
+        want = std.f32.min(std.f32.max(want, p.math_length(c.node, "minsize", size, want, 0.0)), std.f32.max(p.math_length(c.node, "maxsize", size, want, 10000.0), 1.0))
+        let grown = m.begin()
+        if p.math_grown(mut m, c.node, w, want, if c.s.centred { .None } else { .Some(below) }, false) is .Some(v) {
+            // The sign as it was by itself is not drawn.
+            let sign = m.f.signs[grown.sign]
+            m.f.signs.truncate(a.sign)
+            m.f.signs.push(sign)
+            m.f.frames.truncate(a.frame)
+            m.f.frames.push(InFormula { node: c.node, x: 0.0, y: -v.up, w: v.w, h: v.up + v.down })
+            x = MathPart { w: v.w, up: v.up, down: v.down, frame: a.frame, sign: a.sign }
+        }
+        set[i] = (x, m.now())
+    }
+    for i in 0u64..all.len() {
+        let c = cores[i]
+        let x = set[i].0
+        let size = if c.node != 0 { p.math_size(c.node, w) } else { 0.0 }
+        r.w += c.s.before * size
+        m.shift(x, set[i].1, r.w, 0.0)
+        r.w += x.w + c.s.after * size
+        r.up = if i == 0 { x.up } else { std.f32.max(r.up, x.up) }
+        r.down = if i == 0 { x.down } else { std.f32.max(r.down, x.down) }
+    }
+    r
+}
+
+/// A part that stands alone: a sign gets its room here, too.
+fn Page.math_alone(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } { p.math_row(mut m, [n], w) }
+
+/// What scripts and limits stand at: here the room beside a sign is left to the row around.
+fn Page.math_base(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } { p.math_part(mut m, n, w) }
+
+// The kinds of parts.
+
+fn Page.math_fraction(mut p: Page, mut m: Mathing, n: u32, over: u32, under: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let size = p.math_size(n, w)
+    let look = p.s.look_of(n)
+    let r = m.begin()
+    let way = w
+    way.wide = false
+    if !w.wide { way = m.deeper(w, 1) }
+    let a = p.math_alone(mut m, over, way)
+    let mid = m.now()
+    let b = p.math_alone(mut m, under, way)
+    let end = m.now()
+    let line = std.f32.max(p.math_length(n, "linethickness", size, m.fact(F_RULE, size), m.fact(F_RULE, size)), 0.0)
+    let axis = m.fact(F_AXIS, size)
+    let d: u64 = if w.wide { 1 } else { 0 }
+    let (u, v) = (0.0f32, 0.0f32)
+    if line > 0.0 {
+        u = std.f32.max(m.fact(F_NUM_UP + d, size), axis + line / 2.0 + m.fact(F_NUM_GAP + d, size) + a.down)
+        v = std.f32.max(m.fact(F_DEN_DOWN + d, size), line / 2.0 - axis + m.fact(F_DEN_GAP + d, size) + b.up)
+    } else {
+        u = m.fact(F_STACK_UP + d, size)
+        v = m.fact(F_STACK_DOWN + d, size)
+        let more = m.fact(F_STACK_GAP + d, size) - (u - a.down + v - b.up)
+        if more > 0.0 { u += more / 2.0; v += more / 2.0 }
+    }
+    r.w = std.f32.max(a.w, b.w) + 2.0
+    m.shift(a, mid, (r.w - a.w) / 2.0, -u)
+    m.shift(b, end, (r.w - b.w) / 2.0, v)
+    if line > 0.0 { m.f.signs.push(FormulaSign { word: 0, look, size, x: 1.0, y: -axis - line / 2.0, w: r.w - 2.0, h: line }) }
+    r.up = std.f32.max(u + a.up, axis + line / 2.0)
+    r.down = std.f32.max(v + b.down, line / 2.0 - axis)
+    r
+}
+
+fn Page.math_root(mut p: Page, mut m: Mathing, n: u32, all: Vec<u32>, index: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let size = p.math_size(n, w)
+    let look = p.s.look_of(n)
+    let r = m.begin()
+    let a = p.math_row(mut m, all, w)
+    let end = m.now()
+    let line = m.fact(F_ROOT_RULE, size)
+    let gap = m.fact(if w.wide { F_ROOT_GAP + 1 } else { F_ROOT_GAP }, size)
+    let content = a.up + a.down
+    let (tall, widest, wide) = (content + gap + line, size * 0.6, size * 0.6)
+    // The sign itself.
+    let t = p.text_of(look)
+    t.size = size
+    let word = p.f.word(p.f.how(p.t.atoms, t, m.face, false), "√")
+    let x = p.f.all[word.to_u64()]
+    let k = size * p.f.scale(m.face)
+    let to: Vec<u32> = []
+    for _ in 0u32..515 { to.push(0) }
+    let count: u64 = if x.len == 1 && k > 0.0 { std.num.min(looks.letters.Letters.grow(p.f.faces[m.face.to_u64()].id, p.f.glyphs[x.at.to_u64()].id, tall / k, k, mut to), 256) } else { 0 }
+    if count > 0 { tall = std.f32.max(std.f32.from_bits(to[0]) * k, tall); widest = std.f32.from_bits(to[1]) * k; wide = std.f32.from_bits(to[2]) * k } else { widest = x.w * size; wide = widest }
+    r.up = a.up + gap + line + m.fact(F_ROOT_EXTRA, size)
+    r.down = tall - line - gap - a.up
+    let left = 0.0f32
+    if index != 0 {
+        let b = p.math_alone(mut m, index, m.deeper(w, 2))
+        let x = m.fact(F_ROOT_BEFORE, size)
+        m.shift(b, m.now(), x, r.down - m.facts[F_ROOT_RAISE] * tall - b.down)
+        // Chrome counts what the number has below its line twice.
+        r.up = std.f32.max(r.up, b.up + 2.0 * b.down + m.facts[F_ROOT_RAISE] * tall - r.down)
+        left = x + std.f32.max(b.w + m.fact(F_ROOT_AFTER, size), 0.0)
+    }
+    m.shift(a, end, left + wide, 0.0)
+    let own = x
+    if count > 0 {
+        own.at = p.f.glyphs.len().to_u32()
+        own.len = count.to_u32()
+        for i in 0u64..count { p.f.glyphs.push(looks.letters.Glyph { id: to[3 + 2 * i], at: 0, x: 0.0, dx: 0.0, y: (std.f32.from_bits(to[4 + 2 * i]) * k - r.down) / size }) }
+        p.f.all.push(own)
+        word = (p.f.all.len() - 1).to_u32()
+    }
+    m.f.signs.push(FormulaSign { word, look, size, x: left, y: 0.0, w: 0.0, h: 0.0 })
+    m.f.signs.push(FormulaSign { word: 0, look, size, x: left + wide, y: r.down - tall, w: a.w, h: line })
+    r.w = left + widest + a.w
+    r
+}
+
+/// Raised and lowered numbers, also those in front.
+fn Page.math_scripts(mut p: Page, mut m: Mathing, n: u32, g: u8, all: Vec<u32>, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let size = p.math_size(n, w)
+    let r = m.begin()
+    let way = m.deeper(w, 1)
+    // Pairs of a lower and an upper one; 0: none. Those after `before` stand in front.
+    let (pairs, before): (Vec<(u32, u32)>, u64) = ([], 1000000)
+    if g == M_SUB { pairs.push((all[1], 0)) } else if g == M_SUP { pairs.push((0, all[1])) } else if g == M_SUBSUP { pairs.push((all[1], all[2])) } else {
+        let i: u64 = 1
+        while i < all.len() {
+            if p.math_name(all[i]) == M_PRE { before = pairs.len(); i += 1; continue }
+            let next = if i + 1 < all.len() && p.math_name(all[i + 1]) != M_PRE { all[i + 1] } else { 0 }
+            pairs.push((all[i], next))
+            i += if next == 0 { 1 } else { 2 }
+        }
+    }
+    let base = p.math_base(mut m, all[0], w)
+    let base_end = m.now()
+    let (low, high) = (0.0f32, 0.0f32)
+    // What was set: the parts, and where each ends.
+    let set: Vec<(MathPart, (u64, u64), MathPart, (u64, u64))> = []
+    let (low_up, low_down, high_up, high_down, has_low, has_high) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, false, false)
+    for q in pairs {
+        let a = if q.0 != 0 { p.math_alone(mut m, q.0, way) } else { m.begin() }
+        let a_end = m.now()
+        let b = if q.1 != 0 { p.math_alone(mut m, q.1, way) } else { m.begin() }
+        if q.0 != 0 { has_low = true; low_up = std.f32.max(low_up, a.up); low_down = std.f32.max(low_down, a.down) }
+        if q.1 != 0 { has_high = true; high_up = std.f32.max(high_up, b.up); high_down = std.f32.max(high_down, b.down) }
+        set.push((a, a_end, b, m.now()))
+    }
+    if has_low { low = std.f32.max(std.f32.max(m.fact(F_SUB_DOWN, size), base.down + m.fact(F_SUB_DROP, size)), low_up - m.fact(F_SUB_TOP, size)) }
+    if has_high { high = std.f32.max(std.f32.max(m.fact(F_SUP_UP, size), m.fact(F_SUP_FOOT, size) + high_down), base.up - m.fact(F_SUP_DROP, size)) }
+    if has_low && has_high {
+        let more = m.fact(F_BOTH_GAP, size) - (high - high_down + low - low_up)
+        if more > 0.0 {
+            let up = std.f32.clamp(m.fact(F_BOTH_FOOT, size) - (high - high_down), 0.0, more)
+            high += up
+            low += more - up
+        }
+    }
+    let space = m.fact(F_AFTER, size)
+    for i in 0u64..set.len() {
+        if i < before { continue }
+        let q = set[i]
+        let wide = std.f32.max(q.0.w, q.2.w)
+        r.w += space
+        m.shift(q.0, q.1, r.w + wide - q.0.w, low)
+        m.shift(q.2, q.3, r.w + wide - q.2.w, -high)
+        r.w += wide
+    }
+    m.shift(base, base_end, r.w, 0.0)
+    r.w += base.w
+    for i in 0u64..set.len() {
+        if i >= before { break }
+        let q = set[i]
+        m.shift(q.0, q.1, r.w, low)
+        m.shift(q.2, q.3, r.w, -high)
+        r.w += std.f32.max(q.0.w, q.2.w) + space
+    }
+    r.up = base.up
+    r.down = base.down
+    if has_low { r.up = std.f32.max(r.up, low_up - low); r.down = std.f32.max(r.down, low + low_down) }
+    if has_high { r.up = std.f32.max(r.up, high + high_up); r.down = std.f32.max(r.down, high_down - high) }
+    r
+}
+
+/// What stands above and below another part.
+fn Page.math_limits(mut p: Page, mut m: Mathing, n: u32, g: u8, all: Vec<u32>, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let size = p.math_size(n, w)
+    let r = m.begin()
+    let large = p.math_core(all[0], 0).s.large
+    let base = p.math_base(mut m, all[0], w)
+    let base_end = m.now()
+    let way = m.deeper(w, 1)
+    let same = w
+    same.wide = false
+    let under_near = p.math_says(n, "accentunder") ?? false
+    let over_near = p.math_says(n, "accent") ?? false
+    let (none, extra) = (m.begin(), size / 20.0)
+    let a = if g != M_OVER { p.math_part(mut m, all[1], if under_near { same } else { way }) } else { none }
+    let a_end = m.now()
+    let b = if g != M_UNDER { p.math_part(mut m, all[all.len() - 1], if over_near { same } else { way }) } else { m.begin() }
+    let b_end = m.now()
+    r.w = std.f32.max(base.w, std.f32.max(a.w, b.w))
+    m.shift(base, base_end, (r.w - base.w) / 2.0, 0.0)
+    r.up = base.up
+    r.down = base.down
+    if g != M_OVER {
+        let y = base.down + (if under_near { a.up } else { m.fact(F_UNDER_GAP, size) + a.up })
+        if large { y = std.f32.max(y, base.down + m.fact(F_UNDER_DROP, size)) }
+        m.shift(a, a_end, (r.w - a.w) / 2.0, y)
+        r.down = y + a.down + (if large { 0.0 } else { extra })
+    }
+    if g != M_UNDER {
+        let y = base.up + (if over_near { b.down } else { m.fact(F_OVER_GAP, size) + b.down })
+        if large { y = std.f32.max(y, base.up + m.fact(F_OVER_RISE, size)) }
+        m.shift(b, b_end, (r.w - b.w) / 2.0, -y)
+        r.up = y + b.up + (if large { 0.0 } else { extra })
+    }
+    r
+}
+
+fn Page.math_table(mut p: Page, mut m: Mathing, n: u32, w: MathWay) -> MathPart needs { looks.letters.Letters } {
+    let size = p.math_size(n, w)
+    let r = m.begin()
+    let way = w
+    way.wide = p.math_says(n, "displaystyle") ?? false
+    let (px, py) = (size * 0.4, p.pen(p.s.looks[p.s.look_of(n).to_u64()].text).high * w.k / 2.0)
+    let (wide, y): (Vec<f32>, f32) = ([], 0.0)
+    // Every cell with its end, row and column.
+    let cells: Vec<(MathPart, (u64, u64), u64, u64, u32)> = []
+    let rows: Vec<(u32, f32, f32)> = []
+    for row in p.math_children(n) {
+        if rows.len() >= 1000 { break }
+        let list: Vec<u32> = [row]
+        if p.math_name(row) == M_TR { list = p.math_children(row) }
+        let (up, down) = (0.0f32, 0.0f32)
+        for i in 0u64..std.num.min(list.len(), 200) {
+            let c = list[i]
+            let a = if p.math_name(c) == M_TD { let inner = way; if p.math_says(c, "displaystyle") is .Some(v) { inner.wide = v }; let own = p.math_children(c); p.math_row(mut m, own, inner) } else { p.math_alone(mut m, c, way) }
+            cells.push((a, m.now(), rows.len(), i, c))
+            up = std.f32.max(up, a.up)
+            down = std.f32.max(down, a.down)
+            while wide.len() <= i { wide.push(0.0) }
+            wide[i] = std.f32.max(wide[i], a.w + 2.0 * px)
+        }
+        rows.push((row, up + py, down + py))
+    }
+    let tall = 0.0f32
+    for x in rows { tall += x.1 + x.2 }
+    for x in wide { r.w += x }
+    let axis = m.fact(F_AXIS, size)
+    r.up = tall / 2.0 + axis
+    r.down = tall / 2.0 - axis
+    y = -r.up
+    let i: u64 = 0
+    for k in 0u64..rows.len() {
+        let x = 0.0f32
+        while i < cells.len() && cells[i].2 == k {
+            let c = cells[i]
+            m.shift(c.0, c.1, x + (wide[c.3] - c.0.w) / 2.0, y + rows[k].1)
+            // Noted at the end, so that no part that follows moves them.
+            x += wide[c.3]
+            i += 1
+        }
+        y += rows[k].1 + rows[k].2
+    }
+    y = -r.up
+    i = 0
+    for k in 0u64..rows.len() {
+        let x = 0.0f32
+        while i < cells.len() && cells[i].2 == k {
+            if p.math_name(cells[i].4) == M_TD { m.f.frames.push(InFormula { node: cells[i].4, x, y, w: wide[cells[i].3], h: rows[k].1 + rows[k].2 }) }
+            x += wide[cells[i].3]
+            i += 1
+        }
+        if p.math_name(rows[k].0) == M_TR { m.f.frames.push(InFormula { node: rows[k].0, x: 0.0, y, w: r.w, h: rows[k].1 + rows[k].2 }) }
+        y += rows[k].1 + rows[k].2
+    }
+    r
+}
+
+// The box in the page.
+
+/// Makes the box of the element `math`.
+fn Page.math(mut p: Page, n: u32, look: u32) -> u32 needs { looks.letters.Letters } {
+    let (t, o) = (p.text_of(look), p.own_of(look))
+    let wide = match p.math_attr(n, "display") { .Some(v) => looks.atoms.alike(looks.css.trimmed(v), "block"), .None => false }
+    p.f.need(p.t.atoms, t)
+    let m = Mathing {}
+    m.face = p.f.first(p.t.atoms, t)
+    m.font = p.f.faces[m.face.to_u64()].id
+    for x in PLAIN_FACTS { m.facts.push(x) }
+    let own: Vec<f32> = m.facts.clone()
+    if looks.letters.Letters.math(m.font, mut own) == own.len() { m.facts = own }
+    let all = p.math_children(n)
+    let r = p.math_row(mut m, all, MathWay { wide: p.math_says(n, "displaystyle") ?? wide, deep: 0 })
+    let f = std.mem.replace(mut m.f, Formula {})
+    f.up = r.up
+    p.formulas.push(f)
+    let v = View { w: r.w, h: std.f32.max(r.up + r.down, 0.0), stiff: true, instead: true, formula: p.formulas.len().to_u32() }
+    if looks.css.is_inline(o.display) { let b = p.make(.Picture, look, n); p.views.push(v); p.boxes[b.to_u64()].data = (p.views.len() - 1).to_u32(); return b }
+    // In a line of its own it stands in the middle of a block.
+    let b = p.make(.Block, look, n)
+    let auto = looks.css.AUTO
+    let in_middle = p.s.derive(look.to_u64() | 43 << 40, 0, t, looks.css.Own { display: looks.css.BLOCK, margin: [looks.css.px(0.0), auto, looks.css.px(0.0), auto] })
+    let c = p.make(.Picture, in_middle, 0)
+    p.views.push(v)
+    p.boxes[c.to_u64()].data = (p.views.len() - 1).to_u32()
+    p.append(b, c)
+    b
+}
+
+/// The frames of the elements in a formula. `m` leads from its box to the page.
+fn Page.formula_rects(p: Page, x: Box, m: looks.geom.Affine, mut out: Frames) {
+    let k = p.views[x.data.to_u64()].formula
+    if k == 0 { return }
+    let s = p.sides(x.look, x.room.whole_w)
+    let (left, line) = (s.b[3] + s.p[3], s.b[0] + s.p[0] + p.formulas[k.to_u64() - 1].up)
+    for f in p.formulas[k.to_u64() - 1].frames { put_rect(mut out, f.node, m, looks.geom.Rect.sized(left + f.x, line + f.y, f.w, f.h)) }
+}
+
+/// Draws a formula into `r`.
+fn Page.draw_formula(mut p: Page, mut d: Draw, k: u32, r: looks.geom.Rect, s: State) needs { looks.letters.Letters } {
+    let i = k.to_u64() - 1
+    let line = r.y0 + p.formulas[i].up
+    for j in 0u64..p.formulas[i].signs.len() {
+        let x = p.formulas[i].signs[j]
+        let t = p.text_of(x.look)
+        if t.hidden { continue }
+        let ink = s.ink ?? t.color
+        t.size = x.size
+        t.letter = 0.0
+        if x.word != 0 { p.word(mut d, x.word, t, r.x0 + x.x, line + x.y, ink, s); continue }
+        // Bars are never thinner than a point.
+        let high = std.f32.max(std.f32.round(x.h), 1.0)
+        d.l.place = s.m
+        d.l.fill_box(looks.geom.Rect.sized(r.x0 + x.x, std.f32.round(line + x.y), x.w, high), looks.path.Radii {}, plain(ink))
+    }
+}

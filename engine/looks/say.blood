@@ -4,10 +4,10 @@ namespace looks.css
 /// The words of a property whose value is one of a few; empty: it is no such property.
 fn words_of(p: Prop) -> str {
     match p {
-        .Direction => "ltr rtl", .FontStyle => "normal italic", .FontCaps => "normal small-caps", .TextAlign => ALIGN, .TextTransform => CASE
+        .Direction => "ltr rtl", .FontStyle => "normal italic", .FontCaps => "normal small-caps all-small-caps petite-caps all-petite-caps unicase titling-caps", .TextAlign => ALIGN, .TextTransform => CASE
         .WhiteCollapse => "collapse preserve-spaces preserve-breaks preserve break-spaces", .WrapMode => "wrap nowrap", .WrapStyle => "auto balance pretty", .WordBreak => "normal break-all keep-all"
         .OverflowWrap => "normal break-word anywhere", .LineBreak => "auto anywhere loose normal strict", .TextAlignLast => "auto start left right end center justify", .TextJustify => "auto none", .Hyphens => "none manual", .ListPosition => "outside inside", .Visibility => "visible hidden", .BorderCollapse => "separate collapse", .CaptionSide => "top bottom"
-        .PointerEvents => "auto none", .FillRule | .ClipRule => "nonzero evenodd", .LineCap => "butt round square", .LineJoin => "miter round bevel"
+        .PointerEvents => "auto none", .FillRule | .ClipRule => "nonzero evenodd", .Accent => "auto", .LineCap => "butt round square", .LineJoin => "miter round bevel"
         .Display => "none contents block inline flow-root inline-block flex inline-flex grid inline-grid table inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group table-caption list-item"
         .Position => POSITION, .Float => FLOAT, .Clear => CLEARS, .BoxSizing => "content-box border-box", .OverflowX | .OverflowY => "visible hidden clip auto", .Gutter => "auto stable stable", .BarWidth => "auto thin none", .MixBlend => BLEND, .Isolation => "auto isolate", .BackFixed => "scroll fixed"
         .BorderTopStyle | .BorderRightStyle | .BorderBottomStyle | .BorderLeftStyle => LINES, .OutlineStyle => "none solid dashed dotted double groove ridge inset outset hidden auto"
@@ -49,7 +49,7 @@ pub fn Style.say(s: Style, p: Prop, mut k: Store, a: looks.atoms.Atoms, mut out:
         .FontFamily => { out.push(std.text.from_utf8_slice(a.text(s.t.family)) ?? ""); return true }
         .FontSize => { say_length(px(s.t.size), k, mut out); return true }
         .LineHeight => { if s.t.line.unit == .Auto { out.push("normal") } else { say_length(px(if s.t.line.unit == .P { s.t.line.v * s.t.size } else { s.t.line.v }), k, mut out) }; return true }
-        .LetterSpacing => { if s.t.letter == 0.0 { out.push("normal") } else { say_length(px(s.t.letter), k, mut out) }; return true }
+        .LetterSpacing => { if s.t.letter == 0.0 { out.push("normal") } else { say_length(if s.t.letter_part != 0.0 { Len { unit: .P, v: s.t.letter_part } } else { px(s.t.letter) }, k, mut out) }; return true }
         .WordSpacing => { say_length(px(s.t.word), k, mut out); return true }
         .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth => {
             let i = if p == .BorderTopWidth { 0u64 } else if p == .BorderRightWidth { 1 } else if p == .BorderBottomWidth { 2 } else { 3 }

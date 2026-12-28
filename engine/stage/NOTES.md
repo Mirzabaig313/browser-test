@@ -284,7 +284,7 @@ do its work. `mapAsync` of a page is not covered. Tests that need a real card ar
 18 ms with it, Chrome 17 ms. Both can be used without. In the second about 29 % of the time of the main thread is spent waiting for the other thread in `destroy`, for the canvas texture of the last picture. That is ours, and open.
 
 **Examples of three.js with WebGPU** (`--kind gpu`, numbers 0 to 79 of 225, chosen by the rule in run.py, r188, Apple M4, 28 December 2026, beside Chrome with its card). The scene of 74 is the one Chrome shows,
-judged by eye; 17 of those that differed were tried again with the same number of pictures: movement, or texts and panels of the page, are the cause in 16. In `compute_particles_rain` the drops fall in other places; why is not proved. The other six:
+judged by eye (the rule is in checks/public/README.md); 17 of those that differed were tried again with the same number of pictures: movement, or texts and panels of the page, are the cause in 16. In `compute_particles_rain` the drops fall in other places; why is not proved. The other six:
 
 | Example | What happens | Cause |
 |---|---|---|
@@ -293,8 +293,17 @@ judged by eye; 17 of those that differed were tried again with the same number o
 | `impostors` | black | needs more than the 500 MB of graphics memory a page may have (Chrome: 1.45 GB for all) |
 | `generator_city`, `postprocessing_ssr_stochastic`, `meshlets_instanced` | the page is ended | more than the 1012 MB a page may have in all (Chrome: 1.2, 2.4 and 1.7 GB); the first also makes shaders for longer than 5 s |
 
-Modules of WebAssembly in real pages, each with the picture of Chrome: Draco, Basis and KTX2, meshopt, Rapier, Ammo, Jolt. Without the JIT the physics is slow: 50 pictures of a heap of bodies take 12 (Rapier) and 18 s
-(Jolt), in Chrome 3 and 2 s.
+Modules of WebAssembly in real pages, each with the picture of Chrome: Draco, Basis and KTX2, meshopt, Rapier, Ammo, Jolt. Without the JIT the physics is slow. One step of a heap of 800
+bodies, ms for each picture, one run of 100 pictures on an Apple M4, same steps, and the one body compared is at the same height at the end as in Chrome:
+
+| | in WebAssembly | matrices, 800 bodies | three.js and the calls | waiting for the card |
+|---|---|---|---|---|
+| Rapier, ours | 113.8 | 2.8 | 0.4 | 5.0 |
+| Rapier, Chrome | 5.6 | 0.2 | 0.2 | 5.5 |
+| Jolt, ours | 222.3 | 2.9 | 6.9 | not measured |
+| Jolt, Chrome | 9.7 | 0.2 | 0.2 | not measured |
+
+So 93 and 96 % is the interpreter of WebAssembly itself, one call for each step. A call from a script into WebAssembly takes 35 ns, each heap is one draw, and the two settings of JavaScriptCore that could be tried without the JIT made no difference.
 
 ## Licences
 

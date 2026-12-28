@@ -306,8 +306,26 @@ pub fn Page.set_scroll(mut p: Page, n: u32, x: f64, y: f64) -> (f64, f64) needs 
     let most = p.most_scroll(b)
     let is_root = b == p.root
     let at = (held(x, most.0, if is_root { looks.css.SCROLL } else { own.over_x }), held(y, most.1, if is_root { looks.css.SCROLL } else { own.over_y }))
-    if is_root { p.view_at = at; let _ = p.near_changed() } else if at.0 == 0.0 && at.1 == 0.0 { let _ = p.scrolls.remove(n) } else { p.scrolls.insert(n, at) }
+    if is_root { p.view_at = at; let _ = p.near_changed() } else if at.0 == 0.0 && at.1 == 0.0 { let _ = p.scrolls.remove(n) } else { if !p.scrolled.contains(n) { p.scrolled.push(n) }; p.scrolls.insert(n, at) }
     (at.0.to_f64(), at.1.to_f64())
+}
+
+/// Content that became smaller is not scrolled further than it goes.
+fn Page.hold_scrolls(mut p: Page) {
+    if p.scrolled.len() == 0 { return }
+    let kept: Vec<u32> = []
+    for i in 0u64..p.scrolled.len() {
+        let n = p.scrolled[i]
+        let at = p.scrolls.lookup(n) ?? (0.0, 0.0)
+        if at.0 == 0.0 && at.1 == 0.0 { let _ = p.scrolls.remove(n); continue }
+        kept.push(n)
+        let b = if n.to_u64() < p.box_of.len() { p.box_of[n.to_u64()] } else { 0 }
+        // Without a box it keeps its place for later.
+        if b == 0 { continue }
+        let most = p.most_scroll(b)
+        if at.0 > most.0 || at.1 > most.1 { p.scrolls.insert(n, (std.f32.min(at.0, most.0), std.f32.min(at.1, most.1))) }
+    }
+    p.scrolled = kept
 }
 
 fn Page.scroll_of(p: Page, b: u32) -> (f32, f32) { let n = p.boxes[b.to_u64()].node; if n == 0 { (0.0, 0.0) } else { p.scrolls.lookup(n) ?? (0.0, 0.0) } }

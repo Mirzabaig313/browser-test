@@ -128,6 +128,7 @@ fn Page.rects_in(p: Page, b: u32, m: looks.geom.Affine, first: bool, mut out: Fr
     if x.holder != 0 && !x.is_out && !first { let n = x.holder; let left = p.t.steps(); while n != 0 && n != p.s.top && p.box_of[n.to_u64()] == 0 { left -= 1; put_rect(mut out, n, straight, p.line_of_block(b)); n = p.t.shown_up(n) } }
     // What belongs to an element without a box never stands in the box of another element.
     if out.only != 0 && x.node != 0 && !first { return }
+    if x.kind == .Picture { p.formula_rects(x, m, mut out) }
     if x.kind == .Lines {
         let l = x.data.to_u64()
         for f in p.lines[l].frames {

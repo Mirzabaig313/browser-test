@@ -23,6 +23,8 @@ card() {
     strip "$out/owl-card" && ln -sf ../owl-card "$out/test/owl-card"
 }
 if [ "$(uname)" = Darwin ]; then part stage stage; else part card card; fi
+# What the programs hold of others asks for its notices beside them.
+mkdir -p "$out/notices" && cp LICENSE-* looks/NOTICE.txt "$out/notices/" && cp stage/angle/LICENSE "$out/notices/LICENSE-ANGLE" || bad="$bad notices"
 rm -rf "$out/src" "$out/test/src"; ln -sf ../owl-world "$out/test/owl-world"
 ls -la "$out" "$out/test"
 [ -z "$bad" ] || { echo "FAILED:$bad"; exit 1; }

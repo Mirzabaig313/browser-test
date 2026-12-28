@@ -1,0 +1,22 @@
+# Fixed on 2026-12-28 before any recording: shops and firms, news, technical pages, other languages and old pages.
+# A page that refuses, or has under 60 elements, is replaced by the next spare of its group. No page is looked at before the first result.
+m00 https://www.lego.com/en-us
+m01 https://www.sonos.com/en-us/home
+m02 https://www.fastly.com/
+m03 https://www.sweetwater.com/
+m04 https://www.zoom.com/
+n00 https://www.irishtimes.com/
+n01 https://www.csmonitor.com/
+n02 https://www.tagesschau.de/
+n03 https://www.engadget.com/
+n04 https://www.lavanguardia.com/
+o00 https://numpy.org/doc/stable/reference/generated/numpy.array.html
+o01 https://www.sqlite.org/lang_select.html
+o02 https://nginx.org/en/docs/http/ngx_http_core_module.html
+o03 https://git-scm.com/docs/git-rebase
+o04 https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.merge.html
+p00 https://www.aftonbladet.se/
+p01 https://www.naver.com/
+p02 https://www.wp.pl/
+p03 https://www.publico.es/
+p04 https://www.cl.cam.ac.uk/~mgk25/unicode.html

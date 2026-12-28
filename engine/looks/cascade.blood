@@ -493,9 +493,10 @@ fn text_hash(t: Text) -> u64 {
     if t.stretch != 100.0 { h = looks.atoms.join(h, std.f32.to_bits(t.stretch).to_u64() << 8 | 2) }
     if t.axes != 0 { h = looks.atoms.join(h, t.axes.to_u64() << 8 | 1) }
     h = looks.atoms.join(h, val_bits(t.fill))
+    if t.small_caps != 0 { h = looks.atoms.join(h, t.small_caps.to_u64() << 8 | 2) }
     let bits: u64 = t.tongue.to_u64() << 12 | t.align.to_u64() | t.case.to_u64() << 4 | t.cursor.to_u64() << 8
     bits = bits << 12 | t.line_mode.to_u64() | t.align_last.to_u64() << 4 | t.airs.to_u64() << 8
-    for b in [t.break_least, t.break_spaces, t.unjustified, t.unparted, t.parted, t.tab_points, t.said, t.italic, t.small_caps, t.keep_spaces, t.keep_lines, t.wraps, t.balance, t.pretty, t.break_all, t.keep_all, t.break_word, t.list_inside, t.rtl, t.hidden, t.collapse, t.untouched] { bits = bits << 1 | (if b { 1u64 } else { 0 }) }
+    for b in [t.break_least, t.break_spaces, t.unjustified, t.unparted, t.parted, t.tab_points, t.said, t.italic, t.keep_spaces, t.keep_lines, t.wraps, t.balance, t.pretty, t.break_all, t.keep_all, t.break_word, t.list_inside, t.rtl, t.hidden, t.collapse, t.untouched] { bits = bits << 1 | (if b { 1u64 } else { 0 }) }
     looks.atoms.join(h, bits)
 }
 
@@ -1172,7 +1173,9 @@ fn settle(p: Prop, v: Val, mut x: Style, c: Cx, from: Store, mut to: Store) -> V
             .Len(l) if l.unit != .Auto => { let q = l.settle(u, from, mut to); .Len(px(std.f32.max(to.points(q, x.t.size), 0.0))) }
             _ => v
         }
-        .LetterSpacing | .WordSpacing | .OutlineOffset | .Filter | .BackdropFilter | .SpacingX | .SpacingY => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(to.points(q, x.t.size)) }, _ => v }
+        // A share of the letters' size is passed on as it is said.
+        .LetterSpacing => match v { .Len(l) => { let q = l.settle(u, from, mut to); if q.unit == .P { Val.Len(q) } else { Val.Num(to.points(q, x.t.size)) } }, _ => v }
+        .WordSpacing | .OutlineOffset | .Filter | .BackdropFilter | .SpacingX | .SpacingY => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(to.points(q, x.t.size)) }, _ => v }
         .TabSize => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Len(px(std.f32.max(to.points(q, 0.0), 0.0))) }, _ => v }
         .BorderTopWidth | .BorderRightWidth | .BorderBottomWidth | .BorderLeftWidth | .BorderStartWidth | .BorderEndWidth | .OutlineWidth => match v { .Len(l) => { let q = l.settle(u, from, mut to); .Num(rim(to.points(q, 0.0))) }, _ => v }
         .DecoThickness | .UnderlineOffset => match v { .Len(l) if l.unit != .Auto => { let q = l.settle(u, from, mut to); .Len(px(to.points(q, x.t.size))) }, _ => v }
@@ -1202,6 +1205,7 @@ fn Styles.finish(mut s: Styles, mut x: Style, up: Style, is_root: bool) {
         // Lines are counted only in boxes of the old kind whose children stand below each other.
         if x.o.old_box & 3 == 3 { x.o.display = if x.o.display == INLINE_FLEX { INLINE_BLOCK } else { FLOW_ROOT } } else if x.o.old_box & 4 == 0 { x.o.clamp = 0 }
     }
+    if x.t.letter_part != 0.0 { x.t.letter = x.t.letter_part * x.t.size }
     x.o.was_inline = is_inline(x.o.display)
     if in_row || x.o.is_out() { x.o.float = 0 }
     if in_row || x.o.is_out() || x.o.float != 0 || is_root { x.o.display = blocked(x.o.display) }

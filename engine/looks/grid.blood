@@ -689,7 +689,7 @@ fn Page.tiles_across(mut p: Page, mut x: Plan, h: f32, gap_y: f32) needs { looks
         for j in x.tiles[i].c..x.tiles[i].c + x.tiles[i].cn { let t = x.columns[j.to_u64()]; auto = auto || t.min == BY_AUTO; fr = fr || t.max == FR }
         let none = clips || !auto || (fr && x.tiles[i].cn > 1)
         let edges = across(x.tiles[i].s)
-        x.tiles[i].least = if p.s.owns[e].min_w.unit == .Auto && none { m + edges } else if p.s.owns[e].min_w.unit != .Auto && p.s.owns[e].open_w() { std.f32.min(m + std.f32.max(p.width_said(b, p.s.owns[e].min_w, OPEN, edges), edges), w.0) } else { w.0 }
+        x.tiles[i].least = if p.s.owns[e].min_w.unit == .Auto && none { m + edges } else if p.s.owns[e].min_w.unit != .Auto && (p.s.owns[e].open_w() || p.s.kept.is_share(p.s.owns[e].width)) { std.f32.min(m + std.f32.max(p.width_said(b, p.s.owns[e].min_w, OPEN, edges), edges), w.0) } else { w.0 }
     }
 }
 
@@ -768,7 +768,10 @@ fn Page.lay_grid(mut p: Page, b: u32, q: Room) needs { looks.letters.Letters } {
         }
         x.tiles[i].min = outer
         x.tiles[i].max = outer
-        x.tiles[i].least = if p.s.owns[e].min_h.unit == .Auto && (clips || fr && t.rn > 1) && !p.s.owns[e].height.is_said() { z.m[0] + z.m[2] + along(z) } else { outer }
+        x.tiles[i].least = if p.s.owns[e].min_h.unit == .Auto && (clips || fr && t.rn > 1) && !p.s.owns[e].height.is_said() { z.m[0] + z.m[2] + along(z) } else if p.s.owns[e].min_h.unit != .Auto && p.s.owns[e].open_h() && !is_content_word(p.s.owns[e].min_h) {
+            // A least height that is said takes the place of the one by content.
+            std.f32.min(z.m[0] + z.m[2] + std.f32.max(p.size_of(e, p.s.owns[e].min_h, OPEN, along(z)), along(z)), outer)
+        } else { outer }
         if shares_y {
             // Its items ask instead of it.
             let (before, after) = (z.m[0] + z.b[0] + z.p[0], z.m[2] + z.b[2] + z.p[2])

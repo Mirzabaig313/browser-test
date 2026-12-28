@@ -58,6 +58,10 @@ pub const SCROLL: u8 = 3
 @derive(Copy, Eq)
 pub struct Text {
     pub color: u32 = BLACK
+    /// What fields are coloured with; `Word(0)`: as they come.
+    pub accent: Val = Val.Word(0)
+    /// What fills the letters, if it is not `color`.
+    pub letter_fill: Val = Val.Word(0)
     /// The names of the fonts, small and with commas between them, as an atom.
     pub family: u32 = 0
     pub size: f32 = 16.0
@@ -67,6 +71,8 @@ pub struct Text {
     /// How much larger `zoom` makes all lengths, here and in what stands around.
     pub zoom: f32 = 1.0
     pub letter: f32 = 0.0
+    /// The same as a share of the size, if it was said so.
+    pub letter_part: f32 = 0.0
     pub word: f32 = 0.0
     pub indent: Len = Len {}
     pub tab: f32 = 8.0
@@ -103,7 +109,8 @@ pub struct Text {
     pub odd_clip: bool = false
     pub said: bool = false
     pub italic: bool = false
-    pub small_caps: bool = false
+    /// Letters drawn as capitals: one of the words of `font-variant-caps`.
+    pub small_caps: u8 = 0
     pub align: u8 = 0
     pub case: u8 = 0
     pub keep_spaces: bool = false
@@ -310,7 +317,7 @@ pub struct Style { pub t: Text = Text {}, pub o: Own = Own {} }
 @derive(Copy, Eq, Show, Ord)
 pub enum Prop {
     // Taken over by children.
-    Direction, FontSize, FontFamily, FontWeight, FontStyle, FontCaps, LineHeight, Color
+    Direction, FontSize, FontFamily, FontWeight, FontStyle, FontCaps, LineHeight, Color, Accent, TextFill
     LetterSpacing, WordSpacing, TextAlign, TextAlignLast, TextJustify, Hyphens, AutoSpace, Smoothing, TextIndent, TextTransform, WhiteCollapse, WrapMode, WrapStyle, WordBreak, OverflowWrap, LineBreak, TabSize
     ListType, ListImage, ListPosition, Visibility, BorderCollapse, SpacingX, SpacingY, CaptionSide, Quotes, Cursor, PointerEvents, UnderlineOffset, TextShadow, FontAlternates, FontFeatures, FontAxes, FontStretch, FontNumeric, FontLigatures, FontKerning
     Fill, Stroke, StrokeWidth, FillRule, ClipRule, FillOpacity, StrokeOpacity, LineCap, LineJoin, DashArray, DashOffset, MiterLimit
@@ -335,7 +342,7 @@ pub enum Prop {
     AnimName, AnimTime, AnimDelay, AnimTimes, AnimWay, AnimFill, AnimEase, AnimState, TransProp, TransTime, TransDelay, TransEase
     // Stand for several.
     All, Margin, MarginBlock, MarginInline, Padding, PaddingBlock, PaddingInline, Inset, InsetBlock, InsetInline
-    Border, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStart, BorderEnd, BorderBlock, BorderInline, BorderWidth, BorderStyle, BorderColor, BorderRadius
+    Border, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStart, BorderEnd, BorderBlock, BorderInline, InlineWidth, InlineStyle, InlineColor, BlockWidth, BlockStyle, BlockColor, BorderWidth, BorderStyle, BorderColor, BorderRadius
     Outline, Background, BackPosition, Mask, MaskPosition, Font, Flex, FlexFlow, Gap, PlaceItems, PlaceSelf, PlaceContent, GridTemplate, GridWhole, GridRow, GridColumn, GridArea
     ListStyle, Overflow, TextDecoration, Columns, WhiteSpace, TextWrap, Container, BorderSpacing, FontVariant, TextBox, Animation, Transition, GuessSize, AnimRange
 }
@@ -378,10 +385,10 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .FontFamily => s.t.family = as_text(v)
         .FontWeight => s.t.weight = as_num(v)
         .FontStyle => s.t.italic = as_on(v)
-        .FontCaps => s.t.small_caps = as_on(v)
+        .FontCaps => s.t.small_caps = as_word(v)
         .LineHeight => s.t.line = as_len(v)
         .Color => s.t.color = as_ink(v).over(s.t.color)
-        .LetterSpacing => s.t.letter = as_num(v)
+        .LetterSpacing => match v { .Len(l) if l.unit == .P => { s.t.letter_part = l.v; s.t.letter = l.v * s.t.size }, _ => { s.t.letter_part = 0.0; s.t.letter = as_num(v) } }
         .WordSpacing => s.t.word = as_num(v)
         .TextAlign => s.t.align = as_word(v)
         .TextAlignLast => s.t.align_last = as_word(v)
@@ -424,6 +431,8 @@ pub fn Style.put(mut s: Style, p: Prop, v: Val, k: Store) {
         .UnderlineOffset => s.t.under = as_len(v)
         .TextShadow => s.t.shadows = as_list(v)
         .Fill => s.t.fill = v
+        .Accent => s.t.accent = v
+        .TextFill => s.t.letter_fill = v
         .Stroke => s.t.stroke = v
         .StrokeWidth => s.t.stroke_width = as_len(v)
         .FillRule => s.t.odd_fill = as_on(v)
@@ -620,10 +629,10 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .FontFamily => texted(s.t.family)
         .FontWeight => .Num(s.t.weight)
         .FontStyle => flag(s.t.italic)
-        .FontCaps => flag(s.t.small_caps)
+        .FontCaps => .Word(s.t.small_caps)
         .LineHeight => .Len(s.t.line)
         .Color => .Ink(.Is(s.t.color))
-        .LetterSpacing => .Len(px(s.t.letter))
+        .LetterSpacing => .Len(if s.t.letter_part != 0.0 { Len { unit: .P, v: s.t.letter_part } } else { px(s.t.letter) })
         .WordSpacing => .Len(px(s.t.word))
         .TextAlign => .Word(s.t.align)
         .TextIndent => .Len(s.t.indent)
@@ -661,6 +670,8 @@ pub fn Style.get(s: Style, p: Prop, mut k: Store) -> Val {
         .UnderlineOffset => .Len(s.t.under)
         .TextShadow => listed(s.t.shadows)
         .Fill => s.t.fill
+        .Accent => s.t.accent
+        .TextFill => match s.t.letter_fill { .Ink(k) => .Ink(k), _ => .Ink(.Is(s.t.color)) }
         .Stroke => s.t.stroke
         .StrokeWidth => .Len(s.t.stroke_width)
         .FillRule => flag(s.t.odd_fill)

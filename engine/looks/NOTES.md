@@ -26,6 +26,7 @@ fonts and pictures, because these come from strangers. The parser of HTML is not
 | `pick.blood` | which file an `<img>` shows, reading it at the size it is drawn, drawings (SVG) as pictures, letters in colours |
 | `boxes.blood` | boxes from styles, also fields, lists, broken pictures |
 | `flow.blood`, `lines.blood`, `flex.blood`, `grid.blood`, `table.blood` | where the boxes lie |
+| `math.blood`, `signs.blood` | formulas (MathML Core): one box for the page, with the places of all elements in it; the room beside signs |
 | `rects.blood`, `change.blood` | places of elements; doing again only what a change touches |
 | `spans.blood` | places of letters inside of a text, for `Range` |
 | `ask.blood` | what scripts ask: styles as text, sizes, scrolling, what lies under a point, shown text; several documents, frames, pictures by node |
@@ -154,7 +155,11 @@ element goes up to the next. Over a page of 165,000 points this is the differenc
 - A picture whose address nobody has answered has no size of its own; one that was answered without a picture is a broken one.
 - Hyphens (`hyphens: auto`) come from CoreFoundation, which is opened while the program runs. A sandbox that forbids that gives a page without hyphens, not an error.
   Linux has no rules of its own, so there they are part of `letters` (crate `hypher`): English, German, French, Spanish, Italian, Danish, Dutch, Ukrainian. Rules of other
-  languages are under licences that ask for more than MIT does, so words of those stay whole.
+  languages are under licences that ask for more than MIT does, so words of those stay whole. As in Chrome there, English keeps three letters after the hyphen, a word
+  with a sign inside stays whole, and the last word of a paragraph may be parted; on macOS that one stays whole.
+- Fields take `accent-color`. The letters of a page can have another colour than `color` (`-webkit-text-fill-color`): lines, shadows and frames keep `color`.
+- The fields for dates and times show month, day, year and hours up to 12, whatever the language of the page.
+- When content becomes smaller, what was scrolled further than it goes now is moved back at the next layout.
 - A letter that comes closer to the space after it makes its word narrower, not the space: it counts at the end of a line and for the element around the word too.
 - An element with `vertical-align: top` or `bottom` takes all that is in it along (`EdgeGroup` in `lines.blood`): the group has a height of its own, and goes to its edge
   when the line is as tall as it will be.
@@ -165,7 +170,7 @@ element goes up to the next. Over a page of 165,000 points this is the differenc
 ### Tests of web-platform-tests
 
 Pages with a reference and without scripts from ten folders of `css/`, both sides drawn here and compared point by point with the
-tolerance that the test names; commit 4ad746aa. 8,474 of 11,097 pass (76.4 %), Chromium 161 on the same pages 8,642.
+tolerance that the test names; commit 4ad746aa. On Linux 8,663 of 11,097 pass (78.1 %), Chromium 161 on the same pages 8,642.
 Left out: tests that need scripts, tests called tentative, and tests of printing.
 
 ### Questions
@@ -268,7 +273,8 @@ No wrong results of the compiler were found.
 
 - `filter` other than `blur`, and `backdrop-filter`; borders `groove` and `ridge` as two halves, `double` around round corners,
   dashed outlines; copies by `use` that take their colour from where they are used.
-- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `pattern`, `marker`, `filter`, `foreignObject`. MathML.
+- In SVG: `image`, `mask` as a style, `clip-path` as a style with a name, `pattern`, `marker`, `filter`, `foreignObject`.
+- Formulas: signs that grow sideways, `menclose`, `columnalign`, borders and padding of the parts, pieces of HTML in them (their words are shown).
 - Pictures: AVIF (its size is read, so the page keeps its shape; the place stays empty), moving GIF and WebP, colour profiles, the small sign for a broken picture, `-webkit-gradient(...)`, a page's fragment (`a.svg#part`).
 - Letters in colours: cones between two circles that do not share their middle, and some of the ways to put layers together (`in`, `out`, `atop`, `xor`);
   shadows of emoji.
@@ -276,8 +282,7 @@ No wrong results of the compiler were found.
 - Outlines of PingFang: Apple keeps them in a table of its own (`hvgl`). Letters are drawn from Hiragino Sans GB at the
   widths of PingFang.
 - Upright text and other writing modes, masonry, `flex-wrap: balance`, buttons and marks for scrolling.
-- `::first-line`, `font-variant-east-asian`; joined letters (ligatures, Arabic) across the borders of elements, kerning does go across.
-- A word that is spread over several elements has no hyphens of its own (`hyphens: auto`).
+- `::first-line` of a block whose first line stands in a block inside of it, its background, and `text-transform` in it; `font-variant-east-asian`; joined letters (ligatures, Arabic) across the borders of elements, kerning does go across.
 - `@font-face` files that differ only in `font-stretch` are not told apart; an axis for the width is used.
 - `@scope` without a root in brackets, and the rule that the nearer scope wins.
 - The places of lines that a clamp hides are not those of Chrome.
@@ -287,6 +292,8 @@ No wrong results of the compiler were found.
 ## Licence
 
 Own code. The Rust part uses `read-fonts`, `harfrust`, `wuff` and `memmap2` (MIT or Apache 2.0) in exact versions, and for pictures `png`, `jpeg-decoder`, `image-webp` and
-`gif` (MIT or Apache 2.0). On Linux `hypher` (MIT or Apache 2.0) with rules of words under the MIT licence, the English ones under a notice as free. The tables in
+`gif` (MIT or Apache 2.0). On Linux `hypher` (MIT or Apache 2.0) with rules of words under the MIT licence, the English ones under a notice as free. The table in
+`signs.blood` is made from the operator dictionary of the W3C document "MathML Core" (W3C Software and Document License). The notices of both are in
+`NOTICE.txt`; they belong beside every built program, too. The tables in
 `classes.blood` are made from the Unicode Character Database (Unicode licence). The formulas for blending and for the three means of a blur are those of the W3C
 documents "Compositing and Blending" and "Filter Effects".
