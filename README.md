@@ -94,7 +94,7 @@ In [web-platform-tests](wpt/README.md), the tests that the makers of browsers sh
 
 ## Run it on your computer
 
-You need Linux x64 or a Mac with Apple silicon, Node 22.12 or later, Python 3, `tar`, `unzip`, and about 1.5 GB of free disk. There are no packages to install. Close other programs first.
+You need Linux x64 or a Mac with Apple silicon, Node 22.12 or later, Python 3, `tar`, `unzip`, and about 1.5 GB of free disk. There are no packages to install. Close other programs first. `node newest.mjs` says whether one of the tested programs has a newer release by now.
 
     node test.mjs                            # tests the benchmark itself, without a browser
     node fetch.mjs                           # downloads the programs and compares their checksums

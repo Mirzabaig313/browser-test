@@ -74,6 +74,11 @@ jobs:
           node-version: 24
       - name: Test the benchmark itself
         run: node test.mjs
+      - name: Is there something newer than what is tested here?
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node newest.mjs | sort | tee newest.txt; if grep -q 'there is' newest.txt; then { echo '**Older than the newest release:**'; echo; grep 'there is' newest.txt | sed 's/^/- /'; echo; } >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Fetch the programs, in exact versions with checksums
         run: node fetch.mjs
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

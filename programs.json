@@ -1,18 +1,18 @@
 {
   "blood": {
-    "version": "0.1.8",
+    "version": "0.1.12",
     "licence": "MIT",
     "home": "https://github.com/context-dot-dev/blood-browser",
     "linux-x64": [
       {
-        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-linux-x64/-/blood-browser-linux-x64-0.1.8.tgz",
-        "sha256": "97c8888ad4cd0d7cf161375cee34d1afef70e5d427f3dceebe315d3cef48660d"
+        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-linux-x64/-/blood-browser-linux-x64-0.1.12.tgz",
+        "sha256": "b76e4b5da23b403b74a3a136e06e3176807b5d4831d4e7bfdf13dd14611872f1"
       }
     ],
     "darwin-arm64": [
       {
-        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-darwin-arm64/-/blood-browser-darwin-arm64-0.1.8.tgz",
-        "sha256": "292632ccd3ea9f90b8164bb42f5627d1f36142de3ff8d78661de32737cc3bab8"
+        "url": "https://registry.npmjs.org/@context-dot-dev/blood-browser-darwin-arm64/-/blood-browser-darwin-arm64-0.1.12.tgz",
+        "sha256": "d5eec2318f8901fd7d6f0e5c547d8663a05b742c56248aba34882aec23e1fffa"
       }
     ],
     "main": "bin/blood-browser"
@@ -54,31 +54,31 @@
     "main": "moli"
   },
   "obscura": {
-    "version": "0.2.9",
+    "version": "0.3.0",
     "licence": "Apache-2.0",
     "home": "https://github.com/h4ckf0r0day/obscura",
     "linux-x64": [
       {
-        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux.tar.gz",
-        "sha256": "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25"
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz",
+        "sha256": "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd"
       }
     ],
     "darwin-arm64": [
       {
-        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-aarch64-macos.tar.gz",
-        "sha256": "4b3dbc9326c935954c6e7f7f119d5e0919b7e9c8647e713f415b87bd036813ca"
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-aarch64-macos.tar.gz",
+        "sha256": "74a613f48712f0d2668599d71819db5087e86e23617b4f4c4fbb498d71d606c8"
       }
     ],
     "main": "obscura"
   },
   "obscura-webgl": {
-    "version": "0.2.9",
+    "version": "0.3.0",
     "licence": "Apache-2.0",
     "home": "https://github.com/h4ckf0r0day/obscura",
     "linux-x64": [
       {
-        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-x86_64-linux-webgl-preview.tar.gz",
-        "sha256": "462464e3d7c0cf23b1ea16e0ce9807ec9dacc211fc53ad4266e4ed99b4e19d11"
+        "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux-webgl-preview.tar.gz",
+        "sha256": "cb16cfcea59428b99691497019d10427bd9234217b0a394ff472c1ea1bb8eedf"
       }
     ],
     "main": "obscura"
@@ -170,14 +170,14 @@
     "main": "client/index.js"
   },
   "bloodwright-core": {
-    "version": "0.1.0-alpha.2",
+    "version": "0.1.0-alpha.3",
     "licence": "Apache-2.0",
     "home": "https://github.com/raihankhan-rk/bloodwright",
     "any": [
       {
-        "url": "https://registry.npmjs.org/bloodwright-core/-/bloodwright-core-0.1.0-alpha.2.tgz",
+        "url": "https://registry.npmjs.org/bloodwright-core/-/bloodwright-core-0.1.0-alpha.3.tgz",
         "into": "node_modules/bloodwright-core",
-        "sha256": "f49859d7dc5630fd85de9a561171091869c8b6196ecae68bc8cead585b068d84"
+        "sha256": "f7536aa0c96595dc8dbbb4e325f0f18a7ad16313f1c98516958fa3c3f26b96cf"
       },
       {
         "url": "https://registry.npmjs.org/playwright/-/playwright-1.66.1.tgz",
