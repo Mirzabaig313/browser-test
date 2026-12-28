@@ -69,6 +69,7 @@ The usual settings of each program, or what its documentation recommends for the
 | Moli | `--layout` for clicking, pictures and websites, `--resource` for pictures with images, as its documentation says. Plain for reading, load and memory |
 | Obscura | `--allow-private-network`, because the pages are on the same computer. For WebGL on Linux x64 its separate WebGL preview |
 | Puppeteer, agent-browser, Owl Headless, Bloodwright of raihankhan-rk | On Linux without Chromium's sandbox where they have a switch for it. Playwright does so by itself |
+| Owl engine | Only on Macs. Used over MCP like an agent does: it finds what it clicks by the name that a person sees. `JSC_useJIT=0`: on a person's Mac the system does not let it compile scripts while they run, but on the Macs of GitHub that protection is off, and it would be faster there than it really is |
 | All with Chromium | Only for 3D: the same switches for all, see [`drivers/chromium.mjs`](drivers/chromium.mjs). On a Mac they turn on the graphics card. The Bloodwright of Thimorrow refuses such switches and runs without them |
 
 Pages have 1280 x 720 points.

@@ -1,6 +1,8 @@
 // The engine in engine/ of this repository, made by the people who made this benchmark. Macs with Apple chips only. An agent uses it over MCP:
 // it gives every page as text with numbers for links and fields, and clicks by these numbers. Pictures of a full page come in parts, which
 // counts as not offered here; it has no PDF.     OWL_ENGINE=path/to/owl-keeper
+// On a person's Mac the system does not let it compile scripts while they run. The Macs of GitHub have that protection switched off, and it would
+// be faster there than it really is: so the compiler is off here by name.
 import { mcp } from '../drivers/mcp.mjs';
 
 export default {
@@ -9,7 +11,7 @@ export default {
     const all = [];
     // Every agent starts a program of its own.
     const page = async () => {
-      const s = await mcp(o, o.where('owl-engine'), ['--size', '1280x720']); all.push(s);
+      const s = await mcp(o, o.where('owl-engine'), ['--size', '1280x720'], { JSC_useJIT: '0' }); all.push(s);
       let text = '';
       const show = async (name, args) => { text = (await s.tool(name, args)).text };
       const js = async code => JSON.parse((await s.tool('script', { code: `return JSON.stringify([await (${code})])` })).text)[0] ?? null;

@@ -4,7 +4,7 @@ An open benchmark for headless browsers: programs that open web pages without a 
 
 It measures whether a browser gets the right result, how long that takes, and how much memory and processor time it needs. Every result is checked. A fast wrong answer counts as wrong.
 
-**Who made it.** Made by Mirza Labs, who also make Owl Headless, one of the tested browsers. So do not trust us, check: all programs get the same pages and the same checks, the source of every task is here, and every run keeps all raw data and pictures. If a browser is treated unfairly, please open an issue.
+**Who made it.** Made by Mirza Labs, who also make Owl Headless and the Owl engine, two of the browsers that can be tested. So do not trust us, check: all programs get the same pages and the same checks, the source of every task is here, and every run keeps all raw data and pictures. If a browser is treated unfairly, please open an issue.
 
 ## Results
 

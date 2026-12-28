@@ -33,7 +33,7 @@ export function tables({ about, rows, cut }, weights) {
 
   const c = about.computer, before = rows.filter(r => r.task === 'before'), loud = before.filter(r => r.busy > .25).length, rounds = Math.max(0, ...rows.map(r => r.round + 1));
   out.push(`Computer: ${c.runner ? c.runner + ', ' : ''}${c.system}, ${c.processor}, ${c.processors} processors, ${c.memoryGiB} GiB, Node ${c.node}. Started ${about.started}. ${rounds} of ${about.rounds} rounds.`);
-  out.push('Made by Mirza Labs, who also make Owl Headless, one of the tested programs. The programs are in the order of the alphabet, not of their results.');
+  out.push('Made by Mirza Labs, who also make Owl Headless and the Owl engine, two of the programs that can be tested. The programs are in the order of the alphabet, not of their results.');
   for (const x of Object.values(about.leftOut)) out.push(`Left out: ${x.title}, because ${x.why}.`);
   if (loud) out.push(`**Warning:** before ${loud} of ${before.length} parts other programs used more than a quarter of the processors. The times are not reliable.`);
   if (cut) out.push(`${cut} parts were cut off when the benchmark was stopped, and were done again. Their lines are in the raw data and do not count.`);

@@ -37,4 +37,6 @@ runs:
         engine-out/owl-keeper --stats http://127.0.0.1:8123/a.html | tee "$RUNNER_TEMP/a.txt"; kill $s; grep -q "scripts run 42" "$RUNNER_TEMP/a.txt"
     - name: Pack
       shell: bash
-      run: tar czf engine.tar.gz engine-out
+      env:
+        CHANGED: ${{ inputs.patch != '' && ', with a change that is tried' || '' }}
+      run: echo "commit ${GITHUB_SHA::7}$CHANGED" > engine-out/commit; tar czf engine.tar.gz engine-out
