@@ -55,8 +55,8 @@ a = Agent(*LOW); t = a.tool("open", url=U + "/worker-fat.html"); t = t if "Limit
 a = Agent(*LOW); t = a.tool("open", url=U + "/both.html"); end = time.time() + 8
 while "Limit: the page was ended" not in t and time.time() < end: time.sleep(.2); t += a.tool("read")
 check("memory, a page that takes it itself: the worker goes first, then the page", t, "Limit: a worker of the page was ended", "Limit: the page was ended"); a.end()
-# With the card a page has 512 MB more, and the line counts them.
-FILES["/much.html"] = "<p>page</p><script>window.all = []; for (let i = 0; i < 80; i++) all.push(new Uint8Array(8e6).fill(7));</script>"
+# With the card a page has 512 MB more, and the line counts them. It draws first: where the card has a process of its own, that starts then.
+FILES["/much.html"] = "<p>page</p><script>const g = document.createElement('canvas').getContext('webgl2'); g.clear(16384); g.finish(); window.all = []; for (let i = 0; i < 80; i++) all.push(new Uint8Array(8e6).fill(7));</script>"
 a = Agent("--memory", "50", "--with-3d"); t = a.tool("open", url=U + "/much.html"); t = t if "Limit:" in t else t + a.until(); check("memory, with the card: the numbers are right", t, "took more than 562 MB. owl-keeper --memory 612 allows twice as much", once); a.end()
 # Without a conversation the line goes to the errors, so that the text stays clean.
 r = subprocess.run([K + "/owl-keeper", *LOW, U + "/spin.html"], capture_output=True, text=True, timeout=30); check("time, one page as text: the line is among the errors", r.stderr, "Limit: a script of the page was ended"); check("time, one page as text: not in the text", r.stdout, "after", lambda t: "Limit:" not in t)

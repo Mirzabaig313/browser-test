@@ -108,7 +108,7 @@ pub fn Desk.leave(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.Sy
 }
 
 /// Memory of all pages in MB.
-priv fn Desk.takes(d: Desk) -> u64 needs { owl.keeper.child.System } { let n: u64 = 0; for t in d.tabs { if t.k.pid() > 0 { n += owl.keeper.child.usage(t.k.pid()).now / 1_048_576 } }; n }
+priv fn Desk.takes(d: Desk) -> u64 needs { owl.keeper.child.System } { let n: u64 = 0; for t in d.tabs { if t.k.pid() > 0 { n += t.k.takes() / 1_048_576 } }; n }
 /// Closes pages that nobody uses while all together take too much, the one unused for longest first. Never one in which something was done.
 priv fn Desk.trim(mut d: Desk) needs { owl.keeper.wire.Flow, owl.keeper.child.System, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
     if d.close_over == 0 || d.tabs.len() < 2 { return }
@@ -232,7 +232,7 @@ pub fn Desk.list(d: Desk) -> Vec<(str, str, str)> needs { owl.keeper.child.Syste
     let out: Vec<(str, str, str)> = []
     for i in 0..d.tabs.len() {
         let is = d.tabs[i].k.is_open()
-        let mb = if is { owl.keeper.child.usage(d.tabs[i].k.pid()).now / 1_048_576 } else { 0 }
+        let mb = if is { d.tabs[i].k.takes() / 1_048_576 } else { 0 }
         let at = if is { d.tabs[i].k.url() } else if d.tabs[i].at.len() > 0 { d.tabs[i].at.clone() } else { "about:blank" }
         let name = d.users[d.tabs[i].user].name.clone()
         let words = d.tabs[i].k.view.words()

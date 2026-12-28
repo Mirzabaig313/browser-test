@@ -7,6 +7,7 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_str()?.to_string())).unwrap_or_default();
+    owl_box::count_shared();
     owl_box::owl_box_begin();
     if args.first().is_some_and(|a| a == "--check") {
         std::process::exit(check(&folder, args.len() > 1));

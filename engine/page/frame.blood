@@ -13,6 +13,8 @@ pub extern service Sys {
     fn leave(code: i32) = "_exit"
     fn nap(us: u32) -> i32 = "usleep"
     fn pid() -> i32 = "getpid"
+    /// See `card`.
+    fn card() -> u64 = "owl_line_card"
     fn usage(pid: i32, flavor: i32, @ptr mut room: [u64]) -> i32 = "proc_pid_rusage"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv"
     fn getenv(name: std.ffi.CStr) -> Option<std.ffi.CStr> = "getenv"
@@ -100,9 +102,12 @@ pub fn wait(ms: i32) -> bool needs { Sys } {
     Sys.poll(mut p, 1, ms) > 0
 }
 
-/// Memory of this process as the system counts it, in MB with one digit: on Linux what it has for itself, on a Mac also what is packed.
+/// Bytes of the process of the graphics card. 0: this page never had one. On a Mac a page that draws does it itself.
+pub fn card() -> u64 needs { Sys } { if std.os.linux() { Sys.card() } else { 0 } }
+/// Memory of this process as the system counts it, in MB with one digit: on Linux what it has for itself, on a Mac also what is packed. With what the
+/// process of the graphics card takes for this page: both have one limit together.
 pub fn memory() -> f64 needs { Sys } {
-    let bytes = if std.os.target() is .Linux { Sys.used() } else { memory_mac() }
+    let bytes = card() + if std.os.target() is .Linux { Sys.used() } else { memory_mac() }
     ((bytes.to_f64() / 104_857.6) + 0.5).floor() / 10.0
 }
 fn memory_mac() -> u64 needs { Sys } {

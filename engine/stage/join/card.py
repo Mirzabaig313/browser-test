@@ -11,7 +11,21 @@ KEEPER = [K + "/owl-keeper", *(["--card-beside"] if MAC else [])]
 GL = re.search(r"<script>(.*)</script>", open(HERE + "/gl.html").read(), re.S)[1].replace("document.title = 'gl ' + [...b]", "document.body.append('GL ' + [...b])")
 GPU = open(HERE + "/gpu.html").read().replace("document.title = 'gpu ' + format", "document.body.append('GPU ' + format)")
 SAY = "const say = (t) => { const p = document.createElement('p'); p.textContent = t; document.body.append(p); };"
+# So many pieces of 8 MB in the page, and so many on the card, a few at a time.
+BOTH = """<body><p>page</p><script type=module>const d = await (await navigator.gpu.requestAdapter()).requestDevice(), here = [], there = [], b = new Uint8Array(8e6).fill(7);
+  const go = () => { for (let i = 0; i < 4; i++) { if (here.length < %d) here.push(new Uint8Array(8e6).fill(7));
+      if (there.length < %d) { const x = d.createBuffer({ size: 8e6, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); d.queue.writeBuffer(x, 0, b); there.push(x); } }
+    if (here.length < %d || there.length < %d) setTimeout(go, 20); else d.queue.onSubmittedWorkDone().then(() => document.body.append('all is there')); }; go();</script>"""
 P = {
+    # One thing that is larger than all that a page may have on the card: an error, and nothing is taken.
+    "/one": """<body><script type=module>const a = await navigator.gpu.requestAdapter(), most = a.limits.maxBufferSize, d = await a.requestDevice({ requiredLimits: { maxBufferSize: most } }), say = (t) => document.body.append(t + '; ');
+  const one = async (f) => { d.pushErrorScope('out-of-memory'); d.pushErrorScope('validation'); f(); const v = await d.popErrorScope(), m = await d.popErrorScope(); return (v ?? m)?.constructor.name; };
+  say('at most ' + (most <= 512 * 1048576)); say('buffer ' + await one(() => d.createBuffer({ size: most + 4, usage: 8 }))); say('texture ' + await one(() => d.createTexture({ size: [8192, 8192], format: 'rgba32float', usage: 4 })));
+  say('small ' + await one(() => d.createBuffer({ size: 1e6, usage: 8 }))); say('all is there');</script>""",
+    # Many in one task, without a pause in which the page could look.
+    "/task": """<body><script type=module>const d = await (await navigator.gpu.requestAdapter()).requestDevice(), b = new Uint8Array(8e6).fill(7), there = []; d.onuncapturederror = () => {};
+  for (let i = 0; i < 200; i++) { const x = d.createBuffer({ size: 8e6, usage: 8 }); d.queue.writeBuffer(x, 0, b); there.push(x); } await d.queue.onSubmittedWorkDone(); document.body.append('all is there');</script>""",
+    "/much": BOTH % (40, 48, 40, 48), "/less": BOTH % (16, 16, 16, 16),
     "/none": "<body><p>nothing to draw</p><canvas id=c></canvas>",
     # Asks, but draws nothing that needs the card.
     "/flat": f"<body><script>{SAY} say('2d ' + document.createElement('canvas').getContext('2d'));</script>",
@@ -136,6 +150,27 @@ with tempfile.TemporaryDirectory() as d:
     from scene import points
     p = points(d + "/p.png") if os.path.exists(d + "/p.png") else None
     say("/worker: the page shows both canvases", p and p(50, 50) == (0, 255, 0) and p(210, 110) == (0, 0, 255), (p and (p(50, 50), p(210, 110)), r.stderr))
+# Page and card have one limit together, here 50 + 512 MB. 320 MB in the page and 384 on the card are too much, though neither is so alone.
+for path in "/much", "/less":
+    g = Agent("--memory", "50"); t = g.tool("open", url=U + path); end = time.time() + 15
+    while "Limit:" not in t and "all is there" not in t and time.time() < end: time.sleep(.2); t += g.tool("read")
+    if path == "/less": say("a page and its card that take 256 MB together go on", "all is there" in t and "Limit:" not in t, t)
+    else: say("a page and its card that take 704 MB together are ended", "with its process for the graphics card, took more than 562 MB. owl-keeper --memory 612 allows" in t and not g.cards(), (t, g.children()))
+    if path == "/much": t = g.tool("open", url=U + "/less"); end = time.time() + 15
+    while path == "/much" and "Limit:" not in t and "all is there" not in t and time.time() < end: time.sleep(.2); t += g.tool("read")
+    if path == "/much": say("the next page begins without what the last one took", "all is there" in t and "Limit:" not in t, t)
+    g.end()
+g = Agent("--memory", "50"); t = g.tool("open", url=U + "/one") + g.tool("read"); say("one thing that is larger than the limit is refused, and the page goes on", "at most true; buffer GPUOutOfMemoryError; texture GPUOutOfMemoryError; small undefined; all is there" in t, t); g.end()
+g = Agent("--memory", "50"); most, over = [0], threading.Event()
+def weigh():
+    while not over.is_set():
+        mb = 0
+        for name, _, pid in g.children():
+            try: mb += own(pid)
+            except OSError: pass
+        most[0] = max(most[0], mb); time.sleep(.01)
+w = threading.Thread(target=weigh); w.start(); t = g.tool("open", url=U + "/task") + g.tool("read"); over.set(); w.join()
+say(f"many things in one task end near the limit of 562 MB, at most a quarter over it (most: {most[0]:.0f} MB)", ("Limit:" in t or "all is there" in t) and most[0] < 562 * 1.25, t); g.end()
 g = Agent("--no-3d"); t = g.tool("open", url=U + "/gl"); say("--no-3d starts nothing", "GL 128" not in t and not g.cards(), (t, g.children())); g.end()
 g = Agent(); g.tool("open", url=U + "/late"); before = g.cards(); t = g.tool("click", item=0) + g.tool("read")
 say("a page that draws after a click has it then, and is not opened again", not before and "GL 128" in t and len(g.cards()) == 1, (before, t)); g.end()

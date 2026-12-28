@@ -235,6 +235,11 @@ do, so the card has a process of its own there, `owl-card`. A 2D canvas is missi
   take 20 s; after that the card counts as gone.
 - On Linux a file of three.js opens no page a second time: the card can come at any time.
 - When `owl-card` ends for any reason, contexts and devices are lost as the standard says, and the page goes on. It is not started again for that page.
+- Page and `owl-card` have one limit together: 500 MB, and 512 more once the page has a card (`--memory` changes both). `owl-card` writes down what it takes after each
+  piece of work, at most every 2 ms, and the page adds that to its own when it looks at its memory. Over the limit the page ends and `owl-card` with it; the next page
+  gets new processes. While the page waits for one long call it cannot look, so the keeper looks too, five times a second, and ends both when they are more than a quarter over
+  the limit twice in a row. A single buffer or texture that is larger than what the page still has on the card (512 MB in all) is refused before it is made. Until 28 December 2026 only the page's own memory counted there, so a scene could take more on Linux than on a Mac. Before that change 40 examples of three.js were tried on Linux:
+  the most was 782 MB for all processes (`webgpu_mrt`), less than the 1012 MB of today. They have not all been tried again with the common limit yet. `join/card.py` tests it.
 - What `owl-card` cannot do any more when it reads the first byte of a page: `owl-card --check`. It may run memory that it has written, and the page process may not.
 - The cube of WebGPU: all points as on a Mac with llvmpipe, 99.99 % with SwiftShader. The same with WebGL: 99.96 % and 99.89 %.
 - On a Mac several samples for each point live in the card's fast memory only (`EXT_multisampled_render_to_texture`). ANGLE over Vulkan took new memory for that with

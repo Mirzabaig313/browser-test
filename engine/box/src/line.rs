@@ -5,7 +5,7 @@
 //! other one wrote before it is used, and copies bytes out once before anybody looks at them.
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use libc::{c_int, c_long};
@@ -38,6 +38,21 @@ pub struct Line {
     dead: bool,
 }
 
+/// The head of the first line. It stays for as long as the process lives, as every thread may ask for it at any time.
+static FIRST: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// In the head of the first line: KB of memory that the process of the card takes, as it says itself. 0: it has said nothing yet.
+fn taken() -> Option<&'static AtomicU32> {
+    let at = FIRST.load(SeqCst);
+    // SAFETY: inside the head, and straight; the piece is never given back.
+    (!at.is_null()).then(|| unsafe { &*at.add(640).cast() })
+}
+/// For the card: so many bytes it takes now. The page counts them with its own, see `owl_line_card`.
+pub fn takes(bytes: u64) {
+    if let Some(t) = taken() {
+        t.store((bytes >> 10).clamp(1, u32::MAX.into()) as u32, SeqCst);
+    }
+}
+
 /// The other side is gone, or what it wrote makes no sense.
 #[derive(Debug)]
 pub struct Gone;
@@ -54,6 +69,14 @@ impl Line {
             let mut s: libc::stat = std::mem::zeroed();
             if libc::fstat(shared, &mut s) != 0 || (s.st_size as usize) < SIZE {
                 return None;
+            }
+            if world == 0 && FIRST.load(SeqCst).is_null() {
+                let head = libc::mmap(std::ptr::null_mut(), HEAD, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared, 0);
+                // Without it the memory of the card would not be counted.
+                if head == libc::MAP_FAILED {
+                    return None;
+                }
+                FIRST.store(head.cast(), SeqCst);
             }
             libc::mmap(std::ptr::null_mut(), PART, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared, (world * PART) as libc::off_t)
         };
@@ -144,6 +167,10 @@ impl Line {
             }
             if !self.lives() || self.patience.is_some_and(|p| waited > p) {
                 self.dead = true;
+                // What a process that has ended took is free again.
+                if self.me == 0 && !self.lives() {
+                    takes(0);
+                }
                 return Err(Gone);
             }
         }
@@ -323,6 +350,11 @@ pub extern "C" fn owl_line_waited(begins: bool) -> u64 {
 pub extern "C" fn owl_line_lately() -> bool {
     let l = LATELY.load(SeqCst);
     l != 0 && now() < l + 2000
+}
+/// Bytes that the process of the card takes, as it said last. They count as memory of the page. 0: there never was one; when it is gone, next to nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn owl_line_card() -> u64 {
+    taken().map_or(0, |t| u64::from(t.load(SeqCst).max(1)) << 10)
 }
 /// Gives this thread a line. The keeper has put the shared memory and the socket at 3 and 4: `wire/src/system/linux.rs`.
 #[unsafe(no_mangle)]

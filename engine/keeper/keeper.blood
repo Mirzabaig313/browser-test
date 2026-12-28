@@ -24,6 +24,8 @@ const KEEPER: u64 = 300_000_000
 const LOOK: u64 = 5_000_000
 /// It is also looked at before a piece of this size is taken, or many small ones, however long ago the last time was.
 const SOME: u64 = 1_000_000
+/// How often the memory of a page with a process for the card is looked at, in nanoseconds.
+const WEIGH: u64 = 200_000_000
 /// Bytes of `localStorage` of one website and of all together.
 const STORE: u64 = 11_000_000
 const STORES: u64 = 50_000_000
@@ -271,6 +273,9 @@ pub struct Keeper {
     cut: bool = false
     asked: u64 = 0
     looked: u64 = 0
+    /// When the memory of the page and its process for the card was looked at, and how often in a row it was far too much.
+    weighed: u64 = 0
+    heavy: u64 = 0
     said: Option<Said> = .None
     /// The page process ended by a fault of its own, not because it was told to or went over a limit.
     fault: bool = false
@@ -878,6 +883,11 @@ pub fn Keeper.too_large(k: Keeper) -> u64 { if k.pages.get_view(0) is .Some(p) {
 /// The time was up before the page came to rest.
 pub fn Keeper.is_unfinished(k: Keeper) -> bool { k.cut && !k.calm }
 pub fn Keeper.blocks(k: Keeper) -> bool { k.shared.blocker.len() > 0 }
+/// Bytes that the page takes, with its process for the graphics card.
+pub fn Keeper.takes(k: Keeper) -> u64 needs { owl.keeper.child.System } {
+    let .Some(p) = k.pages.get_view(0) else { return 0 }
+    owl.keeper.child.usage(p.child.pid).now + if p.child.card > 0 { owl.keeper.child.usage(p.child.card).now } else { 0 }
+}
 pub fn Keeper.pid(k: Keeper) -> i32 { if k.pages.get_view(0) is .Some(p) { p.child.pid } else { 0 } }
 
 /// `localhost`, or an address as a number.
@@ -1447,6 +1457,13 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
         k.looked = time
         if k.shared.full || owl.keeper.child.usage(owl.keeper.child.System.getpid()).now > KEEPER { k.close(); k.shared.full = false; fail Failed { text: "the page needs more than ${KEEPER / 1_000_000} MB for what it loads and sends" } }
     }
+    // A page ends itself over its limit. It cannot while it waits for one long call to the card, so with such a process it is also looked at from here. A quarter more
+    // is allowed, and it has to be so twice in a row: a page has time to let its workers go.
+    if k.pages[0].child.card > 0 && time - k.weighed > WEIGH {
+        k.weighed = time
+        k.heavy = if k.takes() / 1_048_576 > (k.o.memory_mb + 512) * 5 / 4 { k.heavy + 1 } else { 0 }
+        if k.heavy > 1 { k.heavy = 0; let t = k.over(true, false); if !k.limits.contains(t) { k.limits.push(t) }; k.close(); fail Failed { text: "the page took more memory than it may, and was ended" } }
+    }
     // Time in which nobody listened is not the silence of the page.
     if time - k.turned > SECOND { k.pages[0].heard += time - k.turned }
     k.turned = time
@@ -1478,7 +1495,7 @@ priv fn Keeper.turn(mut k: Keeper, end: u64) needs { owl.keeper.wire.Flow, owl.k
     if again || now >= end { return }
     let most = (end - now) / 1_000_000 + 1
     k.tell()
-    owl.keeper.child.wait(k.pages[0].child.ears(), owl.keeper.wire.Flow.bell(), k.post.ear(), if k.pages[0].card { std.num.min(most, 500) } else { most })
+    owl.keeper.child.wait(k.pages[0].child.ears(), owl.keeper.wire.Flow.bell(), k.post.ear(), if k.pages[0].child.card > 0 { std.num.min(most, WEIGH / 1_000_000) } else if k.pages[0].card { std.num.min(most, 500) } else { most })
 }
 
 /// Takes one message of the page, if one is there as a whole. It can be large, so there is no copy of it.
@@ -1687,9 +1704,10 @@ priv fn Keeper.hear(mut k: Keeper, move m: owl.keeper.child.Message) needs { owl
 priv fn Keeper.over(k: Keeper, memory: bool, worker: bool) -> str {
     let who = if worker { "a worker of the page" } else if memory { "the page" } else { "a script of the page" }
     // A page with the graphics card has more from the start, see `begin`.
-    let card: u64 = if k.pages.len() > 0 && k.pages[0].card { 512 } else { 0 }
+    let beside = k.pages.len() > 0 && k.pages[0].child.card > 0
+    let card: u64 = if beside || (k.pages.len() > 0 && k.pages[0].card) { 512 } else { 0 }
     let most = k.o.memory_mb + card
-    if memory { return "Limit: $who was ended, because the page took more than $most MB. owl-keeper --memory ${most * 2 - card} allows twice as much; what would be enough is not known." }
+    if memory { return "Limit: $who was ended, because the page${if beside { ", with its process for the graphics card," } else { "" }} took more than $most MB. owl-keeper --memory ${most * 2 - card} allows twice as much; what would be enough is not known." }
     let s = k.o.script_seconds
     let long = if s == s.floor() { "${s.to_u64()}" } else { "$s" }
     "Limit: $who was ended, because it ran for more than $long s without a pause${if worker { " (or all workers together for four times that)" } else { "" }}. owl-keeper --script-seconds ${(s * 4.0).ceil().to_u64()} allows four times as much; what would be enough is not known."

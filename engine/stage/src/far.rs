@@ -97,6 +97,15 @@ enum Call {
     Native(&'static str, Native),
     Own(String),
 }
+/// Tells the page how much memory this process takes: both have one limit together. After each turn, and in between at most every 2 ms.
+fn count(now: bool) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if now || last.is_none_or(|t| t.elapsed().as_millis() >= 2) {
+        owl_box::line::takes(owl_box::owl_box_memory());
+        *last = Some(std::time::Instant::now());
+    }
+}
 /// Works until the page has gone. An error: why this process has to end.
 fn one(l: &mut Line, angle: &str) -> Answer<()> {
     let list: HashMap<&'static str, Native> = natives::ALL.iter().copied().collect();
@@ -137,6 +146,8 @@ fn one(l: &mut Line, angle: &str) -> Answer<()> {
                 own(name, &j, &mut before, &mut faults)
             }
         };
+        // Before the answer: then the page knows it when it goes on.
+        count(matches!(which.checked_sub(1).map(|i| calls.get(i)), Some(Some(Call::Own(_)))));
         if let Err(e) = &r && e == TOO_LONG {
             return Err(e.clone());
         }

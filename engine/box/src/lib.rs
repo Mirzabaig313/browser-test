@@ -13,11 +13,18 @@
 mod data;
 pub mod line;
 
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 
 use libc::{c_int, c_long, c_ulong, sock_filter, sock_fprog};
 
 static MEMORY: AtomicI32 = AtomicI32::new(-1);
+/// Memory that can be shared is counted too.
+static SHARED: AtomicBool = AtomicBool::new(false);
+/// For the process of the graphics card, before `owl_box_begin`: a driver that draws with the processor takes the memory for buffers and pictures as files without
+/// a name, and the system calls that shared, though nobody else has it.
+pub fn count_shared() {
+    SHARED.store(true, Relaxed);
+}
 /// Files with smaller numbers stay open.
 static FIRST: AtomicI32 = AtomicI32::new(3);
 
@@ -46,17 +53,22 @@ pub extern "C" fn owl_box_begin() {
                 libc::close(fd);
             }
         }
-        MEMORY.store(libc::open(c"/proc/self/statm".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC), Relaxed);
+        let at = if SHARED.load(Relaxed) { c"/proc/self/status" } else { c"/proc/self/statm" };
+        MEMORY.store(libc::open(at.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC), Relaxed);
     }
 }
 
-/// Bytes that belong to this process alone: what is in memory without what is shared or lies in files. 0: not known.
+/// Bytes that belong to this process alone: what is in memory without what is shared or lies in files, see also `count_shared`. 0: not known.
 #[unsafe(no_mangle)]
 pub extern "C" fn owl_box_memory() -> u64 {
-    let mut room = [0u8; 128];
+    let mut room = [0u8; 4096];
     // SAFETY: the kernel writes at most as much as `room` has.
     let n = unsafe { libc::pread(MEMORY.load(Relaxed), room.as_mut_ptr().cast(), room.len(), 0) };
     let text = std::str::from_utf8(&room[..usize::try_from(n).unwrap_or(0)]).unwrap_or("");
+    if SHARED.load(Relaxed) {
+        let of = |l: &str| l.strip_prefix("RssAnon:").or(l.strip_prefix("RssShmem:"))?.split_ascii_whitespace().next()?.parse::<u64>().ok();
+        return text.lines().filter_map(of).sum::<u64>() * 1024;
+    }
     let mut numbers = text.split_ascii_whitespace().skip(1).map(|x| x.parse::<u64>().unwrap_or(0));
     let (here, shared) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
     here.saturating_sub(shared) * 4096

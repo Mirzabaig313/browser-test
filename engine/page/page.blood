@@ -77,12 +77,12 @@ pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
             if waited > 0 { owl.world.crew.later(s.box, waited) }
             // A worker. Only the page writes to the keeper, and it hears why this one is over.
             let long = owl.world.crew.too_long(h, now)
-            if !long && owl.world.frame.memory() <= s.memory.to_f64() { watch(h); return false }
+            if !long && owl.world.frame.memory() <= allowed(s) { watch(h); return false }
             s.stopped = if long { 1 } else { 2 }
             h.put(s)
             return true
         }
-        if owl.world.frame.memory() > s.memory.to_f64() && !spared(h, false) { too_much() }
+        if owl.world.frame.memory() > allowed(s) && !spared(h, false) { too_much() }
         if s.running > 0 && now > s.running && now - s.running > s.longest {
             s.stopped = 1
             h.put(s)
@@ -99,9 +99,11 @@ pub fn on_time(c: owl.world.jsc.Ctx, at: u64) -> bool {
 
 /// Tells the keeper which limit ended something. It knows the switch for it, and the agent hears of it.
 fn limit(kind: str) needs { owl.world.frame.Sys } { owl.world.frame.send("{\"do\":\"limit\",\"kind\":\"$kind\"}", 0, 0) }
+/// MB that a page may take. With a process for the graphics card 512 more, as much as the keeper gives a page that draws itself, and that process counts.
+fn allowed(s: owl.world.state.State) -> f64 needs { owl.world.frame.Sys } { s.memory.to_f64() + if owl.world.frame.card() > 0 { 512.0 } else { 0.0 } }
 /// Whether this process takes more than it may, also after a collection: a page is not ended for what it has let go.
 pub fn full(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world.frame.Sys, std.Unsafe } {
-    let most = h.get().memory.to_f64()
+    let most = allowed(h.get())
     if owl.world.frame.memory() <= most { return false }
     owl.world.jsc.collect(h.get().c)
     owl.world.frame.memory() > most
@@ -110,11 +112,12 @@ pub fn full(h: owl.world.state.Home) -> bool needs { owl.world.jsc.Js, owl.world
 /// run a fifth more is allowed, while it `rests` twice as much.
 fn spared(h: owl.world.state.Home, rests: bool) -> bool needs { owl.world.crew.Threads, owl.world.frame.Sys, std.Unsafe } {
     let s = h.get()
-    owl.world.frame.memory() < s.memory.to_f64() * if rests { 2.0 } else { 1.2 } && owl.world.crew.shed(s.box)
+    owl.world.frame.memory() < allowed(s) * if rests { 2.0 } else { 1.2 } && owl.world.crew.shed(s.box)
 }
 fn too_much() needs { owl.world.frame.Sys } {
     limit("memory")
-    leave("the page took ${owl.world.frame.memory().to_u64()} MB, more than it may")
+    let card = owl.world.frame.card() / 1_048_576
+    leave("the page took ${owl.world.frame.memory().to_u64()} MB${if card > 0 { ", $card of them for the graphics card" } else { "" }}, more than it may")
 }
 
 /// A driver that hangs holds up this process, and nobody can end that from inside. So the keeper hears every 2 s that it goes on.

@@ -100,7 +100,7 @@ gets the page, readable, and one line that 3D is missing, why, and that opening 
 is told to the first as sent, so that nothing goes out twice. A page that was finished before is not opened again. The website is remembered for that while the keeper runs.
 `--with-3d` gives the card to every page. A page with the card that says nothing for 10 s hangs, and is ended. Compiled shaders lie in a folder for each
 website in the person's caches (`owl-page-NUMBER-NAME`); they go at the end, and those of a keeper that was killed at the next use of 3D.
-A page with the card may take 512 MB more than `memory_mb`: that much is what 3D may use on the card.
+A page with the card may take 512 MB more than `memory_mb`: that much is what 3D may use on the card. Where the card has a process of its own, page and process count together.
 Whoever gives more with `--memory` gives it to 3D as well (`--memory 1500`: 1,000 MB on the card, 2,012 MB in all). Large scenes need that.
 Memory is looked at every 50 ms while a script runs, and before each pause. What only waits to be collected does not count. A page with workers loses those first, as a page is never
 ended for what its workers do; when it still takes too much 3 s later, it is ended itself. The agent reads which limit it was (`Limit: …`) and which switch allows more.
