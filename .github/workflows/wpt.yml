@@ -124,7 +124,11 @@ jobs:
           github-token: ${{ github.token }}
       - name: The engine
         if: ${{ matrix.browser == 'owl-engine' }}
-        run: tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
+        env:
+          BUILT: ${{ inputs.built }}
+        run: |
+          tar xzf engine.tar.gz; echo "OWL_ENGINE=$PWD/engine-out/owl-keeper" >> "$GITHUB_ENV"
+          [ -f engine-out/commit ] || echo "built in run $BUILT" > engine-out/commit
       - name: Fetch web-platform-tests at one fixed commit, and make its list of tests
         run: |
           node wpt/fetch.mjs ../wpt "$FOLDERS"
