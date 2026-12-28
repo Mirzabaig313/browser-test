@@ -11,7 +11,7 @@ on:
         default: ''
         type: string
       folders:
-        description: Folders of WPT, with commas between. Empty means those of wpt/run.mjs
+        description: Folders of WPT, with commas between, or all. Empty means those of wpt/run.mjs
         default: ''
         type: string
       system:
@@ -19,6 +19,10 @@ on:
         default: linux
         type: choice
         options: [mac, linux]
+      parts:
+        description: Computers for each browser, 1 to 10. Empty means 4, on Macs 1 or 2
+        default: ''
+        type: string
       note:
         description: What this run is for
         default: ''
@@ -60,6 +64,7 @@ jobs:
           SYSTEM: ${{ inputs.system }}
           FOLDERS: ${{ inputs.folders }}
           BUILT: ${{ inputs.built }}
+          PARTS: ${{ inputs.parts }}
         run: |
           case "$FOLDERS" in *[!a-zA-Z0-9/,_-]*) echo "folders: only names with commas between"; exit 1;; esac
           python3 - <<'P' >> "$GITHUB_OUTPUT"
@@ -68,8 +73,10 @@ jobs:
           take = os.environ["BROWSERS"].split() or known
           if set(take) - set(known): sys.exit("browsers: only " + " ".join(known))
           # GitHub has few Macs: the slow browsers in two parts, the others in one.
-          parts = lambda b: 4 if not mac else 2 if b in ("owl-engine", "lightpanda", "obscura") else 1
-          print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts(b)} for p in (1, 2, 3, 4) for b in take if p <= parts(b)]))
+          many = os.environ["PARTS"]
+          if many and many not in [str(n) for n in range(1, 11)]: sys.exit("parts: 1 to 10")
+          parts = lambda b: int(many) if many else 4 if not mac else 2 if b in ("owl-engine", "lightpanda", "obscura") else 1
+          print("jobs=" + json.dumps([{"browser": b, "part": p, "parts": parts(b)} for p in range(1, 11) for b in take if p <= parts(b)]))
           built = os.environ["BUILT"]
           if built and not built.isdigit(): sys.exit("built: only a number")
           print("engine=" + ("yes" if "owl-engine" in take and not built else "no"))
@@ -100,6 +107,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
+      max-parallel: 14
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:

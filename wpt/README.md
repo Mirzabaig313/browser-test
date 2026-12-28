@@ -61,4 +61,6 @@ Left out for all, and counted in the table: pages that need https, pages that ne
     node wpt/run.mjs --wpt ../wpt --browser lightpanda --out results/lightpanda.jsonl --host localhost
     node wpt/table.mjs results/*.jsonl
 
+With `all` in place of folders (`node wpt/fetch.mjs ../wpt all`, `--folders all`) every folder is run. That is still not all of WPT: the kinds that are left out above stay out, and so do tests that compare pictures. The table counts them.
+
 `--host localhost` is for computers whose `/etc/hosts` you do not want to change; some tests with several websites then fail for every browser.

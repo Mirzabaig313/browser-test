@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs web-platform-tests in one browser, with their own server and their own list of tests. See README.md in this folder.
-//     node wpt/run.mjs --wpt FOLDER --browser NAME --out FILE [--folders A,B] [--part 1/4] [--at-once 6] [--host web-platform.test] [--only TEXT] [--stop-after 3000]
+//     node wpt/run.mjs --wpt FOLDER --browser NAME --out FILE [--folders A,B or all] [--part 1/4] [--at-once 6] [--host web-platform.test] [--only TEXT] [--stop-after 3000]
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
@@ -37,6 +37,17 @@ export function choose(manifest, folders) {
   };
   walk(manifest.items.testharness, '');
   return { run: run.sort((a, b) => a.url < b.url ? -1 : 1), left };
+}
+
+/** All folders that have such tests, for `--folders all`. */
+export const every = manifest => Object.keys(manifest.items.testharness).filter(k => !Array.isArray(manifest.items.testharness[k])).sort();
+
+/** Kinds of tests that this program cannot run at all: how many there are in these folders. */
+export function others(manifest, folders) {
+  const names = { reftest: 'compare two pictures (reftest)', 'print-reftest': 'compare two printed pages (print-reftest)', crashtest: 'only look whether the browser ends (crashtest)', wdspec: 'test WebDriver (wdspec)', manual: 'need a person (manual)' }, out = {};
+  const count = (o, at) => Object.entries(o).reduce((n, [k, x]) => n + (!Array.isArray(x) ? count(x, at + k + '/') : folders.some(f => (at + k).startsWith(f + '/')) ? x.length - 1 : 0), 0);
+  for (const [kind, name] of Object.entries(names)) { const n = count(manifest.items[kind] ?? {}, ''); if (n) out[name] = n }
+  return out;
 }
 
 /** The server of WPT, as it is. */
@@ -86,7 +97,9 @@ async function one(h, at, t) {
 
 export async function run({ browser, wpt, out, folders = FOLDERS, part = '1/1', atOnce = 6, host = 'web-platform.test', only, stop = 3000, version }) {
   const dir = mkdtempSync(join(os.tmpdir(), 'wpt-')), old = process.env.HOME;
-  const { run: all, left } = choose(JSON.parse(readFileSync(join(wpt, 'MANIFEST.json'), 'utf8')), folders);
+  const manifest = JSON.parse(readFileSync(join(wpt, 'MANIFEST.json'), 'utf8'));
+  if (folders.join() === 'all') folders = every(manifest);
+  const { run: all, left } = choose(manifest, folders); Object.assign(left, others(manifest, folders));
   const [k, n] = part.split('/').map(Number), todo = all.filter((t, i) => i % n === k - 1 && (!only || t.url.includes(only)));
   let server = await serve(wpt, host, dir), anew, starts = 1;
   const last = performance.now() + stop * 1000;

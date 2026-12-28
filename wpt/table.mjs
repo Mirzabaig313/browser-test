@@ -45,7 +45,10 @@ export function table({ names, folders, sum, pages, all, listed }) {
   out.push('', '**Pages where every test passed**, and what went wrong with whole pages', '', line(['', ...names]), line(['---', ...names.map(() => '---:')]));
   out.push(line(['Every test passed', ...names.map(n => `${sum.all[n].whole} (${pct(sum.all[n].whole, sum.all[n].pages)})`)]));
   for (const [k, t] of [['error', 'The page broke off'], ['timeout', 'Not finished in time'], ['nothing', 'No result at all'], ['crash', 'The browser ended or did not answer']]) out.push(line([t, ...names.map(n => sum.all[n].states[k] ?? 0)]));
-  // One folder with very many small tests must not decide alone.
+  // A run that had to stop early says so: the pages it did not reach are in no number above.
+  if (first.tests > pages) out.push(line(['Not reached in the time of the run', ...names.map(n => first.tests - all[n].rows.size)]));
+  // One folder with very many small tests must not decide alone. Folders without a single result say nothing.
+  folders = folders.filter(f => sum[f][names[0]].tests);
   out.push(line(['Middle of the folders, each the same weight', ...names.map(n => (folders.reduce((s, f) => s + 100 * sum[f][n].ok / Math.max(1, sum[f][n].tests), 0) / folders.length).toFixed(1) + ' %')]));
   return out.join('\n') + '\n';
 }
