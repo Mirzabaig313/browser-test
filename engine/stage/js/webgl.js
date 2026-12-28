@@ -407,7 +407,7 @@ class GLContext {
   /** `sized`: the arguments before format and type. */
   #picture(name, sized, format, type, x) {
     if (this.#lost) return; if (this._version === 2 && this.#boundTo(GLN.PIXEL_UNPACK_BUFFER)) return this._err(GLN.INVALID_OPERATION);
-    const p = this.#source(x); if (!p) return; this._send();
+    const p = this.#source(x); if (!p) return; this._send(); if (p.own) p.hold.brief = true;
     // The standard has no such pair of a format and a picture.
     if (type === 0x8368 && format !== GLN.RGBA) return this._err(GLN.INVALID_ENUM);
     card.glPicture(this._c, name, p.hold, format, type, !p.bitmap && this.#unpack.flip ? 1 : 0, (p.bitmap ? p.multiply : this.#unpack.multiply) ? 1 : 0, ...sized);

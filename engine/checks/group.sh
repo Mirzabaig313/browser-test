@@ -29,7 +29,7 @@ case $group in
           sudo apt-get update -q > "$X/apt.txt" 2>&1; sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers >> "$X/apt.txt" 2>&1 || tail -3 "$X/apt.txt"
           VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp*.json | head -1); export VK_ICD_FILENAMES; F=$(mktemp -d); mkdir "$F/scenes"
           curl -fsSL https://registry.npmjs.org/three/-/three-0.188.0.tgz | tar xz -C "$F" --strip-components=1; cp stage/scenes/* "$F/scenes/"
-          g scene 300 python3 stage/join/scene.py "$R" "$F" "$X/scenes"; g card 400 python3 stage/join/card.py "$R"; exit $code
+          g scene 300 python3 stage/join/scene.py "$R" "$F" "$X/scenes"; g card 400 python3 stage/join/card.py "$R"; g textures 400 python3 stage/join/textures.py "$R"; exit $code
         fi
         g check 300 python3 stage/join/check.py "$R"; g pictures3d 100 python3 stage/join/pictures.py "$R"; g frames3d 400 python3 stage/join/frames.py "$R"; g limits 400 python3 stage/join/limits.py "$R"
         log show --last 15m --style compact --predicate 'eventMessage CONTAINS "deny" AND eventMessage CONTAINS "owl"' 2>/dev/null | cut -c1-300 | sort | uniq -c | sort -rn | head -40 > "$X/refused.txt"; echo "refused by the sandbox:"; head -20 "$X/refused.txt" ;;

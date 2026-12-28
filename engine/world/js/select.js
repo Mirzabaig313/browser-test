@@ -55,10 +55,10 @@ class Selector {
     if (this.i < this.s.length) this.bad();
     if (this.list.length === 1 && this.list[0].parts.length === 1 && this.list[0].parts[0].onlyId) this.id = this.list[0].parts[0].onlyId;
     this.s = '';
-    const keyOf = (c, quirks) => { const p = c.parts.at(-1), k = quirks ? [p.name ?? '', '', '', '', p.has ?? ''] : [p.name ?? '', '', p.id ?? '', p.cls ?? '', p.has ?? '']; return k.every(isPlainKey) ? k.join('\x01') : ANY; };
+    const keyOf = (c, quirks) => { const p = c.parts.at(-1), k = quirks ? [p.name ?? '', '', '', '', p.has ?? '', p.is ?? ''] : [p.name ?? '', '', p.id ?? '', p.cls ?? '', p.has ?? '', p.is ?? '']; return k.every(isPlainKey) ? k.join('\x01') : ANY; };
     // Only a name, an id and a class: all that `tFind` looks at.
     const p = this.list.length === 1 && this.list[0].parts.length === 1 && !this.list[0].element ? this.list[0].parts[0] : null;
-    this.exact = p !== null && p.tests.length > 0 && p.tests.length === (p.name !== null) + (p.id !== null) + (p.cls !== null) && keyOf(this.list[0], false) !== ANY;
+    this.exact = p !== null && p.tests.length > 0 && p.tests.length === (p.name !== null) + (p.id !== null) + (p.cls !== null) + (p.is !== null) && keyOf(this.list[0], false) !== ANY;
     this.key = this.list.map((c) => keyOf(c, false)).join('\n'); this.wide = this.list.map((c) => keyOf(c, true)).join('\n');
   }
   test(e, scope) { for (const c of this.list) if (c.element === null && matchComplex(c, c.parts.length - 1, e, scope)) return true; return false; }
@@ -100,7 +100,7 @@ class Selector {
     const last = parts.at(-1); return { parts, how, element, lead, name: last.name, has: last.has };
   }
   compound() {
-    const tests = []; let element = null, onlyId = null, any = false, tag = null, has = null, id_ = null, cls = null; // `tag` and `has`: a name and an attribute without which nothing fits.
+    const tests = []; let element = null, onlyId = null, any = false, tag = null, has = null, is = null, id_ = null, cls = null; // `tag` and `has`: a name and an attribute without which nothing fits. `is`: the value it has to have.
     const c = this.s[this.i];
     if (c === '*' || c === '|' || (c !== undefined && NAME.test(this.s.slice(this.i, this.i + 3)))) {
       any = true;
@@ -111,14 +111,14 @@ class Selector {
     }
     for (;; any = true) {
       const c = this.s[this.i];
-      if (c === '#') { has = 'id'; this.i++; const m = /^(?:[\w\u0080-\uffff-]|\\(?:[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|[^\n]))+/.exec(this.s.slice(this.i, this.i + 1000)); if (!m || !NAME.test(m[0])) this.bad(); this.i += m[0].length; const id = unescape_(m[0]); id_ = id; onlyId = !any ? id : null; tests.push((e) => { const v = attr(e, 'id'); return v === id || (v !== null && e.o$d.o$quirks && lower(v) === lower(id)); }); if (this.s[this.i] !== undefined && '.[:#'.includes(this.s[this.i])) onlyId = null; }
-      else if (c === '.') { has ??= 'class'; this.i++; cls = this.name(); tests.push(hasClass(cls)); }
-      else if (c === '[') { tests.push(this.attribute()); has ??= this.asked; }
+      if (c === '#') { has = 'id'; is = null; this.i++; const m = /^(?:[\w\u0080-\uffff-]|\\(?:[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|[^\n]))+/.exec(this.s.slice(this.i, this.i + 1000)); if (!m || !NAME.test(m[0])) this.bad(); this.i += m[0].length; const id = unescape_(m[0]); id_ = id; onlyId = !any ? id : null; tests.push((e) => { const v = attr(e, 'id'); return v === id || (v !== null && e.o$d.o$quirks && lower(v) === lower(id)); }); if (this.s[this.i] !== undefined && '.[:#'.includes(this.s[this.i])) onlyId = null; }
+      else if (c === '.') { if (has === null) has = 'class'; this.i++; cls = this.name(); tests.push(hasClass(cls)); }
+      else if (c === '[') { this.wanted = null; tests.push(this.attribute()); if (this.asked !== null && (has === null || has === 'class')) { has = this.asked; is = this.wanted; } }
       else if (c === ':') { const p = this.pseudo(); if (typeof p === 'string') element = p; else tests.push(p); }
       else break;
     }
     if (!any) this.bad();
-    return { tests, element, onlyId: element ? null : onlyId, name: tag, has, id: id_, cls };
+    return { tests, element, onlyId: element ? null : onlyId, name: tag, has, is, id: id_, cls };
   }
   attribute() {
     this.i++; this.space();
@@ -145,6 +145,8 @@ class Selector {
     if (f === 'i' || f === 'I') { loose = true; this.i++; } else if (f === 's' || f === 'S') { loose = false; this.i++; }
     this.space();
     if (!this.has(']') && this.i < this.s.length) this.bad();
+    // Letters of ASCII are the same in Blood.
+    if (op === '=' && loose === false && /^[ -~]+$/.test(v)) this.wanted = v;
     const lv = lower(v);
     const test = (a, v) => {
       switch (op) {

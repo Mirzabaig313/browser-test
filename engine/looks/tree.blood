@@ -122,6 +122,8 @@ pub struct Tree {
     /// Bytes in `texts` and places in `attrs` that nobody uses any more.
     lost: u64 = 0
     free: Vec<u32> = []
+    /// For each 256 nodes whether a parent, a next one, a kind or a length was written there since `calm`. Who follows the tree looks only there.
+    stirred: Vec<bool> = []
     /// Shadow roots by their host.
     shades: std.Map<u32, u32> = std.Map.new()
     /// The slot in which a node stands, the first node of each slot, and the node behind a node in the same slot.
@@ -199,10 +201,18 @@ pub fn Tree.weight(t: Tree) -> u64 {
     t.atoms.weight() + t.nodes.cap() * std.mem.size_of<Cell>() + t.nodes.len() * 20 + t.attrs.cap() * 12 + t.classes.cap() * 4 + t.texts.cap()
 }
 
+@inline
+priv fn Tree.stir(mut t: Tree, i: u64) { let b = i >> 8; while t.stirred.len() <= b { t.stirred.push(true) }; t.stirred[b] = true }
+/// Was anything written to the 256 nodes that node `i` is in?
+@inline
+pub fn Tree.is_stirred(t: Tree, i: u64) -> bool { let b = i >> 8; b >= t.stirred.len() || t.stirred[b] }
+pub fn Tree.calm(mut t: Tree) { for b in 0u64..t.stirred.len() { t.stirred[b] = false } }
+
 /// 0: there is no room for more.
 pub fn Tree.fresh(mut t: Tree, n: Cell) -> u32 {
     if t.free.try_pop() is .Some(i) {
         t.nodes[i.to_u64()] = n
+        t.stir(i.to_u64())
         return i
     }
     if t.nodes.len() >= ROOM { return 0 }
@@ -212,6 +222,7 @@ pub fn Tree.fresh(mut t: Tree, n: Cell) -> u32 {
     t.last.push(0)
     t.prev.push(0)
     t.next.push(0)
+    t.stir(t.nodes.len() - 1)
     (t.nodes.len() - 1).to_u32()
 }
 
@@ -238,7 +249,7 @@ pub fn Tree.text(mut t: Tree, text: [u8]) -> u32 {
 /// A comment and the like: something that is only in the way.
 pub fn Tree.other(mut t: Tree, text: [u8]) -> u32 {
     let n = t.text(text)
-    if n != 0 { t.nodes[n.to_u64()].kind = .Other }
+    if n != 0 { t.nodes[n.to_u64()].kind = .Other; t.stir(n.to_u64()) }
     n
 }
 
@@ -332,6 +343,7 @@ pub fn Tree.join_shadow(mut t: Tree, host: u32, root: u32, by_hand: bool) -> boo
     let (h, r) = (host.to_u64(), root.to_u64())
     if root == PAGE || t.nodes[r].kind != .Page || t.nodes[h].kind != .Element || t.nodes[h].state & HOST != 0 || t.is_over(root, host) { return false }
     t.nodes[r].kind = .Shadow
+    t.stir(r)
     t.nodes[r].at = host
     t.nodes[r].state = if by_hand { BY_HAND } else { 0 }
     t.nodes[h].state = t.nodes[h].state | HOST
@@ -352,6 +364,7 @@ pub fn Tree.part_shadow(mut t: Tree, host: u32) {
     let (h, r) = (host.to_u64(), root.to_u64())
     t.nodes[h].state = t.nodes[h].state & ~HOST
     t.nodes[r].kind = .Page
+    t.stir(r)
     t.nodes[r].at = 0
     t.nodes[r].state = 0
 }
@@ -508,6 +521,7 @@ pub fn Tree.set_text(mut t: Tree, n: u32, text: [u8]) {
     let at = t.keep(text)
     t.nodes[n.to_u64()].at = at
     t.nodes[n.to_u64()].len = text.len.to_u32()
+    t.stir(n.to_u64())
     t.tidy()
 }
 
@@ -645,7 +659,8 @@ pub fn Tree.take_out(mut t: Tree, n: u32) {
     let i = n.to_u64()
     let (up, prev, next) = (t.parent[i], t.prev[i], t.next[i])
     if up == 0 { return }
-    if prev != 0 { t.next[prev.to_u64()] = next } else { t.first[up.to_u64()] = next }
+    t.stir(i)
+    if prev != 0 { t.next[prev.to_u64()] = next; t.stir(prev.to_u64()) } else { t.first[up.to_u64()] = next }
     if next != 0 { t.prev[next.to_u64()] = prev } else { t.last[up.to_u64()] = prev }
     if t.shades.len() > 0 { t.note_slots(n, up) }
     t.parent[i] = 0
@@ -704,7 +719,8 @@ priv fn Tree.hang(mut t: Tree, parent: u32, n: u32, prev: u32, next: u32) {
     t.parent[i] = parent
     t.prev[i] = prev
     t.next[i] = next
-    if prev == 0 { t.first[up] = n } else { t.next[prev.to_u64()] = n }
+    t.stir(i)
+    if prev == 0 { t.first[up] = n } else { t.next[prev.to_u64()] = n; t.stir(prev.to_u64()) }
     if next == 0 { t.last[up] = n } else { t.prev[next.to_u64()] = n }
     t.nodes[i].depth = std.num.min(t.nodes[up].depth, 60_000) + 1
     if t.shades.len() > 0 { t.note_slots(n, parent) }
@@ -758,6 +774,7 @@ pub fn Tree.free(mut t: Tree, n: u32) {
         if x.state & HOST != 0 { let _ = t.shades.remove(i) }
         let k = i.to_u64()
         t.nodes[k] = Cell {}
+        t.stir(k)
         t.parent[k] = 0
         t.first[k] = 0
         t.last[k] = 0

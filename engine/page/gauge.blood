@@ -141,26 +141,32 @@ priv fn Gauge.compare(mut g: Gauge, fresh: Vec<bool>) {
     let ordered: Vec<u32> = []
     let freed: Vec<u32> = []
     let last = 0u32
-    for i in 0u64..all {
-        let parent = g.v.w.now.t.parent[i]
-        let next = g.v.w.now.t.next[i]
-        let what = what_of(g.v.w.now.t, i)
-        if i >= before {
-            if before != 0 && what != 0 { moved.push((i.to_u32(), 0)) }
+    let i = 0u64
+    while i < all {
+        // Nothing was written to these 256.
+        if i & 255 == 0 && i + 256 <= before && !g.v.w.now.t.is_stirred(i) { i += 256; continue }
+        let n = i
+        i += 1
+        let parent = g.v.w.now.t.parent[n]
+        let next = g.v.w.now.t.next[n]
+        let what = what_of(g.v.w.now.t, n)
+        if n >= before {
+            if before != 0 && what != 0 { moved.push((n.to_u32(), 0)) }
             g.parent.push(parent); g.next.push(next); g.what.push(what)
             continue
         }
-        if i < 2 { continue }
-        let old = g.parent[i]
-        let other = g.what[i] != 0 && (what == 0 || (i < fresh.len() && fresh[i]))
-        if other { freed.push(i.to_u32()) }
-        if other || parent != old || what != g.what[i] {
-            if what != 0 { moved.push((i.to_u32(), old)) } else if old != 0 { ordered.push(old) }
-        } else if next != g.next[i] && parent != 0 && parent != last { ordered.push(parent); last = parent }
-        g.parent[i] = parent
-        g.next[i] = next
-        g.what[i] = what
+        if n < 2 { continue }
+        let old = g.parent[n]
+        let other = g.what[n] != 0 && (what == 0 || (n < fresh.len() && fresh[n]))
+        if other { freed.push(n.to_u32()) }
+        if other || parent != old || what != g.what[n] {
+            if what != 0 { moved.push((n.to_u32(), old)) } else if old != 0 { ordered.push(old) }
+        } else if next != g.next[n] && parent != 0 && parent != last { ordered.push(parent); last = parent }
+        g.parent[n] = parent
+        g.next[n] = next
+        g.what[n] = what
     }
+    g.v.w.now.t.calm()
     let shifted = g.shifted()
     if before == 0 { return }
     let roots: Vec<u32> = [looks.tree.PAGE]

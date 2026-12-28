@@ -46,6 +46,8 @@ const loadPicture = (e, done) => {
   fetch(from, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross === 'anonymous' ? 'same-origin' : 'include' }).then((r) => r.ok ? r.arrayBuffer() : null)
     .then((b) => { if (b && x.wanted === from) x.picture = loadStage()?.read(b); end(!!x.picture); }).catch(() => end(false));
 };
+/** For canvases: `objects` holds each element until it is put to sleep, see nodes.js. In this order: whoever was asked by a sweep stays until the task ends. */
+const collect = () => { native.collect(); sweep(); };
 const loadStage = () => {
   if (owl.stage || didDraw) return owl.stage ?? null;
   // A frame with scripts of its own has classes of its own, on the stage of the page.
@@ -56,7 +58,7 @@ const loadStage = () => {
   delete Navigator.prototype.gpu;
   const f = native.stage(); if (!f) return null; if (main === null) stage = f;
   owl.stage = f(main === null ? 'make' : 'more', {
-    card: owl.withCard || owl.line, hold: owl.withCard || owl.line, start: kin ? kin.startCard : startCard, collect: native.collect, flat: () => native.fGet(), graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
+    card: owl.withCard || owl.line, hold: owl.withCard || owl.line, start: kin ? kin.startCard : startCard, collect, flat: () => native.fGet(), graphics: graphicsMost(), isLate: kin ? kin.isLate : isLate, needs3d: kin ? kin.needs3d : needs3d, main,
     picture: pictureOf,
     load: async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`the font answered with ${r.status}`); return r.arrayBuffer(); },
     later, report, now, log: (level, text) => log(level, text), over: (text) => say({ do: 'answer', error: text, last: true }),

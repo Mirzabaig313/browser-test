@@ -188,6 +188,7 @@ JavaScriptCore ends everything on the stack, our own code too, and runs no `fina
   paths, pictures), `canvas_mix.blood` (mixing, shadows, gradients), `canvas_text.blood` (fonts and lines), on the painter of the pages. `../page/flat.blood` is
   the border; a page has one function of it, `fGet`, and the others only when it wants a canvas.
 - Words wait until somebody looks: a picture of the page, `getImageData`, `toDataURL`, `isPointInPath`. How letters are set is followed at once, for `measureText`.
+- The snapshot that a texture or another canvas is made from is given back right after it was used (`handed` in `../stage/js/pictures.js`), not when it is collected: one of 1000x1000 has 4 MB.
   What a later `clearRect` over the whole canvas makes empty is never painted. More than a million words, or 64 MB of pictures in them, are painted at once.
 - Every list is looked at as a whole before anything of it counts, and every number is held between +-10,000,000.
 - No canvas in 2D starts the process of the graphics card. Pictures for WebGL and WebGPU are sent there (`far.js`: `send`, `fetched`).
@@ -230,6 +231,7 @@ page is calm, or packs itself for a picture, all of it is given back.
   SVG until it knows both numbers, 256 KB at most, and breaks the load off. The page is told these two and nothing else, and only of what `<img>` could have shown it. No `load` comes from it.
   Nobody waits: until then it is 0, as in a browser that still loads. 200 for one page. Pictures in `data:` are not measured.
 - `getScreenCTM` and `getCTM` give the real way from an element of a drawing to the window (`Page.drawn_way`). Charts turn each move of the mouse around with it; with `null` they stopped in the middle. What is not shown has one, too, as in Chrome.
+- After a change `Gauge.compare` looks for what was moved only in blocks of 256 nodes that were written to since the last time (`Tree.stir`, `is_stirred`).
 - `Range` has the frames of its elements and of all its letters (`rangeFrames` in `js/ranges.js`), also the place between two letters. Unlike Chrome: an inline element gives one frame for each line, not one for each text in it; and a place behind a space that a line swallows is there.
 - Frames of the same website are measured, too, each from the first question about something in it, 24 for one page. Their window is as large as the frame, so `@media`, `vw` and `innerWidth` there are those of the frame.
 - Of 20 recorded pages 8 never ask. Work: NPR 0.9 s in 572 rounds, Stripe 0.44 s in 74, GitHub 0.1 s in 3, all others less. Together 1,013 -> 1,058 MB and 17.0 -> 19.1 s

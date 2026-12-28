@@ -69,7 +69,7 @@ const holdingGL = {
   /** For making programs, which draws nothing. */
   glNow(c, u, n, again) { if (again && heldGL.has(c)) look('a program is linked again'); native.glRun(c, u, n); },
   glUpload(c, name, b, from, n, ...a) { const q = heldGL.get(c); if (!q) return native.glUpload(c, name, b, from, n, ...a); if (b) q.add('glUpload', [c, name, kept(b, from, n), 0, n, ...a], n); else q.add('glUpload', [c, name, b, from, n, ...a]); },
-  glPicture(c, name, hold, ...a) { const q = heldGL.get(c); if (q) q.add('glPicture', [c, name, hold.id, ...a], 0, { hold }); else native.glPicture(c, name, hold.id, ...a); },
+  glPicture(c, name, hold, ...a) { const q = heldGL.get(c); if (q) q.add('glPicture', [c, name, hold.id, ...a], 0, { hold }); else { native.glPicture(c, name, hold.id, ...a); handed(hold); } },
   glSize(c, w, h) {
     const q = heldGL.get(c); if (!q) return native.glSize(c, w, h);
     // A very large one may become smaller than the page asked for: ANGLE has to say.
@@ -100,7 +100,7 @@ const seeing = (o) => { for (const k of Object.getOwnPropertyNames(native)) o[k]
 const recorded = { make: [], makeBuffer: [], unmap: [], destroy: [], pushScope: [], popScope: [], submit: [], encode: [1, 'words'], bundle: [2, 'words'], writes: [1, 'words'], writeBuffer: [3, 'part'], writeTexture: [2, 'all'], fillMap: [3, 'all'] };
 const holdingGPU = {
   device(o) { const v = native.device(o, looked ? 0 : 1); if (!looked) heldGPU.set(v, new Waiting()); return v; },
-  copyImage(v, hold, j) { native.copyImage(v, hold.id, j); heldGPU.get(v)?.add('copyImage', [v, hold.id, j], 0, { hold }); },
+  copyImage(v, hold, j) { native.copyImage(v, hold.id, j); const q = heldGPU.get(v); if (q) q.add('copyImage', [v, hold.id, j], 0, { hold }); else handed(hold); },
   /** Nobody can see whether it is done, so it is. */
   workDone(v, t) { if (looked) native.workDone(v, t); else later(() => stage.done(t, 1)); },
   viewRight: native.viewRight, shaderMessages: native.shaderMessages, readMap: native.readMap, watch: native.watch,
@@ -114,6 +114,6 @@ for (const [f, [at, how]] of Object.entries(recorded)) holdingGPU[f] = (...a) =>
 };
 if (holds) after.push(() => { for (const [v, q] of heldGPU) { flush(v); if (heldGPU.has(v)) whole(q, tidyGPU); } });
 /** What webgpu.js calls. */
-const gpu = holds ? seeing(holdingGPU) : { __proto__: native, copyImage: (v, hold, j) => native.copyImage(v, hold.id, j) };
+const gpu = holds ? seeing(holdingGPU) : { __proto__: native, copyImage: (v, hold, j) => { native.copyImage(v, hold.id, j); handed(hold); } };
 /** What webgl.js calls. Without the card, functions that closed.js does not have ask for it. */
-const card = closed ? new Proxy(closedGL, { get: (o, k) => o[k] ?? ((c) => { closedGL.use(c); }) }) : holds ? seeing(holdingGL) : { __proto__: native, glPicture: (c, name, hold, ...a) => native.glPicture(c, name, hold.id, ...a) };
+const card = closed ? new Proxy(closedGL, { get: (o, k) => o[k] ?? ((c) => { closedGL.use(c); }) }) : holds ? seeing(holdingGL) : { __proto__: native, glPicture: (c, name, hold, ...a) => { native.glPicture(c, name, hold.id, ...a); handed(hold); } };

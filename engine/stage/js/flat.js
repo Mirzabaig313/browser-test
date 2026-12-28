@@ -220,7 +220,7 @@ class FlatContext {
   /** Sends everything. */
   _send() {
     unsent.delete(this); const l = this.#l; if (!l.n) return; const n = l.n, texts = this.#texts; l.n = 0; this.#texts = [];
-    try { native.flatRun(this.#id, l.u, n, texts.length ? JSON.stringify(texts) : ''); } finally { this.#holds = []; }
+    try { native.flatRun(this.#id, l.u, n, texts.length ? JSON.stringify(texts) : ''); } finally { for (const h of this.#holds) handed(h); this.#holds = []; }
   }
   _resized() { this.#l.n = 0; this.#texts = []; this.#holds = []; this.#forget(); native.flatSize(this.#id, this.#s.width, this.#s.height); }
   _snap() { this._send(); return native.flatSnap(this.#id); }
@@ -315,7 +315,7 @@ class FlatContext {
     let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : [0, 0, w, h, n[0], n[1], n[2] ?? w, n[3] ?? h];
     if (!sw || !sh || !dw || !dh) return;
     if (sw < 0) { sx += sw; sw = -sw; } if (sh < 0) { sy += sh; sh = -sh; } if (dw < 0) { dx += dw; dw = -dw; } if (dh < 0) { dy += dh; dh = -dh; }
-    if (!s.clean) this.#s.clean = false; if (!this.#there) return; this.#sync(); const l = this.#l; l.add(13, s.hold.id, this.#smooth()); l.floats(sx, sy, sw, sh, dx, dy, dw, dh); this.#holds.push(s.hold); if (s.canvas) this._send(); else this.#later();
+    if (!s.clean) this.#s.clean = false; if (!this.#there) return; this.#sync(); const l = this.#l; l.add(13, s.hold.id, this.#smooth()); l.floats(sx, sy, sw, sh, dx, dy, dw, dh); this.#holds.push(s.hold); if (s.own) s.hold.brief = true; if (s.canvas) this._send(); else this.#later();
   }
   createImageData(w, h, o) { this.#s; if (w instanceof ImageData && arguments.length === 1) return new ImageData(w.width, w.height, { colorSpace: w.colorSpace }); need(arguments, 2); [w, h] = strict(w, h).map((x) => Math.trunc(x) | 0); if (!w || !h) fail('IndexSizeError', 'the size is zero'); return new ImageData(Math.abs(w), Math.abs(h), { colorSpace: o?.colorSpace ?? this.#o.colorSpace }); }
   getImageData(x, y, w, h, o) {

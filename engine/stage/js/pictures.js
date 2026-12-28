@@ -1,6 +1,8 @@
 // ---- Pictures: files that were read, ImageBitmap, ImageData, and what may be drawn or put into a texture.
 const both = (x) => [Math.floor(x / 65536), x % 65536];
 /** A picture in Rust. The number is free again when nobody has this object any more. */
+/** `brief`: it was only made to be handed on, so `handed` gives it back at once: a page that shows a canvas in 3D makes one for each picture. */
+const handed = (hold) => { if (hold.brief) native.pictureFree?.(hold.id); };
 class Hold { constructor(id) { this.id = id; this.watch = native.pictureWatch(id); [this.width, this.height] = both(native.pictureSize(id)); } }
 stage.read = (bytes) => { try { return new Hold(native.pictureRead(bytes)); } catch (e) { fail('EncodingError', e.message); } };
 
@@ -46,8 +48,8 @@ const isElement = (x) => !!W.Element && x instanceof W.Element;
 const sourceOf = (x, other = false) => {
   if (x instanceof ImageBitmap) return bitmapOf(x) || fail('InvalidStateError', 'the ImageBitmap is closed');
   const s = surfaceOf(x);
-  if (s) { if (s.gone && !s.is) fail('InvalidStateError', 'the canvas was transferred'); if (!s.width || !s.height) fail('InvalidStateError', 'the canvas has no points'); return { hold: new Hold(s.snap()), clean: s.clean, canvas: true }; }
-  if (other && (x instanceof ImageData || (x && typeof x === 'object' && x.data?.buffer && x.width && x.height))) return { hold: new Hold(native.pictureOf(x.data, 0, x.data.byteLength, x.width, x.height, 0, x.colorSpace === 'display-p3' ? 1 : 0)), clean: true };
+  if (s) { if (s.gone && !s.is) fail('InvalidStateError', 'the canvas was transferred'); if (!s.width || !s.height) fail('InvalidStateError', 'the canvas has no points'); return { hold: new Hold(s.snap()), clean: s.clean, canvas: true, own: true }; }
+  if (other && (x instanceof ImageData || (x && typeof x === 'object' && x.data?.buffer && x.width && x.height))) return { hold: new Hold(native.pictureOf(x.data, 0, x.data.byteLength, x.width, x.height, 0, x.colorSpace === 'display-p3' ? 1 : 0)), clean: true, own: true };
   if (isElement(x)) return elementPicture(x);
   // Of another frame: only that one knows its classes.
   for (const s of stages()) if (s !== stage) { const b = s.bitmap(x); if (b !== undefined) return b || fail('InvalidStateError', 'the ImageBitmap is closed'); }

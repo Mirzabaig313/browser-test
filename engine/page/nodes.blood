@@ -285,9 +285,9 @@ priv fn Desk.copy_one(mut d: Desk, n: u32) -> u32 {
 // ---- Search
 
 /// What an element must have: 0 stands for anything, and for a name that no element has.
-pub struct Need { a: u32, b: u32, id: u32, class: u32, attr: u32 }
+pub struct Need { a: u32, b: u32, id: u32, class: u32, attr: u32, value: Vec<u8> }
 
-/// Lines of tag, other tag, id, class and attribute with a 1 in between. An empty one: it does not matter. What nobody has is left out.
+/// Lines of tag, other tag, id, class, attribute and the value of the attribute, with a 1 in between. An empty one: it does not matter. What nobody has is left out.
 pub fn Desk.needs_of(d: Desk, s: [u8]) -> Vec<Need> {
     let out: Vec<Need> = []
     let at = 0u64
@@ -307,7 +307,8 @@ pub fn Desk.needs_of(d: Desk, s: [u8]) -> Vec<Need> {
             }
             at = if stop < end { stop + 1 } else { end }
         }
-        if !missing && !(tags && part[0] == 0 && part[1] == 0) { out.push(Need { a: part[0], b: part[1], id: part[2], class: part[3], attr: part[4] }) }
+        let value = if at < end { s[at..end].to_vec() } else { [] }
+        if !missing && !(tags && part[0] == 0 && part[1] == 0) { out.push(Need { a: part[0], b: part[1], id: part[2], class: part[3], attr: part[4], value }) }
         at = end + 1
     }
     out
@@ -332,6 +333,7 @@ pub fn Desk.search(d: Desk, root: u32, from: u32, all: [Need], most: u64) -> Vec
             if !d.held[at.to_u64()] {
                 if y.class != 0 && (x.class_len == 0 || !has(d.t.classes_of(at), y.class)) { continue }
                 if y.attr != 0 && !d.t.has(at, y.attr) { continue }
+                if y.value.len() > 0 && !(d.t.attr(at, y.attr) is .Some(v) && looks.atoms.equal(v, y.value.view_of())) { continue }
             }
             out.push(at)
             break

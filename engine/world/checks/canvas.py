@@ -20,7 +20,10 @@ P = {
               "data:image/png;base64,,data:image/jpeg;base64,,3,18.52.86.255,0.0.0.0"),
     "errors": ("const x=make();for(const f of [()=>x.getImageData(0,0,0,1),()=>x.drawImage(1,0,0),()=>x.arc(0,0,-1,0,1)])try{f();log('no')}catch(e){log(e.name)}x.font='nonsense';log(x.font);x.fillRect(NaN,0,9,9);log(at(x,1,1))", "IndexSizeError,TypeError,IndexSizeError,10px sans-serif,0.0.0.0"),
     # Canvases that nobody has any more give their points back.
-    "gone": ("let n=0;const go=()=>{for(let i=0;i<20;i++){const x=make(1000,1000);x.fillRect(0,0,9,9);at(x,1,1)}if(++n<60)setTimeout(go);else log('all made')};go()", "all made"),
+    "gone": ("let n=0;const go=()=>{for(let i=0;i<20;i++){const x=make(1000,1000);x.fillRect(0,0,1000,1000);at(x,1,1)}if(++n<60)setTimeout(go);else log('all made')};go()", "all made"),
+    # Threads are used again for the next worker. It must not lose its canvases to what the last one let go of. This only guards: an engine with mixed-up lists passed it, too.
+    # Each answer changes the page, as nobody waits long for workers that change nothing.
+    "again": ("const code=`onmessage=e=>{const n=e.data,make=(c)=>{const x=new OffscreenCanvas(500,500).getContext('2d');x.fillStyle=c;x.fillRect(0,0,500,500);return x},kept=[0,1,2,3,4].map(i=>make('rgb('+n+','+i+',9)'));let k=0;const go=()=>{for(let i=0;i<40;i++)make('red').getImageData(1,1,1,1);if(++k<6)setTimeout(go);else postMessage(kept.every((x,i)=>{const d=x.getImageData(499,499,1,1).data;return d[0]===n&&d[1]===i&&d[2]===9}))};go()}`,u=URL.createObjectURL(new Blob([code]));(async()=>{for(let n=0;n<10;n++){const w=new Worker(u);log(await new Promise(y=>{w.onmessage=e=>y(e.data);w.onerror=e=>y(e.message);w.postMessage(n)}));w.terminate()}})()", ",".join(["true"] * 10)),
     # One that keeps them all is ended for its memory, and does not crash.
     "hoard": ("const l=[];const go=()=>{for(let i=0;i<20;i++){const x=make(1000,1000);x.fillRect(0,0,1000,1000);at(x,1,1);l.push(x)}if(l.length<1200)setTimeout(go);else log('all kept')};go()", "more than it may"),
 }

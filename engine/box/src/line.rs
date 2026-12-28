@@ -288,13 +288,14 @@ impl Drop for Line {
 
 struct Mine {
     line: Line,
-    world: usize,
-    /// Which use of this line it is: a worker that ends leaves its line to the next one.
-    turn: u64,
 }
 // SAFETY: a line belongs to one thread at a time. The address in it is good in all of them.
 unsafe impl Send for Mine {}
-thread_local!(static LINE: RefCell<Option<Mine>> = const { RefCell::new(None) });
+thread_local! {
+    static LINE: RefCell<Option<Mine>> = const { RefCell::new(None) };
+    /// Which thread this is, from the first thing that somebody has to let go of, also without a line: a 2D canvas needs no card. 0: none yet.
+    static WHO: Cell<u64> = const { Cell::new(0) };
+}
 struct All {
     begun: usize,
     turn: u64,
@@ -310,6 +311,17 @@ fn all() -> std::sync::MutexGuard<'static, All> {
 /// A number that Blood gave has the turn in its highest bits.
 const TURN_AT: u32 = 50;
 const TURNS: u64 = 1 << (64 - TURN_AT);
+fn turn() -> u64 {
+    if WHO.get() == 0 {
+        let mut a = all();
+        a.turn = a.turn % (TURNS - 1) + 1;
+        WHO.set(a.turn);
+        let t = a.turn;
+        a.unused.retain(|(turn, _)| *turn != t);
+        a.unused.push((t, Vec::new()));
+    }
+    WHO.get()
+}
 
 fn with(f: impl FnOnce(&mut Line) -> Result<(), Gone>) -> bool {
     LINE.with_borrow_mut(|l| l.as_mut().is_some_and(|l| f(&mut l.line).is_ok()))
@@ -365,19 +377,16 @@ pub extern "C" fn owl_line_open() -> bool {
         }
         let line = |world| Line::new(3, 4, world, 0, Some(PATIENCE));
         let mut a = all();
-        let mut mine = match a.free.pop() {
+        let mine = match a.free.pop() {
             Some(m) => m,
             None => {
                 let world = a.begun;
                 let (Some(own), Some(first)) = (line(world), line(0)) else { return false };
                 a.begun += 1;
                 first.begin(a.begun);
-                Mine { line: own, world, turn: 0 }
+                Mine { line: own }
             }
         };
-        a.turn = (a.turn + 1) % TURNS;
-        mine.turn = a.turn;
-        a.unused.push((mine.turn, Vec::new()));
         *l = Some(mine);
         true
     })
@@ -393,17 +402,17 @@ pub extern "C" fn owl_line_shut() {
         if m.line.write(&[0, 0, END, 0]).and_then(|_| m.line.fill(&mut answer)).is_err() {
             m.line.dead = true;
         }
-        let mut a = all();
-        a.unused.retain(|(turn, _)| *turn != m.turn);
         if !m.line.dead {
-            a.free.push(m);
+            all().free.push(m);
         }
     }
+    let t = WHO.replace(0);
+    all().unused.retain(|(turn, _)| *turn != t);
 }
 /// What Blood adds to the numbers that it gives to `owl_line_unused`.
 #[unsafe(no_mangle)]
 pub extern "C" fn owl_line_turn() -> u64 {
-    LINE.with_borrow(|l| l.as_ref().map_or(0, |l| l.turn << TURN_AT))
+    turn() << TURN_AT
 }
 /// # Safety
 /// `n` bytes can be read from `from`.
@@ -448,7 +457,7 @@ pub extern "C" fn owl_line_unused(what: u64) {
 /// `to` has room for `n` numbers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn owl_line_take_unused(to: *mut u64, n: usize) -> usize {
-    let turn = owl_line_turn() >> TURN_AT;
+    let turn = turn();
     let mut a = all();
     let Some((_, l)) = a.unused.iter_mut().find(|(t, _)| *t == turn) else { return 0 };
     let k = l.len().min(n);

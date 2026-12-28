@@ -37,9 +37,11 @@ list.forEach((name, i) => {
 });
 /** The 2D canvas and all pictures are in the process of the page (`page/flat.blood`) and need no card. What the card is to have of a picture is sent there. */
 let flat;
-const send = (id) => { const s = flat.pictureSize(id), k = flat.pictureKind(id), b = flat.picturePoints(id, k & 1); return call.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, k & 1, k & 2 ? 1 : 0); };
+/** Bytes that were only on their way: their memory goes now, not when they are collected. */
+const drop = (b) => { b.transfer?.(0); };
+const send = (id) => { const s = flat.pictureSize(id), k = flat.pictureKind(id), b = flat.picturePoints(id, k & 1), far = call.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, k & 1, k & 2 ? 1 : 0); drop(b); return far; };
 const lent = (name, at) => (...a) => { const far = a[at] = send(a[at]); try { return call[name](...a); } finally { call.pictureFree(far); } };
-const fetched = (name) => (...a) => { const far = call[name](...a); if (!far) return 0; const s = call.pictureSize(far), b = call.picturePoints(far, 1); call.pictureFree(far); return flat.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, 1, 0); };
+const fetched = (name) => (...a) => { const far = call[name](...a); if (!far) return 0; const s = call.pictureSize(far), b = call.picturePoints(far, 1); call.pictureFree(far); const id = flat.pictureOf(b, 0, b.byteLength, Math.floor(s / 65536), s % 65536, 1, 0); drop(b); return id; };
 const none = () => { throw new Error('a 2D canvas is not there on this system yet'); };
 const natives = () => {
   const n = { log: say, now: () => page.now(), most: () => 16, glSpec: () => SPEC };
@@ -65,6 +67,9 @@ const natives = () => {
     // Canvases that nobody has any more are only found by a collection, and the engine sees few reasons for one: to it a canvas is a small object.
     let opened = 0; const room = (w, h) => { opened += w * h * 4; if (opened > 100e6) { opened = 0; page.collect?.(); keep(sweep()); } };
     n.flatOpen = (w, h, bits) => { room(w, h); return flat.flatOpen(w, h, bits); }; n.flatSize = (id, w, h) => { room(w, h); flat.flatSize(id, w, h); };
+    // Pictures count as well, until they are given back.
+    for (const name of ['flatSnap', 'pictureCut', 'pictureOf']) n[name] = (...a) => { const id = flat[name](...a), s = flat.pictureSize(id); room(Math.floor(s / 65536), s % 65536); return id; };
+    n.pictureFree = (id) => { const s = flat.pictureSize(id); opened = Math.max(0, opened - Math.floor(s / 65536) * (s % 65536) * 4); flat.pictureFree(id); };
     n.flatWatch = (id) => line.watch(0, 0, id); n.copyImage = lent('copyImage', 1); n.glPicture = lent('glPicture', 2); n.parcelPicture = lent('parcelPicture', 1);
     for (const name of ['gpuPicture', 'glSnap', 'parcelTakePicture', 'mirrorAsk']) n[name] = fetched(name);
     n.mirrorPut = (m, id) => { call.mirrorPut(m, send(id)); flat.pictureFree(id); };

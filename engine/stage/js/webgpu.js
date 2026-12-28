@@ -224,6 +224,7 @@ class GPUQueue {
     const p = sourceOf(s.source, true) ?? fail('InvalidStateError', 'the picture is not loaded');
     if (!p.clean) fail('SecurityError', 'the picture is from another site');
     if (d.texture._v !== this._v) return void mistake(this._v, 'this texture belongs to another device');
+    if (p.own) p.hold.brief = true;
     gpu.copyImage(flush(this._v), p.hold, JSON.stringify({ source: { origin: s.origin, flipY: !!s.flipY }, destination: { texture: idFor(this._v, d.texture), mipLevel: d.mipLevel, origin: d.origin, premultipliedAlpha: !!d.premultipliedAlpha, colorSpace: d.colorSpace }, size }));
   }
 }
